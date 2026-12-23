@@ -26,9 +26,29 @@ jobs:
       - uses: actions/checkout@v4
       - run: bash tools/lint.sh
 
+  # openhal-terminal's test programs as ok images, built once: the Windows job starts them with okrun on a
+  # pseudo console, one of them as the program there and one as the router openhal-terminal connects to.
+  images:
+    name: images (built once)
+    if: github.event_name != 'schedule'
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/ci/tools.sh mcpp
+      - name: Build the images
+        run: |
+          mcpp test --no-run -p openhal-terminal --target x86_64-openkal
+          mkdir -p images
+          find target/x86_64-openkal -path '*/bin/*' -name '*_test.oke' -exec cp {} images/ \;
+          ls -l images
+      - uses: actions/upload-artifact@v4
+        with: { name: images, path: images/, retention-days: 7 }
+
   test:
     name: test ${{ matrix.os }}
-    needs: lint
+    needs: [lint, images]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -41,7 +61,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - run: bash tools/ci/tools.sh mcpp mtest
+      - run: bash tools/ci/tools.sh mcpp mtest ${{ runner.os == 'Windows' && 'okrun' || '' }}
+
+      - if: runner.os == 'Windows'
+        uses: actions/download-artifact@v4
+        with: { name: images, path: images }
+      - name: Name the images and their loader
+        if: runner.os == 'Windows'
+        run: |
+          loader="$(command -v okrun)"
+          echo "OPENHAL_TERMINAL_IMAGES=$(cygpath -w "$PWD/images")" >> "$GITHUB_ENV"
+          echo "OPENHAL_TERMINAL_OKRUN=$(cygpath -w "${loader%.exe}.exe")" >> "$GITHUB_ENV"
 
       - name: Build every package
         run: mcpp build --workspace
