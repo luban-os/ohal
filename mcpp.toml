@@ -36,5 +36,5 @@ openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "6d2
 openhal.host     = { path = "modules/host" }
 openhal.emu      = { path = "modules/emu" }
 # base, by commit (D84)
-opensal.opensal       = { git = "https://github.com/luban-os/base.git", rev = "bbf4ecb288c9f313ec607d523449fd2283eecb81" }
-luban.testkit = { git = "https://github.com/luban-os/base.git", rev = "bbf4ecb288c9f313ec607d523449fd2283eecb81" }
+opensal.opensal       = { git = "https://github.com/luban-os/base.git", rev = "df02c73931a02e10a2ca4c66df24044a70d5be0b" }
+luban.testkit = { git = "https://github.com/luban-os/base.git", rev = "df02c73931a02e10a2ca4c66df24044a70d5be0b" }
