@@ -1,16 +1,25 @@
 # openhal-terminal: virtual terminals (openhal 0.6 §10): programs on pseudo-terminals that outlive whoever
-# looks at them. System headers only in src/native/; where there is no pseudo-terminal to use yet,
-# src/native/none.cpp says so.
+# looks at them, as a library and as a program that gives one terminal on openbus. System headers only in
+# src/native/; where there is no pseudo-terminal to use yet, src/native/none.cpp says so.
 [package]
 namespace   = "openhal"
 name        = "openhal-terminal"
 version     = "0.1.0"
 
+# The program, and the library for whoever keeps terminals in a process of its own.
 [targets.openhal-terminal]
+kind = "bin"
+main = "src/main.cpp"
+
+[targets.openhal-terminal-lib]
 kind = "lib"
 
 [dependencies]
 openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "59443d6f87ef1224fff88b6d4e10107f506c0473" }   # 0.6.0, until it is indexed (D70)
+# The program's bus: openbus and base's node of it (luban.xbus), by the commit of base's main (D84).
+openbus.openbus = { git = "https://github.com/luban-os/base.git", rev = "c89595759fc8648e52226e0bac42d305a2609b69" }
+luban.xbus      = { git = "https://github.com/luban-os/base.git", rev = "c89595759fc8648e52226e0bac42d305a2609b69" }
+nlohmann.json   = "3.12.0"
 
 [build]
 sources = ["src/*.cppm"]
@@ -23,6 +32,7 @@ sources = ["src/native/none.cpp"]
 
 [dev-dependencies]
 mcpplibs.mtest = "0.11.6"
+mcpplibs.os    = "0.4.22"
 
 [test]
 programs = "directory"

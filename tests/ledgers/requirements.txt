@@ -36,3 +36,8 @@ HAL-VIRTIO-UNTRUSTED
 # a program runs on a virtual terminal that outlives whoever looks at it: joining again gives what was
 # written last and what follows, the size asked, and how the program ended (openhal 0.6 §10)
 HAL-TERMINAL
+
+# a program on a terminal is given by a program of its own, openhal-terminal: offered on openbus at a path it
+# is told, it outlives its lookers and a router that ends, is left and joined again, holds back for no one
+# looker, tells the program's end with its status and ends with it (openhal 0.6 §10.7)
+HAL-TERMINAL-PROGRAM
