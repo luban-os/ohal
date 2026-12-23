@@ -30,3 +30,13 @@ HAL-CPU-PROCESSORS
 # the provider, once it has the hypervisor open, keeps no other right: no file, no network, no system call
 # that running the processors does not take
 HAL-CPU-CONFINED
+
+# openhal's devices as virtio: console, random source, control channel as a named port, over one checked queue
+HAL-VIRTIO-DEVICES
+
+# a shared directory is a virtio-fs device whose requests a file service answers as bytes
+HAL-VIRTIO-SHARE
+
+# what the guest writes is untrusted: a queue that cannot be followed stops the device until it is reset, and
+# random input neither fails nor reaches outside the guest's memory
+HAL-VIRTIO-UNTRUSTED

@@ -3,7 +3,7 @@
 # emulated devices. The specification is openlifa's (openlifa/openhal). This root is the tests of both
 # (tests/unit) and builds nothing itself.
 [workspace]
-members = ["openhal-host", "openhal-emu", "openhal-cpu-kvm"]
+members = ["openhal-host", "openhal-emu", "openhal-cpu-kvm", "openhal-virtio"]
 
 [workspace.toolchain]
 default = "gcc@16.1.0"

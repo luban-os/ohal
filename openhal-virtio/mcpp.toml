@@ -1,0 +1,23 @@
+# openhal-virtio: openhal's devices in the form a virtual machine's kernel drives (virtio over mmio):
+# console, random source, control channel, shared directory. Standard library only: where bytes come from
+# and go to is given by whoever puts the machine together.
+[package]
+namespace   = "openhal"
+name        = "openhal-virtio"
+version     = "0.1.0"
+
+[targets.openhal-virtio]
+kind = "lib"
+
+[dependencies]
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "83e6ddca8dc0d675ba53a84b231579b5e9b13a7c" }   # 0.6.0, until it is indexed (D70)
+
+[build]
+sources = ["src/*.cppm"]
+
+[dev-dependencies]
+mcpplibs.mtest = "0.11.6"
+
+[test]
+programs = "directory"
+discover = ["tests/*.cpp"]
