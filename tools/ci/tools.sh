@@ -2,45 +2,36 @@
 # Installs the tools a CI job names (mcpp, mtest, okrun) at the versions of .xlings.json, through xlings, on
 # Linux, macOS and Windows. A download that fails is tried again: a mirror answers late after a release. On
 # Linux okrun is prepared once, as an administrator does, so that what the system lets nobody else do is tested.
-#
-# UNRELEASED names a branch of the openkal family this repository is reviewed with before it is released: its
-# packages are then listed in this machine's index and its okrun is the one its pull request packed (openkal's
-# tools/unreleased.py).
 set -euo pipefail
 windows=; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1 ;; esac
 if [ -n "$windows" ]; then
   powershell -NoProfile -Command 'irm https://raw.githubusercontent.com/openxlings/xlings/main/tools/other/quick_install.ps1 | iex'
-  bin="$USERPROFILE\\.xlings\\subos\\current\\bin"; export PATH="$(cygpath "$bin"):$PATH"
+  home=$(cygpath "$USERPROFILE")
 else
   curl -fsSL --retry 5 https://raw.githubusercontent.com/openxlings/xlings/main/tools/other/quick_install.sh | bash
-  bin="$HOME/.xlings/subos/current/bin"; export PATH="$bin:$PATH"
+  home=$HOME
 fi
-echo "$bin" >> "$GITHUB_PATH"
 
-unreleased() {
-  mkdir -p .cache
-  curl -fsSL --retry 5 -o .cache/unreleased.py "https://raw.githubusercontent.com/openkal-org/openkal/$UNRELEASED/tools/unreleased.py"
-  local python=python3; [ -z "$windows" ] || python=python
-  "$python" .cache/unreleased.py "$UNRELEASED" "$@"
+# For this script, and for the steps after it.
+on_the_path() {
+  export PATH="$1:$PATH"
+  if [ -n "$windows" ]; then cygpath -w "$1"; else echo "$1"; fi >> "$GITHUB_PATH"
 }
+version_of() { sed -n "s/^ *\"$1\": *\"\\([^\"]*\\)\".*/\\1/p" .xlings.json; }
 install() {
-  local version; version=$(sed -n "s/^ *\"$1\": *\"\\([^\"]*\\)\".*/\\1/p" .xlings.json)
+  local version; version=$(version_of "$1")
   for attempt in 1 2 3 4 5; do
     if xlings install -y "$1${version:+@$version}"; then return; fi
     sleep 30
   done
   echo "::error::$1 $version could not be installed"; exit 1
 }
+
+on_the_path "$home/.xlings/subos/current/bin"
 for tool in "$@"; do
-  if [ "$tool" = okrun ] && [ -n "${UNRELEASED:-}" ]; then
-    unreleased --okrun .cache/okrun
-    bin=$(dirname "$(find "$PWD/.cache/okrun" -maxdepth 2 -type f -name 'okrun*'))"); export PATH="$bin:$PATH"
-    [ -z "$windows" ] || bin=$(cygpath -w "$bin")
-    echo "$bin" >> "$GITHUB_PATH"
-  else
-    install "$tool"
-  fi
+  install "$tool"
+  # The program itself: its name in xlings may be another version's, and a confined run has the loader's own directory.
+  if [ "$tool" = okrun ]; then on_the_path "$(dirname "$(find "$home/.xlings/data/xpkgs/xim-x-okrun/$(version_of okrun)" -type f \( -name okrun -o -name okrun.exe \) | sort | head -1)")"; fi
   "$tool" --version
-  if [ "$tool" = mcpp ] && [ -n "${UNRELEASED:-}" ]; then unreleased; fi
   if [ "$tool" = okrun ] && [ "$(uname -s)" = Linux ]; then sudo -E env "PATH=$PATH" okrun --prepare; fi
 done

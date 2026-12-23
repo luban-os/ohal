@@ -15,7 +15,6 @@ concurrency:
 
 env:
   XLINGS_NON_INTERACTIVE: '1'
-  UNRELEASED: units-names-apart    # openkal 0.27.4, until it is released (tools/ci/tools.sh)
   GITHUB_TOKEN: ${{ github.token }}
 
 jobs:
