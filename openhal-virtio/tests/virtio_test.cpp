@@ -194,7 +194,7 @@ UTest Virtio__TheControlChannelIsANamedPort{"Virtio.TheControlChannelIsANamedPor
         guest.kick(3);
     };
     for (int i = 0; i < 3; ++i) guest.add(2, {{0x90000u + 0x100u * static_cast<unsigned>(i), 64, true}});
-    say(0, 0, 1);    // the device is ready
+    say(0xffffffff, 0, 1);    // the device is ready: said of no port, as a Linux says it
     expect(eq(guest.used(2).size(), std::size_t{1}));
     expect(eq(guest.get(0x90004, 2), std::uint64_t{1}));    // a port
     say(0, 3, 1);    // the port is ready

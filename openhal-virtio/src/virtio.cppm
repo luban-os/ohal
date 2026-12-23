@@ -484,11 +484,17 @@ void Control::tell(std::uint16_t event, std::uint16_t value, std::string_view na
 }
 
 void Control::hear(std::span<const std::byte> message) {
-    if (message.size() < 8 || number(message.first(4)) > 0xffff) return;
+    if (message.size() < 8) return;
+    const auto port = number(message.first(4));
     const auto event = static_cast<std::uint16_t>(number(message.subspan(4, 2)));
     const auto value = static_cast<std::uint16_t>(number(message.subspan(6, 2)));
-    if (event == kDeviceReady && value) tell(kPortAdd, 1);
-    if (event == kPortReady && value && number(message.first(4)) == 0) {
+    // What is said of the device itself names no port: a Linux says 0xffffffff there.
+    if (event == kDeviceReady) {
+        if (value) tell(kPortAdd, 1);
+        return;
+    }
+    if (port != 0) return;    // there is one
+    if (event == kPortReady && value) {
         tell(kPortName, 1, port_);
         tell(kPortOpen, 1);
     }
