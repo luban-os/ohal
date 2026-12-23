@@ -366,7 +366,18 @@ UTest Virtio__RandomInputNeitherFailsNorReachesOutside{"Virtio.RandomInputNeithe
     virtio::Console console(into(out));
     virtio::Random noise([](std::span<std::byte> b) { std::ranges::fill(b, std::byte{3}); });
     virtio::Control control("control", into(out));
-    virtio::Share share("work", service);
+    // The shared directory is answered at once or some rounds later, in any order.
+    std::vector<std::function<void()>> later;
+    virtio::Share share("work", device::Submit([&](std::span<const device::Bytes> q, std::span<const device::MutableBytes> r, device::Done done) {
+        if (random() % 2) done(service.answer(q, r));
+        else later.push_back([&service, q, r, done = std::move(done)] { done(service.answer(q, r)); });
+    }));
+    const auto answer_one = [&] {
+        const auto which = random() % later.size();
+        auto one = std::move(later[which]);
+        later.erase(later.begin() + static_cast<std::ptrdiff_t>(which));
+        one();
+    };
     std::array<std::pair<virtio::Mmio*, std::uint32_t>, 4> devices{{{&console, 2}, {&noise, 1}, {&control, 4}, {&share, 2}}};
     std::vector<std::unique_ptr<Guest>> guests;
     for (const auto& [device, queues] : devices) guests.push_back(std::make_unique<Guest>(*device));
@@ -404,10 +415,13 @@ UTest Virtio__RandomInputNeitherFailsNorReachesOutside{"Virtio.RandomInputNeithe
             control.input(bytes_of("sent"));
         }
         guest.kick(queue);
+        if (!later.empty() && random() % 3 == 0) answer_one();
         finished += guest.used(queue).size();
         guest.offered[queue] = static_cast<std::uint16_t>(guest.get(Guest::base(queue) + 0x1002, 2));
         if (out.size() > 1u << 20) out.clear();
     }
+    share.detach();
+    while (!later.empty()) answer_one();    // too late to be written anywhere
     for (const auto& guest : guests) expect(guest->guards_untouched());
     // The input reaches the devices' work, not only their refusals.
     expect(gt(finished, rounds / 20)) << finished;

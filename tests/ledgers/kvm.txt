@@ -1,0 +1,11 @@
+# What needs the processors themselves: met on an x86_64 Linux whose user may open /dev/kvm, by a run that
+# says so with MTEST_HOST=linux-kvm (the CI job `kvm`, which fails when a case is skipped).
+
+# a machine's processors are given by a provider that holds the hypervisor, keeps openhal's conversation over
+# one connection, and runs the guest: every other access asked about, a written address an event, an event an
+# interrupt (openhal 0.6 §9)
+HAL-CPU-PROCESSORS
+
+# the provider, once it has the hypervisor open, keeps no other right: no file, no network, no system call
+# that running the processors does not take
+HAL-CPU-CONFINED

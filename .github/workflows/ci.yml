@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '23 18 * * *'    # the random input of every device, at length (the job `nightly`)
   # ohal is built against the commit of base's main its manifests name (D84).
 
 concurrency:
@@ -16,6 +18,7 @@ env:
 
 jobs:
   lint:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -76,3 +79,54 @@ jobs:
         if: always()
         run: |
           [ -f target/mtest/report.md ] && cat target/mtest/report.md >> "$GITHUB_STEP_SUMMARY" || true
+
+  # The processors' provider with the processors themselves: what tests/ledgers/kvm.txt asks.
+  kvm:
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      # GitHub's documented rule for hardware acceleration on its Linux runners.
+      - name: Let this user use /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install xlings and the build tools
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/openxlings/xlings/main/tools/other/quick_install.sh | bash
+          echo "$HOME/.xlings/subos/current/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.xlings/subos/current/bin:$PATH"
+          for attempt in 1 2 3 4 5; do
+            if xlings install -y; then break; fi
+            [ "$attempt" = 5 ] && { echo "::error::the tools of .xlings.json could not be installed"; exit 1; }
+            sleep 60
+          done
+      - name: The provider's cases
+        run: |
+          set -o pipefail
+          MTEST_HOST=linux-kvm mtest run --set full --program '*provider_test' --group "$GITHUB_RUN_ID-kvm" | tee run.txt
+      - name: No case was skipped
+        run: grep -E '^run .* 0 skipped' run.txt || { echo "::error::a case was skipped with KVM here"; exit 1; }
+      - name: Gate (failures and requirements)
+        run: MTEST_HOST=linux-kvm mtest gate --set full --group "$GITHUB_RUN_ID-kvm"
+
+  # Every device under random input for ten million rounds (mtest's set `nightly`).
+  nightly:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install xlings and the build tools
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/openxlings/xlings/main/tools/other/quick_install.sh | bash
+          echo "$HOME/.xlings/subos/current/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.xlings/subos/current/bin:$PATH"
+          for attempt in 1 2 3 4 5; do
+            if xlings install -y; then break; fi
+            [ "$attempt" = 5 ] && { echo "::error::the tools of .xlings.json could not be installed"; exit 1; }
+            sleep 60
+          done
+      - run: mtest run --set nightly --env OPENHAL_FUZZ_ROUNDS=10000000 --timeout 60m
