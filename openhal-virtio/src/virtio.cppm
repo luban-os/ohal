@@ -14,6 +14,7 @@ inline constexpr std::uint32_t kQueueSize = 256;    // the largest a queue is of
 // What one request of the guest holds: what the device reads, then where it writes.
 struct Chain {
     std::uint16_t                         head { 0 };
+    std::uint64_t                         setup { 0 };    // of the queue it was taken from
     std::vector<std::span<const std::byte>> readable;
     std::vector<std::span<std::byte>>     writable;
 };
@@ -37,6 +38,9 @@ protected:
 
     // The next request of a queue; nothing when there is none or the device is not being driven.
     std::optional<Chain> take(std::uint32_t queue);
+    // Whether the queue is still as it was set up when the request was taken from it. It is not after a
+    // reset, a detach, or the guest taking the queue down: what is answered then is dropped.
+    bool current(std::uint32_t queue, const Chain& chain) const { return queues_[queue].setup == chain.setup; }
     // The request is done, `written` bytes of its writable part filled.
     void finish(std::uint32_t queue, const Chain& chain, std::uint32_t written);
     // The device's configuration space, as its kind lays it out.
@@ -44,19 +48,19 @@ protected:
     // Held by whoever touches the queues or the registers: the calls, and a completion that comes
     // from another context.
     mutable std::mutex guard_;
-    // What was taken before the last reset or detach is of another generation, and is not finished.
-    std::uint64_t generation() const { return generation_; }
     // Serves every queue; under `guard_`.
     void serve_all();
 
 private:
     static constexpr std::uint32_t kDriverOk = 4, kNeedsReset = 64;
 
+    // What the guest sets up while it is not ready, and leaves as it is while it is.
     struct Queue {
         std::uint32_t size { 0 };
         bool          ready { false };
         std::uint64_t descriptors { 0 }, available { 0 }, used { 0 };
         std::uint16_t taken { 0 }, returned { 0 };
+        std::uint64_t setup { 0 };
     };
 
     // Serves whatever `queue` holds; at most its size in requests, so that a guest that keeps adding
@@ -67,6 +71,7 @@ private:
     virtual void after() {}
 
     std::expected<std::optional<Chain>, std::string_view> next(Queue& queue) const;
+    void take_down();
     void reset_all();
     void fail();
     void raise(std::uint32_t bits);
@@ -80,7 +85,7 @@ private:
     device::Line       line_;
     std::vector<Queue> queues_;
     std::uint32_t      status_ { 0 }, selected_queue_ { 0 }, feature_word_ { 0 };
-    std::uint64_t      generation_ { 0 };
+    std::uint64_t      setups_ { 0 };
 };
 
 // Takes what the guest writes to its console and gives it what is typed.
@@ -151,6 +156,7 @@ private:
     struct Alive;    // what a completion finds the device by, while it is there
     void serve(std::uint32_t queue) override;
     void after() override;
+    bool room() const { return unanswered_ < 2 * kQueueSize && held_ < kHeldAtMost; }
     // Finishes one request; what waited for its room is taken and returned.
     std::vector<std::shared_ptr<Request>> answered(Request& request, std::size_t length);
     static void dispatch(const std::shared_ptr<Alive>& alive, const device::Submit& submit,
@@ -159,6 +165,9 @@ private:
     std::shared_ptr<Alive>                alive_;
     std::vector<std::shared_ptr<Request>> taken_;    // and not yet submitted
     std::size_t                           unanswered_ { 0 }, held_ { 0 };    // requests, and their bytes
+    bool                                  full_ { false };                   // requests wait for room
+    // The most bytes of requests not yet answered: a guest that offers more waits.
+    static constexpr std::size_t          kHeldAtMost = 32u << 20;
 };
 
 }  // namespace openhal::virtio
@@ -223,9 +232,13 @@ void Mmio::attach(device::Memory memory, device::Line line) {
     line_ = std::move(line);
 }
 
+void Mmio::take_down() {
+    for (auto& queue : queues_) queue = {.setup = ++setups_};
+}
+
 void Mmio::detach() {
     const std::scoped_lock held{guard_};
-    ++generation_;
+    take_down();
     memory_ = {};
     line_ = {};
     status_ = 0;
@@ -251,8 +264,10 @@ std::uint32_t Mmio::register_read(std::uint64_t offset) const {
 
 void Mmio::register_write(std::uint64_t offset, std::uint32_t value) {
     Queue* queue = selected_queue_ < queues_.size() ? &queues_[selected_queue_] : nullptr;
-    const auto half = [value](std::uint64_t& address, bool high) {
-        address = high ? (address & 0xffffffffull) | std::uint64_t{value} << 32 : (address & ~0xffffffffull) | value;
+    const auto half = [&](std::uint64_t Queue::* address, bool high) {
+        if (!queue || queue->ready) return;
+        auto& a = queue->*address;
+        a = high ? (a & 0xffffffffull) | std::uint64_t{value} << 32 : (a & ~0xffffffffull) | value;
     };
     switch (offset) {
         case 0x014: feature_word_ = value; break;
@@ -262,6 +277,7 @@ void Mmio::register_write(std::uint64_t offset, std::uint32_t value) {
             if (!queue) break;
             queue->ready = value & 1;
             queue->taken = queue->returned = 0;
+            queue->setup = ++setups_;
             break;
         case 0x050: serve_all(); break;
         case 0x064: if (line_.status) line_.status->fetch_and(~value); break;
@@ -269,9 +285,9 @@ void Mmio::register_write(std::uint64_t offset, std::uint32_t value) {
             if (value == 0) reset_all();
             else status_ = value | (status_ & kNeedsReset);
             break;
-        case 0x080: case 0x084: if (queue) half(queue->descriptors, offset == 0x084); break;
-        case 0x090: case 0x094: if (queue) half(queue->available, offset == 0x094); break;
-        case 0x0a0: case 0x0a4: if (queue) half(queue->used, offset == 0x0a4); break;
+        case 0x080: case 0x084: half(&Queue::descriptors, offset == 0x084); break;
+        case 0x090: case 0x094: half(&Queue::available, offset == 0x094); break;
+        case 0x0a0: case 0x0a4: half(&Queue::used, offset == 0x0a4); break;
         default: break;
     }
 }
@@ -310,9 +326,8 @@ void Mmio::serve_all() {
 }
 
 void Mmio::reset_all() {
-    for (auto& queue : queues_) queue = {};
+    take_down();
     status_ = selected_queue_ = feature_word_ = 0;
-    ++generation_;
     if (line_.status) line_.status->store(0);
     reset();
 }
@@ -343,6 +358,7 @@ std::expected<std::optional<Chain>, std::string_view> Mmio::next(Queue& queue) c
     if (waiting > size) return std::unexpected("more requests than the queue holds");
 
     Chain chain;
+    chain.setup = queue.setup;
     chain.head = static_cast<std::uint16_t>(number(available->subspan(4 + 2 * (queue.taken % size), 2)));
     ++queue.taken;
     std::uint64_t total = 0;
@@ -376,6 +392,7 @@ std::optional<Chain> Mmio::take(std::uint32_t index) {
 }
 
 void Mmio::finish(std::uint32_t index, const Chain& chain, std::uint32_t written) {
+    if (!current(index, chain)) return;
     auto& queue = queues_[index];
     const auto used = memory_.at(queue.used, 4ull + 8ull * queue.size);
     const auto available = memory_.at(queue.available, 4);
@@ -519,18 +536,19 @@ void Control::serve(std::uint32_t queue) {
 // ── share ───────────────────────────────────────────────────────────
 
 namespace {
-// The most of one request or reply that is carried (FUSE's largest and its header), and the most
-// bytes of requests not yet answered: a guest that offers more waits.
-constexpr std::size_t kLargest = (1u << 20) + 4096, kHeldAtMost = 32u << 20;
+// The most of one request or reply that is carried: FUSE's largest and its header.
+constexpr std::size_t kLargest = (1u << 20) + 4096;
 }
 
 struct Share::Request {
     std::uint32_t          queue { 0 };
-    std::uint64_t          generation { 0 };
     Chain                  chain;
     std::vector<std::byte> asked, reply;
     device::Bytes          asked_part;    // the one piece each, as the service is given them
     device::MutableBytes   reply_part;
+    // Who is submitting it, while it is; an answer that comes from within leaves here what is next.
+    std::atomic<std::thread::id>          submitter {};
+    std::vector<std::shared_ptr<Request>> next;
 };
 
 struct Share::Alive {
@@ -557,7 +575,8 @@ std::size_t Share::unanswered() const {
 }
 
 void Share::serve(std::uint32_t queue) {
-    while (unanswered_ < 2 * kQueueSize && held_ < kHeldAtMost) {
+    for (;;) {
+        if (!room()) { full_ = true; return; }
         auto chain = take(queue);
         if (!chain) return;
         auto request = std::make_shared<Request>();
@@ -567,7 +586,6 @@ void Share::serve(std::uint32_t queue) {
             request->asked.append_range(part.first(std::min(part.size(), kLargest - request->asked.size())));
         request->reply.resize(std::min(room, kLargest));
         request->queue = queue;
-        request->generation = generation();
         request->chain = std::move(*chain);
         request->asked_part = request->asked;
         request->reply_part = request->reply;
@@ -586,25 +604,35 @@ void Share::after() {
     dispatch(alive_, submit_, std::move(taken));
 }
 
-// Holds no lock while it submits: a service may answer where it is asked.
+// Holds no lock while it submits: a service may answer where it is asked. What such an answer made room
+// for is submitted after it and not within it, so that a guest cannot make the answers nest.
 void Share::dispatch(const std::shared_ptr<Alive>& alive, const device::Submit& submit,
                      std::vector<std::shared_ptr<Request>> requests) {
-    for (auto& request : requests)
-        submit({&request->asked_part, 1}, {&request->reply_part, 1}, [alive, submit, request](std::size_t length) {
-            std::vector<std::shared_ptr<Request>> next;
-            {
-                const std::scoped_lock held{alive->lock};
-                if (alive->share) next = alive->share->answered(*request, length);
-            }
-            dispatch(alive, submit, std::move(next));
-        });
+    while (!requests.empty()) {
+        std::vector<std::shared_ptr<Request>> more;
+        for (auto& request : requests) {
+            request->submitter = std::this_thread::get_id();
+            submit({&request->asked_part, 1}, {&request->reply_part, 1}, [alive, submit, request](std::size_t length) {
+                std::vector<std::shared_ptr<Request>> next;
+                {
+                    const std::scoped_lock held{alive->lock};
+                    if (alive->share) next = alive->share->answered(*request, length);
+                }
+                if (request->submitter.load() == std::this_thread::get_id()) request->next = std::move(next);
+                else dispatch(alive, submit, std::move(next));
+            });
+            request->submitter = std::thread::id{};
+            more.append_range(std::exchange(request->next, {}));
+        }
+        requests = std::move(more);
+    }
 }
 
 std::vector<std::shared_ptr<Share::Request>> Share::answered(Request& request, std::size_t length) {
     const std::scoped_lock held{guard_};
     --unanswered_;
     held_ -= request.asked.size() + request.reply.size();
-    if (request.generation == generation()) {
+    if (current(request.queue, request.chain)) {
         std::size_t done = 0;
         const auto filled = std::min(length, request.reply.size());
         for (const auto part : request.chain.writable) {
@@ -614,7 +642,7 @@ std::vector<std::shared_ptr<Share::Request>> Share::answered(Request& request, s
         }
         finish(request.queue, request.chain, static_cast<std::uint32_t>(done));
     }
-    serve_all();    // what waited for room
+    if (std::exchange(full_, false)) serve_all();
     return std::exchange(taken_, {});
 }
 

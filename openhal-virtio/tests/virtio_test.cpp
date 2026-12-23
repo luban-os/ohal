@@ -302,6 +302,23 @@ UTest Virtio__WhatIsAnsweredAfterAResetOrADetachIsDropped{"Virtio.WhatIsAnswered
     service.answer(1);
     expect(untouched());
     expect(eq(guest.raised, 0));
+    // The guest takes the queue down and leaves it without a size, or with its rings anywhere.
+    share->attach(device::Memory(guest.memory()), device::Line{&guest.status, [&guest] { ++guest.raised; }});
+    for (const auto ring : {std::uint32_t{0}, std::uint32_t{0x10001}}) {
+        ask();
+        guest.write_register(0x30, 1);
+        guest.write_register(0x44, 0);
+        guest.write_register(0x38, 0);
+        guest.write_register(0xa0, ring);
+        service.answer(service.asked.size() - 1);
+        expect(untouched());
+        expect(eq(guest.raised, 0));
+        expect(!share->broken());
+    }
+    ask();
+    guest.write_register(0xa0, 0x10001);    // a queue in use stays where it was set up
+    service.answer(service.asked.size() - 1);
+    expect(guest.used(1) == std::vector<std::uint32_t>{5});
 
     // A device that is gone before its service has answered.
     Later other;
@@ -314,6 +331,37 @@ UTest Virtio__WhatIsAnsweredAfterAResetOrADetachIsDropped{"Virtio.WhatIsAnswered
     gone.reset();
     other.answer(0);
     expect(eq(second.raised, 0));
+}};
+
+// A service that answers where it is asked, and a guest that offers one more request whenever one is answered,
+// more than the device holds at a time: the answers follow each other, and do not nest.
+UTest Virtio__AnswersFromWithinTheSubmissionDoNotNest{"Virtio.AnswersFromWithinTheSubmissionDoNotNest", tag{"virtio"}, clause{"HAL-VIRTIO-SHARE"}, clause{"HAL-VIRTIO-UNTRUSTED"}, [] {
+    constexpr std::uint32_t entries = 256, wanted = 1000;
+    Guest* driver = nullptr;
+    std::uint16_t offered = 0;
+    std::uint32_t calls = 0;
+    std::uintptr_t low = ~std::uintptr_t{0}, high = 0;
+    const auto offer = [&] { driver->put(Guest::base(1) + 0x1002, ++offered, 2); };
+    virtio::Share share("work", device::Submit([&](std::span<const device::Bytes>, std::span<const device::MutableBytes>, device::Done done) {
+        const char here = 0;
+        low = std::min(low, reinterpret_cast<std::uintptr_t>(&here));
+        high = std::max(high, reinterpret_cast<std::uintptr_t>(&here));
+        if (++calls < wanted) offer();
+        done(4);
+    }));
+    Guest guest(share);
+    driver = &guest;
+    guest.start(2, entries);
+    // Every place of the ring names the same request: a few bytes, and half a megabyte of room.
+    guest.add(1, {{0x7f000, 4, false}, {0x80000, 0x80000, true}});
+    for (std::uint32_t i = 1; i < entries; ++i) offer();
+    offered = entries;
+    guest.put(Guest::base(1) + 0x1002, offered, 2);
+    guest.kick(1);
+    expect(ge(calls, wanted));
+    expect(eq(share.unanswered(), 0u));
+    expect(lt(high - low, std::uintptr_t{4096}));
+    expect(guest.guards_untouched());
 }};
 
 UTest Virtio__AQueueThatCannotBeFollowedStopsTheDevice{"Virtio.AQueueThatCannotBeFollowedStopsTheDevice", tag{"virtio"}, clause{"HAL-VIRTIO-UNTRUSTED"}, [] {
@@ -410,6 +458,13 @@ UTest Virtio__RandomInputNeitherFailsNorReachesOutside{"Virtio.RandomInputNeithe
             guest.put(Guest::base(queue) + (random() % 0x3000) / (random() % 2 ? 1 : 64) % (0x3000 - 8), some(), size);
         }
         if (random() % 16 == 0) guest.write_register(random() % 0x120 & ~3u, static_cast<std::uint32_t>(some()));
+        if (random() % 64 == 0) {    // the queue taken down, whatever is unanswered, and left as it may be
+            guest.write_register(0x30, queue);
+            guest.write_register(0x44, 0);
+            guest.write_register(0x38, static_cast<std::uint32_t>(some()));
+            guest.write_register(0xa0, static_cast<std::uint32_t>(some()));
+            if (random() % 2) guest.write_register(0x44, 1);
+        }
         if (random() % 64 == 0) {
             console.input(bytes_of("typed"));
             control.input(bytes_of("sent"));
