@@ -274,7 +274,18 @@ private:
 
 }  // namespace
 
-std::string_view unavailable() { return {}; }
+std::string unavailable() {
+    const Descriptor master {::posix_openpt(O_RDWR | O_NOCTTY)};
+    if (master.fd < 0 || ::grantpt(master.fd) != 0 || ::unlockpt(master.fd) != 0 || !::ptsname(master.fd))
+        return said("no terminal can be made");
+    return {};
+}
+
+void stand_apart() {
+    ::signal(SIGHUP, SIG_IGN);
+    ::signal(SIGPIPE, SIG_IGN);
+    (void)::setsid();    // refused to the leader of a group, which ignoring the hang-up still serves
+}
 
 std::expected<std::unique_ptr<Session>, std::string> run(const Program& program, Size size, Output output, Ended ended) {
     if (program.argv.empty() || program.argv.front().empty()) return std::unexpected("no program is named");

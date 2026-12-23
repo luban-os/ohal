@@ -32,7 +32,7 @@ public:
     }
 
     std::expected<std::uint32_t, std::string> open(Size size) override {
-        if (!unavailable().empty()) return std::unexpected(std::string(unavailable()));
+        if (const auto why = unavailable(); !why.empty()) return std::unexpected(why);
         if (size.cols == 0 || size.rows == 0) return std::unexpected("a terminal has columns and rows");
         const std::scoped_lock held{lock_};
         auto terminal = std::make_shared<Terminal>();

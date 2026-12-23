@@ -24,6 +24,10 @@ using Ended = std::function<void(Status)>;
 std::expected<std::unique_ptr<Session>, std::string> run(const Program& program, Size size, Output output, Ended ended);
 
 // Why no program can be put on a terminal here; empty when one can.
-std::string_view unavailable();
+std::string unavailable();
+
+// This program is no longer ended by the hang-up of whoever started it, nor by writing to who has gone: what
+// is left and joined again outlives both.
+void stand_apart();
 
 }  // namespace openhal::terminal::pty
