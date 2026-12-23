@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`luban-os/hal` is Luban OS's openhal providers (README.md). Design: xlings'
+`luban-os/ohal` is Luban OS's openhal providers (README.md). Design: xlings'
 `.agents/docs/2026-12-11-ecosystem-unified-design.md` (supplement three) and
 `2026-12-13-openhal-device-model-design.md`.
 

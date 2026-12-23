@@ -1,4 +1,4 @@
-# How hal's tests are run and judged (mcpplibs.mtest): the C++ program `mcpp test` builds
+# How ohal's tests are run and judged (mcpplibs.mtest): the C++ program `mcpp test` builds
 # (tests/unit), and the requirement ledgers its cases' clauses meet. CI runs mtest's set `full`
 # (every case), which the ledgers are judged by.
 

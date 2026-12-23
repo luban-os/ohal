@@ -1,4 +1,4 @@
-# hal's requirements ([ledger.requirements] of mtest.toml): a case meets one by stating its clause and passing.
+# ohal's requirements ([ledger.requirements] of mtest.toml): a case meets one by stating its clause and passing.
 # Entries came from Luban's ledger with the cases that prove them (design 2026-12-11 supplement three).
 
 # a device given to a program or an environment is given whole, as asked, or is unavailable with

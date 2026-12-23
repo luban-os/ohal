@@ -1,6 +1,7 @@
-# hal
+# ohal
 
-Luban OS's [openhal](https://github.com/openlifa/openhal) providers: the devices a program of
+The implementations of [openhal](https://github.com/openlifa/openhal) (`open*` is a standard, the short
+name its implementation; this repository was `luban-os/hal`): the devices a program of
 [Luban OS](https://github.com/luban-os/luban) and [xdesk](https://github.com/luban-os/xdesk) uses.
 C++23 modules, Linux, macOS and Windows.
 
