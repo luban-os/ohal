@@ -310,6 +310,18 @@ struct Look {
         }
         return false;
     }
+    // What is shown between `before` and the `;` after it, waited for.
+    std::string named_after(std::string_view before) {
+        const auto until = std::chrono::steady_clock::now() + 15s;
+        for (;;) {
+            const auto seen = plain(text);
+            const auto at = seen.find(before);
+            const auto end = at == std::string::npos ? at : seen.find(';', at + before.size());
+            if (end != std::string::npos) return seen.substr(at + before.size(), end - at - before.size());
+            if (std::chrono::steady_clock::now() >= until) return {};
+            take(100ms);
+        }
+    }
     bool type(std::string_view line) { return stream.write(line); }
 };
 
@@ -485,9 +497,8 @@ UTest Provider__OutlivesARouterThatEnds{"Provider.OutlivesARouterThatEnds", tag{
         const auto node = node_on(bus.address());
         auto look = Look::at(*node);
         expect(look.type("one\r"));
-        expect(look.shows(";")) << look.text;
-        const auto by = look.text.find("got one by ") + std::string_view("got one by ").size();
-        said = look.text.substr(by, look.text.find(';', by) - by);
+        said = look.named_after("got one by ");
+        expect(fatal(!said.empty())) << look.text;
     }
     bus.down();
     std::this_thread::sleep_for(1500ms);
