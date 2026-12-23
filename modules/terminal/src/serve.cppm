@@ -60,8 +60,8 @@ Json ended_of(Status status) { return Json{{"status", status.code}, {"signalled"
 // than kBehind is let go and may join again.
 class Looker final : public Viewer {
 public:
-    Looker(xbus::Stream stream, Provider& provider, std::uint32_t number, std::shared_future<void> started)
-        : stream_(std::move(stream)), provider_(provider), number_(number), started_(std::move(started)) {}
+    Looker(xbus::Stream stream, Provider& provider, std::uint32_t number, const std::atomic<bool>& started)
+        : stream_(std::move(stream)), provider_(provider), number_(number), started_(started) {}
     ~Looker() override {
         stop();
         if (writer_.joinable()) writer_.join();
@@ -130,7 +130,7 @@ private:
     }
 
     void read() {
-        while (!over() && started_.wait_for(20ms) != std::future_status::ready) {}
+        while (!over() && !started_) std::this_thread::sleep_for(20ms);
         while (!over()) {
             const auto chunk = stream_.read(100ms);
             if (chunk) {
@@ -147,7 +147,7 @@ private:
     xbus::Stream             stream_;
     Provider&                provider_;
     std::uint32_t            number_;
-    std::shared_future<void> started_;
+    const std::atomic<bool>& started_;    // what is typed waits for the program
     std::mutex               lock_;
     std::condition_variable  changed_;
     std::string              pending_;
@@ -220,12 +220,12 @@ private:
         if (!streamed) return fail(kNotOffered, streamed.error().message);
 
         if (const auto started = provider_->start(number_, asked_.program); !started) return fail(kNotStarted, started.error());
-        started_.set_value();
+        started_ = true;
         return 0;
     }
 
     void look(xbus::Stream stream) {
-        auto looker = std::make_shared<Looker>(stream, *provider_, number_, has_started_);
+        auto looker = std::make_shared<Looker>(stream, *provider_, number_, started_);
         looker->start();
         if (!provider_->join(number_, *looker)) return;    // closed: the looker's destructor ends its stream
         const std::scoped_lock held{lock_};
@@ -337,8 +337,9 @@ private:
     std::shared_ptr<xbus::Node>          node_;
     std::unique_ptr<Provider>            provider_;
     std::uint32_t                        number_ { 0 };
-    std::promise<void>                   started_;
-    std::shared_future<void>             has_started_ { started_.get_future().share() };
+    // A flag and no promise: one destroyed unkept holds an exception, which a toolchain of Windows (clang over
+    // its own library) frees twice.
+    std::atomic<bool>                    started_ { false };
     std::mutex                           lock_;
     std::condition_variable              changed_;
     Size                                 size_;
