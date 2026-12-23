@@ -15,6 +15,8 @@ concurrency:
 
 env:
   XLINGS_NON_INTERACTIVE: '1'
+  UNRELEASED: units-names-apart    # openkal 0.27.4, until it is released (tools/ci/tools.sh)
+  GITHUB_TOKEN: ${{ github.token }}
 
 jobs:
   lint:
@@ -39,28 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install xlings (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/openxlings/xlings/main/tools/other/quick_install.sh | bash
-          echo "$HOME/.xlings/subos/current/bin" >> "$GITHUB_PATH"
-
-      - name: Install xlings (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          irm https://d2learn.org/xlings-install.ps1.txt | iex
-          "$env:USERPROFILE\.xlings\subos\current\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      - name: Install the build tools (.xlings.json)
-        run: |
-          for attempt in 1 2 3 4 5; do
-            if xlings install -y; then break; fi
-            [ "$attempt" = 5 ] && { echo "::error::the tools of .xlings.json could not be installed"; exit 1; }
-            sleep 60
-          done
-          mcpp --version
-          mtest --version
+      - run: bash tools/ci/tools.sh mcpp mtest
 
       - name: Build every package
         run: mcpp build --workspace
@@ -93,16 +74,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Install xlings and the build tools
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/openxlings/xlings/main/tools/other/quick_install.sh | bash
-          echo "$HOME/.xlings/subos/current/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.xlings/subos/current/bin:$PATH"
-          for attempt in 1 2 3 4 5; do
-            if xlings install -y; then break; fi
-            [ "$attempt" = 5 ] && { echo "::error::the tools of .xlings.json could not be installed"; exit 1; }
-            sleep 60
-          done
+      - run: bash tools/ci/tools.sh mcpp mtest
       - name: The provider's cases
         run: |
           set -o pipefail
@@ -119,14 +91,5 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: Install xlings and the build tools
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/openxlings/xlings/main/tools/other/quick_install.sh | bash
-          echo "$HOME/.xlings/subos/current/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.xlings/subos/current/bin:$PATH"
-          for attempt in 1 2 3 4 5; do
-            if xlings install -y; then break; fi
-            [ "$attempt" = 5 ] && { echo "::error::the tools of .xlings.json could not be installed"; exit 1; }
-            sleep 60
-          done
+      - run: bash tools/ci/tools.sh mcpp mtest
       - run: mtest run --set nightly --env OPENHAL_FUZZ_ROUNDS=10000000 --timeout 60m
