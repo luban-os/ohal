@@ -1,4 +1,8 @@
 // openhal-cpu-kvm's binding: KVM's calls, and the rights the provider gives up. x86_64.
+// The provider is a program for one system and relies on its openkal implementation, openkal-linux,
+// where openkal has no word: an event is an eventfd, handed on as an openkal stream because a stream
+// handle there is the descriptor (src/serve.cpp), and the calls the filter allows are those that
+// implementation and the C library make.
 module;
 
 #include <cstddef>
