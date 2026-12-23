@@ -1,0 +1,29 @@
+# openhal-terminal: virtual terminals (openhal 0.6 §10): programs on pseudo-terminals that outlive whoever
+# looks at them. System headers only in src/native/; where there is no pseudo-terminal to use yet,
+# src/native/none.cpp says so.
+[package]
+namespace   = "openhal"
+name        = "openhal-terminal"
+version     = "0.1.0"
+
+[targets.openhal-terminal]
+kind = "lib"
+
+[dependencies]
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "1d924c997572a2b4b432d4b0e1558202a9d2a637" }   # 0.6.0, until it is indexed (D70)
+
+[build]
+sources = ["src/*.cppm"]
+
+[target.'cfg(any(linux, macos))'.build]
+sources = ["src/native/posix.cpp"]
+
+[target.'cfg(not(any(linux, macos)))'.build]
+sources = ["src/native/none.cpp"]
+
+[dev-dependencies]
+mcpplibs.mtest = "0.11.6"
+
+[test]
+programs = "directory"
+discover = ["tests/*.cpp"]

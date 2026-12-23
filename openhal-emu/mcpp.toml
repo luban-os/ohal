@@ -13,6 +13,6 @@ version   = "0.1.0"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "83e6ddca8dc0d675ba53a84b231579b5e9b13a7c" }   # 0.6.0, until it is indexed (D70)
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "1d924c997572a2b4b432d4b0e1558202a9d2a637" }   # 0.6.0, until it is indexed (D70)
 opensal.opensal = { git = "https://github.com/luban-os/base.git", rev = "c89595759fc8648e52226e0bac42d305a2609b69" }   # base, by a commit of its main (D84)
 nlohmann.json = "3.12.0"

@@ -40,3 +40,7 @@ HAL-VIRTIO-SHARE
 # what the guest writes is untrusted: a queue that cannot be followed stops the device until it is reset, and
 # random input neither fails nor reaches outside the guest's memory
 HAL-VIRTIO-UNTRUSTED
+
+# a program runs on a virtual terminal that outlives whoever looks at it: joining again gives what was
+# written last and what follows, the size asked, and how the program ended (openhal 0.6 §10)
+HAL-TERMINAL

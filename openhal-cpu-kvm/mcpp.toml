@@ -12,7 +12,7 @@ kind = "bin"
 main = "src/main.cpp"
 
 [dependencies]
-openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "83e6ddca8dc0d675ba53a84b231579b5e9b13a7c" }   # 0.6.0, until it is indexed (D70)
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "1d924c997572a2b4b432d4b0e1558202a9d2a637" }   # 0.6.0, until it is indexed (D70)
 mcpplibs.openkal = ">=0.27.1, <0.28.0"
 
 [target.linux.dependencies]

@@ -3,7 +3,7 @@
 # emulated devices. The specification is openlifa's (openlifa/openhal). This root is the tests of both
 # (tests/unit) and builds nothing itself.
 [workspace]
-members = ["openhal-host", "openhal-emu", "openhal-cpu-kvm", "openhal-virtio"]
+members = ["openhal-host", "openhal-emu", "openhal-cpu-kvm", "openhal-virtio", "openhal-terminal"]
 
 [workspace.toolchain]
 default = "gcc@16.1.0"
@@ -25,7 +25,7 @@ discover = ["tests/**/*.cpp"]
 [dev-dependencies]
 mcpplibs.mtest   = "0.11.6"
 nlohmann.json    = "3.12.0"
-openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "83e6ddca8dc0d675ba53a84b231579b5e9b13a7c" }   # 0.6.0, until it is indexed (D70)
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "1d924c997572a2b4b432d4b0e1558202a9d2a637" }   # 0.6.0, until it is indexed (D70)
 openhal-host     = { path = "openhal-host" }
 openhal-emu      = { path = "openhal-emu" }
 # base, by a commit of its main (D84)
