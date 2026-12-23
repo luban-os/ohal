@@ -1,4 +1,4 @@
-// openhal-emu (Luban OS design 2026-10-24 §4.2): a virtual display is an
+// openhal.emu (Luban OS design 2026-10-24 §4.2): a virtual display is an
 // opensal provider -- it answers a consumer's hello at its mode, keeps every
 // frame in its picture and says each was shown, takes the consumer's size,
 // role and clipboard -- hands its picture out as PNG, and turns input steps

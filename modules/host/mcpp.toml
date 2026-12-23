@@ -1,13 +1,13 @@
-# openhal-host: openhal's device source for the machine a program runs on --
+# openhal.host: openhal's device source for the machine a program runs on --
 # Linux (sysfs, DRM, ALSA, evdev), macOS (IOKit, CoreGraphics, CoreAudio),
 # Windows (DXGI, the display and audio device lists, raw input). The system
 # headers are read only under src/native/.
 [package]
 namespace = "openhal"
-name      = "openhal-host"
+name      = "host"
 version   = "0.1.0"
 
-[targets.openhal-host]
+[targets.host]
 kind = "lib"
 
 [dependencies]

@@ -1,12 +1,12 @@
-# openhal-virtio: openhal's devices in the form a virtual machine's kernel drives (virtio over mmio):
+# openhal.virtio: openhal's devices in the form a virtual machine's kernel drives (virtio over mmio):
 # console, random source, control channel, shared directory. Standard library only: where bytes come from
 # and go to is given by whoever puts the machine together.
 [package]
 namespace   = "openhal"
-name        = "openhal-virtio"
+name        = "virtio"
 version     = "0.1.0"
 
-[targets.openhal-virtio]
+[targets.virtio]
 kind = "lib"
 
 [dependencies]

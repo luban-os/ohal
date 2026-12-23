@@ -2,7 +2,7 @@
 # ohal's rules (AGENTS.md), checked on every push before the builds:
 #   layers   a module imports the standard library, mcpp-index's libraries (openkal among them), openhal (openlifa's
 #            specification), base's modules and its own: never xlings.*, Luban's or the desktop's
-#   headers  a C or system header is read only in a provider's binding (*/src/native); nowhere a
+#   headers  a C or system header is read only in a provider's binding (modules/*/src/native); nowhere a
 #            preprocessor branch
 #   privacy  nothing identifies a person (no personal paths or emails); `privacy-ok: <why>` for a line
 #            that must
@@ -18,7 +18,7 @@ while IFS=: read -r file line rest; do
   echo "layers: $file:$line imports $module, which is not ohal's, base's, a specification's or mcpp-index's"; fail=1
 done < <(grep -rnE --include='*.cpp' --include='*.cppm' '^[[:space:]]*(export[[:space:]]+)?import[[:space:]]+[A-Za-z0-9_.:]+;' . | grep -v '^\./target/')
 
-bind='^\./[^/]+/src/native/'
+bind='^\./modules/[^/]+/src/native/'
 hits="$(grep -rnE --include='*.cpp' --include='*.cppm' --include='*.mm' '^[[:space:]]*#[[:space:]]*(include|if|ifdef|ifndef|elif|define)\b' . \
         | grep -v '^\./target/' | grep -vE "$bind" || true)"
 if [[ -n "$hits" ]]; then echo "headers: a header or preprocessor branch outside the binding units:"; echo "$hits"; fail=1; fi

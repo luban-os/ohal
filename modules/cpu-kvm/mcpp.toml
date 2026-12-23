@@ -1,18 +1,18 @@
-# openhal-cpu-kvm: the processors' provider of a machine on a Linux with KVM (openhal 0.6 §9). The
+# openhal.cpu-kvm: the processors' provider of a machine on a Linux with KVM (openhal 0.6 §9). The
 # library is the conversation with whoever runs the machine; the program is the provider, started with the
 # connection as its input. It holds /dev/kvm and nothing else. System headers only in src/native/; where
 # there is no KVM to use, src/native/none.cpp says so.
 [package]
 namespace   = "openhal"
-name        = "openhal-cpu-kvm"
+name        = "cpu-kvm"
 version     = "0.1.0"
 
-# The program, and the library for whoever runs a provider in a process of its own making.
+# The program, which has its whole name wherever it is laid, and the library for whoever runs a provider in a process of its own making.
 [targets.openhal-cpu-kvm]
 kind = "bin"
 main = "src/main.cpp"
 
-[targets.openhal-cpu-kvm-lib]
+[targets.cpu-kvm]
 kind = "lib"
 
 [dependencies]

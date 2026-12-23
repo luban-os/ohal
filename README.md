@@ -5,13 +5,13 @@ name its implementation; this repository was `luban-os/hal`): the devices a prog
 [Luban OS](https://github.com/luban-os/luban) and [xdesk](https://github.com/luban-os/xdesk) uses.
 C++23 modules, Linux, macOS and Windows.
 
-| Package | What |
+| `modules/` | What |
 |---|---|
-| `openhal-host/` | `openhal.host`: this machine's devices by kind, a virtual display and clipboard; one binding per system (`src/native`) |
-| `openhal-emu/` | `openhal.emu`: a machine's emulated devices (a display whose frames are shared, input) |
-| `openhal-cpu-kvm/` | the processors of a machine on an x86_64 Linux: a library and a provider program that holds `/dev/kvm` and nothing else (openhal §9) |
-| `openhal-virtio/` | `openhal.virtio`: a machine's devices as virtio over mmio: console, random source, control channel, shared directory (to a file service it is given) |
-| `openhal-terminal/` | virtual terminals that are left and joined again (openhal §10): a pseudo-terminal on Linux and macOS, a pseudo console on Windows (1809 and later); the library `openhal.terminal.pty`, and a program that gives one terminal on openbus |
+| `host` | `openhal.host`: this machine's devices by kind, a virtual display and clipboard; one binding per system (`src/native`) |
+| `emu` | `openhal.emu`: a machine's emulated devices (a display whose frames are shared, input) |
+| `virtio` | `openhal.virtio`: a machine's devices as virtio over mmio: console, random source, control channel, shared directory (to a file service it is given) |
+| `cpu-kvm` | the processors of a machine on an x86_64 Linux (openhal §9): a library, and `openhal-cpu-kvm`, a provider that holds `/dev/kvm` and nothing else |
+| `terminal` | terminals that are left and joined again (openhal §10): a pseudo-terminal on Linux and macOS, a pseudo console on Windows (1809 and later); the library `openhal.terminal.pty`, and `openhal-terminal`, a program that gives one on openbus |
 
 The specification is openlifa's (`openlifa.openhal`); what two or more repositories share comes from
 [base](https://github.com/luban-os/base) (`opensal`, `luban.testkit`).
@@ -35,7 +35,7 @@ that drawing is what is written; the console is in UTF-8, and an end by Ctrl-C i
 ```bash
 xlings install              # mcpp and mtest, as .xlings.json pins them
 mcpp build --workspace
-mtest run --set full        # tests/unit
+mtest run --set full
 ```
 
 ## License

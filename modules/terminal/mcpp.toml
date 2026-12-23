@@ -1,18 +1,18 @@
-# openhal-terminal: virtual terminals (openhal 0.6 §10): programs on pseudo-terminals that outlive whoever
+# openhal.terminal: virtual terminals (openhal 0.6 §10): programs on pseudo-terminals that outlive whoever
 # looks at them, as a library and as a program that gives one terminal on openbus. System headers only in
 # src/native/: a pseudo-terminal on Linux and macOS, a pseudo console on Windows; elsewhere
 # src/native/none.cpp says that no terminal can be made.
 [package]
 namespace   = "openhal"
-name        = "openhal-terminal"
+name        = "terminal"
 version     = "0.1.0"
 
-# The program, and the library for whoever keeps terminals in a process of its own.
+# The program, which has its whole name wherever it is laid, and the library for whoever keeps terminals in a process of its own.
 [targets.openhal-terminal]
 kind = "bin"
 main = "src/main.cpp"
 
-[targets.openhal-terminal-lib]
+[targets.terminal]
 kind = "lib"
 
 [dependencies]

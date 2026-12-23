@@ -1,4 +1,4 @@
-# openhal-host
+# openhal.host
 
 openhal's device source for the machine a program runs on.
 

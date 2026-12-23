@@ -1,4 +1,4 @@
-// openhal-virtio driven as a guest's driver drives it: openhal's checks, each device's requests, queues
+// openhal.virtio driven as a guest's driver drives it: openhal's checks, each device's requests, queues
 // that cannot be followed, and random input with a fixed seed. OPENHAL_FUZZ_ROUNDS sets how many rounds.
 import std;
 import mcpplibs.mtest;

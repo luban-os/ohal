@@ -1,4 +1,4 @@
-// openhal-terminal as a library: openhal's check of terminals, and what the check cannot say in every system's
+// openhal.terminal as a library: openhal's check of terminals, and what the check cannot say in every system's
 // words. The programs on the terminals are copies of this one (mtest's children), so they are the same on every
 // system. Skipped where no program can be put on a terminal.
 import std;
