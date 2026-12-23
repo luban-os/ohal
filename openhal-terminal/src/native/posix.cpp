@@ -143,7 +143,9 @@ public:
             if (!name) return std::unexpected(said("no terminal can be made"));
             terminal = name;
         }
-        if (!sized(master_.fd, size)) return std::unexpected(said("the terminal takes no size"));
+        // The program's side is held until the program has it: macOS sets no size while nobody has that side.
+        const Descriptor side {::open(terminal.c_str(), O_RDWR | O_NOCTTY | O_CLOEXEC)};
+        if (side.fd < 0 || !sized(side.fd, size)) return std::unexpected(said("the terminal takes no size"));
 
         // Everything the new program's side needs is made before the fork.
         std::vector<std::string> arguments = program.argv, variables = environment(program);
