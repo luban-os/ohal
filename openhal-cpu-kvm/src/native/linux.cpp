@@ -305,6 +305,15 @@ std::expected<void, std::string> Kvm::identify(int fd, std::uint32_t index) {
         if (e.function == 0xb || e.function == 0x1f) e.edx = index;
     }
     if (::ioctl(fd, KVM_SET_CPUID2, cpuid) != 0) return std::unexpected(failed("KVM_SET_CPUID2"));
+    // What a processor's firmware sets before a kernel sees it, and KVM does not: fast string operations,
+    // without which a kernel copies and clears memory the slow way; and this processor's microcode
+    // revision, by which a kernel judges whether it may use what the processor offers (PCID).
+    constexpr std::uint32_t kMiscEnable = 0x1a0, kFastStrings = 1, kMicrocodeRevision = 0x8b;
+    struct { kvm_msrs head; kvm_msr_entry entries[2]; } set{{2, 0}, {{kMiscEnable, 0, kFastStrings}, {kMicrocodeRevision, 0, 0}}};
+    struct { kvm_msrs head; kvm_msr_entry entry; } host{{1, 0}, {kMicrocodeRevision, 0, 0}};
+    if (::ioctl(kvm_, KVM_GET_MSRS, &host) == 1) set.entries[1].data = host.entry.data;
+    else set.head.nmsrs = 1;    // not told here
+    if (::ioctl(fd, KVM_SET_MSRS, &set) != static_cast<int>(set.head.nmsrs)) return std::unexpected(failed("KVM_SET_MSRS"));
     return {};
 }
 
