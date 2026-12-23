@@ -9,7 +9,7 @@ C++23 modules, Linux, macOS and Windows.
 |---|---|
 | `openhal-host/` | `openhal.host`: this machine's devices by kind, a virtual display and clipboard; one binding per system (`src/native`) |
 | `openhal-emu/` | `openhal.emu`: a machine's emulated devices (a display whose frames are shared, input) |
-| `openhal-cpu-kvm/` | the processors of a machine on an x86_64 Linux: a provider program that holds `/dev/kvm` and nothing else (openhal §9) |
+| `openhal-cpu-kvm/` | the processors of a machine on an x86_64 Linux: a library and a provider program that holds `/dev/kvm` and nothing else (openhal §9) |
 | `openhal-virtio/` | `openhal.virtio`: a machine's devices as virtio over mmio: console, random source, control channel, shared directory (to a file service it is given) |
 | `openhal-terminal/` | `openhal.terminal.pty`: virtual terminals that are left and joined again (openhal §10), on Linux and macOS |
 

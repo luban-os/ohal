@@ -7,9 +7,13 @@ namespace   = "openhal"
 name        = "openhal-cpu-kvm"
 version     = "0.1.0"
 
+# The program, and the library for whoever runs a provider in a process of its own making.
 [targets.openhal-cpu-kvm]
 kind = "bin"
 main = "src/main.cpp"
+
+[targets.openhal-cpu-kvm-lib]
+kind = "lib"
 
 [dependencies]
 openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "1d924c997572a2b4b432d4b0e1558202a9d2a637" }   # 0.6.0, until it is indexed (D70)
