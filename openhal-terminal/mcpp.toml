@@ -1,6 +1,7 @@
 # openhal-terminal: virtual terminals (openhal 0.6 §10): programs on pseudo-terminals that outlive whoever
 # looks at them, as a library and as a program that gives one terminal on openbus. System headers only in
-# src/native/; where there is no pseudo-terminal to use yet, src/native/none.cpp says so.
+# src/native/: a pseudo-terminal on Linux and macOS, a pseudo console on Windows; elsewhere
+# src/native/none.cpp says that no terminal can be made.
 [package]
 namespace   = "openhal"
 name        = "openhal-terminal"
@@ -27,7 +28,10 @@ sources = ["src/*.cppm"]
 [target.'cfg(any(linux, macos))'.build]
 sources = ["src/native/posix.cpp"]
 
-[target.'cfg(not(any(linux, macos)))'.build]
+[target.'cfg(windows)'.build]
+sources = ["src/native/windows.cpp"]
+
+[target.'cfg(not(any(linux, macos, windows)))'.build]
 sources = ["src/native/none.cpp"]
 
 [dev-dependencies]

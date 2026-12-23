@@ -1,8 +1,12 @@
 // The program openhal-terminal on a router of XBus: its program on a terminal that is left and joined
-// again (openhal 0.6 §10), over openbus. Skipped where no program can be put on a terminal.
+// again (openhal 0.6 §10), over openbus. The programs on the terminals are copies of this one (mtest's
+// children), so they are the same on every system. Skipped where no program can be put on a terminal.
 import std;
 import mcpplibs.mtest;
+import mcpplibs.os.env;
+import mcpplibs.os.platform;
 import mcpplibs.os.process;
+import mcpplibs.os.terminal;
 import openbus;
 import luban.xbus.node;
 import luban.xbus.router;
@@ -17,6 +21,148 @@ using Json = nlohmann::json;
 namespace {
 
 constexpr std::string_view kPath = "device/terminal/1";
+
+void say(std::string_view line) { std::cout << line << '\n' << std::flush; }
+
+// A line as it was typed, without what ends it.
+std::optional<std::string> heard() {
+    std::string line;
+    if (!std::getline(std::cin, line)) return std::nullopt;
+    if (line.ends_with('\r')) line.pop_back();
+    return line;
+}
+
+const child early {"openhal.terminal.early", [](std::vector<std::string>) {
+    say("early");
+    std::this_thread::sleep_for(1s);
+    say("late");
+    say("last " + heard().value_or("nothing"));
+    return 0;
+}};
+
+// Says the terminal's size, and each new one.
+const child sized {"openhal.terminal.sized", [](std::vector<std::string>) {
+    say("up");
+    for (std::string before;;) {
+        if (const auto size = os::terminal::size())
+            if (auto now = std::format("{}x{}", size->columns, size->rows); now != before) say("now " + (before = std::move(now)));
+        std::this_thread::sleep_for(50ms);
+    }
+    return 0;
+}};
+
+// Answers each line it reads, with a number of its own, and ends at `quit`.
+const child answers {"openhal.terminal.answers", [](std::vector<std::string>) {
+    const auto own = std::to_string(std::random_device{}());
+    while (const auto line = heard()) {
+        if (*line == "quit") return 3;
+        say(std::format("got {} by {};", *line, own));
+    }
+    return 1;
+}};
+
+// 200 writes of 64 KiB, some 13 MB: more than is kept for one who takes none.
+const child floods {"openhal.terminal.floods", [](std::vector<std::string>) {
+    (void)heard();
+    const std::string piece(65536, 'x');
+    for (int i = 0; i < 200; ++i) {
+        std::cout << piece << std::flush;
+        std::this_thread::sleep_for(10ms);
+    }
+    say("");
+    say("DONE");
+    (void)heard();
+    return 0;
+}};
+
+constexpr int kLines = 20000;
+
+const child lines {"openhal.terminal.lines", [](std::vector<std::string>) {
+    (void)heard();
+    const std::string filling(50, 'x');
+    for (int i = 0; i < kLines; ++i) std::cout << std::format("n={:05};", i) << filling << '\n';
+    say("LAST");
+    return 4;
+}};
+
+const child gone {"openhal.terminal.gone", [](std::vector<std::string>) {
+    say("gone-already");
+    return 5;
+}};
+
+// Ends at once: by a signal where there are signals (15, the request to end), else with a status of its own.
+const child quits {"openhal.terminal.quits", [](std::vector<std::string>) {
+    if constexpr (!os::is_windows) std::raise(15);
+    return 7;
+}};
+
+const child waits {"openhal.terminal.waits", [](std::vector<std::string>) {
+    say("up");
+    std::this_thread::sleep_for(100s);
+    return 0;
+}};
+
+const child touches {"openhal.terminal.touches", [](std::vector<std::string> args) {
+    std::ofstream(args.at(0)) << "started";
+    return 0;
+}};
+
+const child nothing {"openhal.terminal.nothing", [](std::vector<std::string>) { return 0; }};
+
+const child says {"openhal.terminal.says", [](std::vector<std::string> args) {
+    for (const auto& word : args) say(word);
+    return 0;
+}};
+
+// A router of XBus at the path it is given, until it is ended.
+const child routes {"openhal.terminal.routes", [](std::vector<std::string> args) {
+    xbus::Router router{xbus::RouterOptions{.root = "host/test", .listen = {{"unix", args.at(0)}}}};
+    if (const auto listening = router.listen(); !listening) {
+        say(listening.error());
+        return 1;
+    }
+    say("listening");
+    std::atomic<bool> stop { false };
+    router.run(stop);
+    return 0;
+}};
+
+std::vector<std::string> copy(std::string_view name, const std::vector<std::string>& args = {}) { return child_command(name, args); }
+
+// The text of what was written, without its control sequences: a system that draws the screen itself moves the
+// cursor between what it draws.
+std::string plain(std::string_view written) {
+    std::string text;
+    for (std::size_t i = 0; i < written.size(); ++i) {
+        if (written[i] != '\x1b') {
+            if (written[i] != '\r') text += written[i];
+            continue;
+        }
+        if (++i >= written.size()) break;
+        if (written[i] == '[') {
+            std::size_t end = i + 1;
+            while (end < written.size() && (written[end] < 0x40 || written[end] > 0x7e)) ++end;
+            if (end >= written.size()) break;
+            if (written[end] == 'C') {    // over blanks
+                int blanks = 0;
+                std::from_chars(written.data() + i + 1, written.data() + end, blanks);
+                text.append(static_cast<std::size_t>(std::max(blanks, 1)), ' ');
+            } else if (written[end] == 'H') {
+                text += '\n';
+            }
+            i = end;
+        } else if (written[i] == ']') {
+            while (i + 1 < written.size() && written[i] != '\x07' && written[i] != '\x1b') ++i;
+            if (written[i] == '\x1b') ++i;
+        }
+    }
+    return text;
+}
+
+// Whether what was written shows `what`: as it is, or with the control sequences a system draws with taken out.
+bool holds_text(std::string_view written, std::string_view what) {
+    return written.contains(what) || (os::is_windows && plain(written).contains(what));
+}
 
 std::string built() {
     const auto* given = std::getenv("MCPP_BIN_OPENHAL_TERMINAL");
@@ -54,7 +200,7 @@ struct Bus {
         std::error_code ignored;
         std::filesystem::remove_all(at, ignored);
     }
-    std::string name() const { return (at / "bus.sock").string(); }
+    std::string name() const { return (at / "bus.sock").generic_string(); }
     xbus::Address address() const { return {"local", name()}; }
     void up() {
         stop = false;
@@ -101,11 +247,12 @@ struct Terminal {
         }
         return said == "ready\n";
     }
+    // What it said of itself, waiting no longer than a moment for more of it.
     std::string errors() {
         std::string all;
-        while (const auto chunk = process.read_error()) {
-            if (chunk->empty()) break;
-            all += *chunk;
+        while (const auto chunk = process.read_error_for(2s)) {
+            if (!*chunk || (*chunk)->empty()) break;
+            all += **chunk;
         }
         return all;
     }
@@ -120,8 +267,8 @@ struct Terminal {
     }
 };
 
-std::shared_ptr<xbus::Node> node_on(const Bus& bus) {
-    auto node = xbus::Node::connect({.name = "test", .router = bus.address(), .telemetry = false});
+std::shared_ptr<xbus::Node> node_on(const xbus::Address& router) {
+    auto node = xbus::Node::connect({.name = "test", .router = router, .telemetry = false});
     expect(fatal(node.has_value())) << node.error_or("");
     return *node;
 }
@@ -145,14 +292,14 @@ struct Look {
     }
     bool shows(std::string_view what, std::chrono::seconds patience = 15s) {
         const auto until = std::chrono::steady_clock::now() + patience;
-        while (!text.contains(what) && std::chrono::steady_clock::now() < until) {
+        while (!holds_text(text, what) && std::chrono::steady_clock::now() < until) {
             take(100ms);
             if (stream.ended()) {
                 while (const auto chunk = stream.read(0ms)) text += chunk->bytes;
                 break;
             }
         }
-        return text.contains(what);
+        return holds_text(text, what);
     }
     // Everything until the stream's end.
     bool ends(std::chrono::seconds patience = 15s) {
@@ -194,13 +341,6 @@ std::expected<Json, std::string> control(xbus::Node& node, const Json& asked) {
     return Json::parse(answered->front(), nullptr, false);
 }
 
-std::vector<std::string> shell(std::string script) { return {"sh", "-c", std::move(script)}; }
-
-// Answers each line it reads, with its own number, and ends at `quit`.
-std::vector<std::string> answering() {
-    return shell("while IFS= read -r line; do case \"$line\" in quit) exit 3 ;; *) echo \"got $line by $$;\" ;; esac; done");
-}
-
 }  // namespace
 
 UTest Provider__SaysWhetherATerminalCanBeMade{"Provider.SaysWhetherATerminalCanBeMade", tag{"terminal"}, clause{"HAL-TERMINAL-PROGRAM"}, [] {
@@ -219,17 +359,18 @@ UTest Provider__SaysWhetherATerminalCanBeMade{"Provider.SaysWhetherATerminalCanB
 UTest Provider__KeepsWhatWasWrittenAndFollows{"Provider.KeepsWhatWasWrittenAndFollows", tag{"terminal"}, clause{"HAL-TERMINAL-PROGRAM"}, [] {
     need_terminals();
     Bus bus;
-    Terminal terminal{bus.name(), shell("echo early; sleep 1; echo late; IFS= read -r x; echo \"last $x\"")};
+    Terminal terminal{bus.name(), copy("openhal.terminal.early")};
     expect(fatal(terminal.ready()));
     std::this_thread::sleep_for(300ms);    // `early` was written before anyone looked
-    const auto node = node_on(bus);
+    const auto node = node_on(bus.address());
     Events events{*node};
     auto look = Look::at(*node);
     expect(look.shows("late")) << look.text;
     expect(look.text.contains("early")) << look.text;
-    expect(look.type("end\n"));
+    expect(look.type("end\r"));
     expect(look.ends()) << look.text;
-    expect(look.text.ends_with("last end\r\n")) << look.text;
+    expect(plain(look.text).contains("last end")) << look.text;
+    if constexpr (!os::is_windows) expect(look.text.ends_with("last end\r\n")) << look.text;
     const auto told = events.end();
     expect(fatal(told.has_value()));
     expect(*told == Json{{"event", "ended"}, {"status", 0}, {"signalled", false}}) << told->dump();
@@ -239,18 +380,18 @@ UTest Provider__KeepsWhatWasWrittenAndFollows{"Provider.KeepsWhatWasWrittenAndFo
 UTest Provider__TakesWhatIsTypedAndANewSize{"Provider.TakesWhatIsTypedAndANewSize", tag{"terminal"}, clause{"HAL-TERMINAL-PROGRAM"}, [] {
     need_terminals();
     Bus bus;
-    // Says each new size it is told of (SIGWINCH), and each line it reads.
-    Terminal terminal{bus.name(), shell("trap 'echo \"winch $(stty size)\"' WINCH; stty -echo; echo up; while :; do sleep 0.1; done")};
+    Terminal terminal{bus.name(), copy("openhal.terminal.sized")};
     expect(fatal(terminal.ready()));
-    const auto node = node_on(bus);
+    const auto node = node_on(bus.address());
     Events events{*node};
     auto look = Look::at(*node);
     expect(look.shows("up")) << look.text;
+    expect(look.shows("now 80x24")) << look.text;
 
     const auto resized = control(*node, {{"op", "resize"}, {"cols", 100}, {"rows", 30}});
     expect(fatal(resized.has_value())) << resized.error_or("");
     expect(*resized == Json{{"cols", 100}, {"rows", 30}}) << resized->dump();
-    expect(look.shows("winch 30 100")) << look.text;
+    expect(look.shows("now 100x30")) << look.text;
     const auto is = control(*node, {{"op", "describe"}});
     expect(fatal(is.has_value())) << is.error_or("");
     expect(*is == Json{{"kind", "virtual"}, {"cols", 100}, {"rows", 30}, {"running", true}}) << is->dump();
@@ -277,20 +418,20 @@ UTest Provider__TakesWhatIsTypedAndANewSize{"Provider.TakesWhatIsTypedAndANewSiz
 UTest Provider__IsLeftAndJoinedAgain{"Provider.IsLeftAndJoinedAgain", tag{"terminal"}, clause{"HAL-TERMINAL-PROGRAM"}, [] {
     need_terminals();
     Bus bus;
-    Terminal terminal{bus.name(), answering()};
+    Terminal terminal{bus.name(), copy("openhal.terminal.answers")};
     expect(fatal(terminal.ready()));
-    const auto node = node_on(bus);
+    const auto node = node_on(bus.address());
     auto first = Look::at(*node);
-    expect(first.type("one\n"));
+    expect(first.type("one\r"));
     expect(first.shows("got one")) << first.text;
     first.stream.close();
     std::this_thread::sleep_for(200ms);
     expect(terminal.running()) << "leaving does not end the program";
     auto second = Look::at(*node);
     expect(second.shows("got one")) << "what was written is kept: " << second.text;
-    expect(second.type("two\n"));
+    expect(second.type("two\r"));
     expect(second.shows("got two")) << second.text;
-    expect(second.type("quit\n"));
+    expect(second.type("quit\r"));
     expect(second.ends());
     expect(eq(terminal.status(), 3));
 }};
@@ -298,31 +439,30 @@ UTest Provider__IsLeftAndJoinedAgain{"Provider.IsLeftAndJoinedAgain", tag{"termi
 UTest Provider__TwoLookAtOnce{"Provider.TwoLookAtOnce", tag{"terminal"}, clause{"HAL-TERMINAL-PROGRAM"}, [] {
     need_terminals();
     Bus bus;
-    Terminal terminal{bus.name(), answering()};
+    Terminal terminal{bus.name(), copy("openhal.terminal.answers")};
     expect(fatal(terminal.ready()));
-    const auto node = node_on(bus);
+    const auto node = node_on(bus.address());
     auto a = Look::at(*node);
     auto b = Look::at(*node);
-    expect(a.type("from-a\n"));
+    expect(a.type("from-a\r"));
     expect(a.shows("got from-a") && b.shows("got from-a")) << a.text << b.text;
-    expect(b.type("from-b\n"));
+    expect(b.type("from-b\r"));
     expect(a.shows("got from-b") && b.shows("got from-b")) << a.text << b.text;
-    expect(a.type("quit\n"));
+    expect(a.type("quit\r"));
     expect(a.ends() && b.ends());
     expect(eq(terminal.status(), 3));
 }};
 
 UTest Provider__ASlowLookerHoldsNothingBack{"Provider.ASlowLookerHoldsNothingBack", tag{"terminal"}, clause{"HAL-TERMINAL-PROGRAM"}, [] {
     need_terminals();
+    if constexpr (os::is_windows) skip("what a system draws of the program's screen is not what it wrote, byte for byte");
     Bus bus;
-    // 200 writes of 64 KiB, some 13 MB: more than is kept for one who takes none.
-    Terminal terminal{bus.name(), shell("IFS= read -r x; i=0; while [ $i -lt 200 ]; do head -c 65536 /dev/zero | tr '\\0' x; "
-                                        "i=$((i+1)); sleep 0.01; done; echo; echo DONE; IFS= read -r x")};
+    Terminal terminal{bus.name(), copy("openhal.terminal.floods")};
     expect(fatal(terminal.ready()));
-    const auto node = node_on(bus);
+    const auto node = node_on(bus.address());
     auto slow = Look::at(*node, 4096);    // grants 4 KiB and reads nothing
     auto quick = Look::at(*node);
-    expect(quick.type("go\n"));
+    expect(quick.type("go\r"));
     expect(quick.shows("DONE", 90s)) << "the program ran on: " << quick.text.size();
     expect(eq(std::ranges::count(quick.text, 'x'), std::ptrdiff_t{200 * 65536})) << "the other was given all";
     const auto until = std::chrono::steady_clock::now() + 10s;
@@ -330,7 +470,7 @@ UTest Provider__ASlowLookerHoldsNothingBack{"Provider.ASlowLookerHoldsNothingBac
     expect(slow.stream.ended()) << "one that takes nothing is let go";
     auto again = Look::at(*node);
     expect(again.shows("DONE")) << "and may join again";
-    expect(quick.type("\n"));
+    expect(quick.type("\r"));
     expect(quick.ends() && again.ends());
     expect(eq(terminal.status(), 0));
 }};
@@ -338,13 +478,13 @@ UTest Provider__ASlowLookerHoldsNothingBack{"Provider.ASlowLookerHoldsNothingBac
 UTest Provider__OutlivesARouterThatEnds{"Provider.OutlivesARouterThatEnds", tag{"terminal"}, clause{"HAL-TERMINAL-PROGRAM"}, [] {
     need_terminals();
     Bus bus;
-    Terminal terminal{bus.name(), answering()};
+    Terminal terminal{bus.name(), copy("openhal.terminal.answers")};
     expect(fatal(terminal.ready()));
     std::string said;
     {
-        const auto node = node_on(bus);
+        const auto node = node_on(bus.address());
         auto look = Look::at(*node);
-        expect(look.type("one\n"));
+        expect(look.type("one\r"));
         expect(look.shows(";")) << look.text;
         const auto by = look.text.find("got one by ") + std::string_view("got one by ").size();
         said = look.text.substr(by, look.text.find(';', by) - by);
@@ -353,14 +493,14 @@ UTest Provider__OutlivesARouterThatEnds{"Provider.OutlivesARouterThatEnds", tag{
     std::this_thread::sleep_for(1500ms);
     expect(terminal.running()) << "the program notices nothing";
     bus.up();
-    const auto node = node_on(bus);
+    const auto node = node_on(bus.address());
     Events events{*node};
     auto again = Look::at(*node);
     expect(again.shows("got one")) << again.text;
-    expect(again.type("two\n"));
+    expect(again.type("two\r"));
     expect(again.shows("got two")) << again.text;
     expect(again.shows("got two by " + said + ";")) << "the same program: " << again.text;
-    expect(again.type("quit\n"));
+    expect(again.type("quit\r"));
     expect(again.ends());
     expect(events.end().has_value());
     expect(eq(terminal.status(), 3));
@@ -371,18 +511,27 @@ UTest Provider__OutlivesARouterThatEnds{"Provider.OutlivesARouterThatEnds", tag{
 UTest Provider__GivesAllOfItsOutputBeforeTheEnd{"Provider.GivesAllOfItsOutputBeforeTheEnd", tag{"terminal"}, clause{"HAL-TERMINAL-PROGRAM"}, [] {
     need_terminals();
     Bus bus;
-    Terminal terminal{bus.name(), shell("IFS= read -r x; head -c 3145728 /dev/zero | tr '\\0' x; echo; echo LAST; exit 4")};
+    Terminal terminal{bus.name(), copy("openhal.terminal.lines")};
     expect(fatal(terminal.ready()));
-    const auto node = node_on(bus);
+    const auto node = node_on(bus.address());
     auto quick = Look::at(*node);
     auto late = Look::at(*node, 1u << 18);
-    expect(quick.type("go\n"));
-    expect(quick.ends(60s)) << quick.text.size();
+    expect(quick.type("go\r"));
+    expect(quick.ends(120s)) << quick.text.size();
     std::this_thread::sleep_for(1s);
-    expect(late.ends(60s)) << late.text.size();
+    expect(late.ends(120s)) << late.text.size();
     for (const Look* look : {&quick, &late}) {
-        expect(eq(std::ranges::count(look->text, 'x'), std::ptrdiff_t{3145728}));
-        expect(look->text.ends_with("LAST\r\n")) << look->text.substr(look->text.size() - std::min<std::size_t>(look->text.size(), 40));
+        const auto text = plain(look->text);
+        std::set<int> seen;
+        for (auto at = text.find("n="); at != std::string::npos; at = text.find("n=", at + 2)) {
+            int number = -1;
+            std::from_chars(text.data() + at + 2, text.data() + std::min(at + 7, text.size()), number);
+            seen.insert(number);
+        }
+        seen.erase(-1);
+        expect(eq(seen.size(), std::size_t{kLines})) << "every line: " << look->text.size();
+        expect(text.contains("LAST")) << text.substr(text.size() - std::min<std::size_t>(text.size(), 200));
+        if constexpr (!os::is_windows) expect(look->text.ends_with("LAST\r\n"));
     }
     expect(eq(terminal.status(), 4));
 }};
@@ -390,10 +539,10 @@ UTest Provider__GivesAllOfItsOutputBeforeTheEnd{"Provider.GivesAllOfItsOutputBef
 UTest Provider__TellsAProgramsEndToWhoComesAfterIt{"Provider.TellsAProgramsEndToWhoComesAfterIt", tag{"terminal"}, clause{"HAL-TERMINAL-PROGRAM"}, [] {
     need_terminals();
     Bus bus;
-    Terminal terminal{bus.name(), shell("echo gone-already; exit 5")};
+    Terminal terminal{bus.name(), copy("openhal.terminal.gone")};
     expect(fatal(terminal.ready()));
     std::this_thread::sleep_for(500ms);
-    const auto node = node_on(bus);
+    const auto node = node_on(bus.address());
     Events events{*node};
     const auto told = events.end();    // retained at the control's path
     expect(fatal(told.has_value()));
@@ -403,7 +552,7 @@ UTest Provider__TellsAProgramsEndToWhoComesAfterIt{"Provider.TellsAProgramsEndTo
     expect((*is)["running"] == false && (*is)["ended"] == Json{{"status", 5}, {"signalled", false}}) << is->dump();
     auto late = Look::at(*node);
     expect(late.ends()) << late.text;
-    expect(late.text.contains("gone-already")) << late.text;
+    expect(plain(late.text).contains("gone-already")) << late.text;
     expect(eq(terminal.status(), 5));
 }};
 
@@ -412,9 +561,9 @@ UTest Provider__EndsSoonAfterItsProgramWhenNobodyLooks{"Provider.EndsSoonAfterIt
     need_terminals();
     Bus bus;
     const auto since = std::chrono::steady_clock::now();
-    Terminal terminal{bus.name(), shell("kill -TERM $$")};
+    Terminal terminal{bus.name(), copy("openhal.terminal.quits")};
     expect(fatal(terminal.ready()));
-    expect(eq(terminal.status(), 128 + 15));
+    expect(eq(terminal.status(), os::is_windows ? 7 : 128 + 15));
     const auto taken = std::chrono::steady_clock::now() - since;
     expect(taken >= 4s && taken < 15s) << std::chrono::duration_cast<std::chrono::milliseconds>(taken).count();
 }};
@@ -422,9 +571,9 @@ UTest Provider__EndsSoonAfterItsProgramWhenNobodyLooks{"Provider.EndsSoonAfterIt
 UTest Provider__ClosingEndsItsProgram{"Provider.ClosingEndsItsProgram", tag{"terminal"}, clause{"HAL-TERMINAL-PROGRAM"}, [] {
     need_terminals();
     Bus bus;
-    Terminal terminal{bus.name(), shell("echo up; sleep 100")};
+    Terminal terminal{bus.name(), copy("openhal.terminal.waits")};
     expect(fatal(terminal.ready()));
-    const auto node = node_on(bus);
+    const auto node = node_on(bus.address());
     Events events{*node};
     auto look = Look::at(*node);
     expect(look.shows("up"));
@@ -441,7 +590,7 @@ UTest Provider__StartsNothingWhereNoBusAnswers{"Provider.StartsNothingWhereNoBus
     need_terminals();
     Bus bus;
     const auto marker = bus.at / "started";
-    Terminal terminal{(bus.at / "nobody.sock").string(), {"touch", marker.string()}};
+    Terminal terminal{(bus.at / "nobody.sock").generic_string(), copy("openhal.terminal.touches", {marker.string()})};
     expect(eq(terminal.status(30s), 75));
     const auto why = terminal.errors();
     expect(why.contains("no openbus router answers")) << why;
@@ -455,12 +604,68 @@ UTest Provider__SaysWhyNothingRuns{"Provider.SaysWhyNothingRuns", tag{"terminal"
     expect(eq(missing.status(), 127));
     const auto why = missing.errors();
     expect(why.contains("is not a program")) << why;
-    Terminal nowhere{bus.name(), shell("true"), {"--cwd", "/no/such/directory"}};
+    Terminal nowhere{bus.name(), copy("openhal.terminal.nothing"), {"--cwd", "/no/such/directory"}};
     expect(eq(nowhere.status(), 127));
-    Terminal odd{bus.name(), shell("true"), {"--size", "0x3"}};
+    Terminal odd{bus.name(), copy("openhal.terminal.nothing"), {"--size", "0x3"}};
     expect(eq(odd.status(), 2));
-    const auto node = node_on(bus);
+    const auto node = node_on(bus.address());
     const auto offered = node->resolve("device/terminal/**");
     expect(fatal(offered.has_value()));
     expect(offered->empty()) << "nothing is offered of what did not start";
+}};
+
+// The arguments reach the program as they were given, whatever the system's own form of them.
+UTest Provider__GivesItsProgramItsArgumentsAsUtf8{"Provider.GivesItsProgramItsArgumentsAsUtf8", tag{"terminal"},
+                                                  clause{"HAL-TERMINAL-PROGRAM"}, [] {
+    need_terminals();
+    Bus bus;
+    const std::string word = "h\u00e9llo-\u6f22\u5b57";
+    // The system's own command line reads them there: the C library of a copy of this program would not.
+    const auto program = os::is_windows ? std::vector<std::string>{"cmd", "/d", "/c", "echo", word}
+                                        : copy("openhal.terminal.says", {word});
+    Terminal terminal{bus.name(), program};
+    expect(fatal(terminal.ready()));
+    const auto node = node_on(bus.address());
+    auto look = Look::at(*node);
+    expect(look.shows(word)) << look.text;
+    expect(look.ends());
+    expect(eq(terminal.status(), 0));
+}};
+
+// The bus may be an ok image's, as a manager's of runs is: the program reaches its socket.
+UTest Provider__IsReachedThroughARouterThatIsAnImage{"Provider.IsReachedThroughARouterThatIsAnImage", tag{"terminal"},
+                                                     clause{"HAL-TERMINAL-PROGRAM"}, [] {
+    need_terminals();
+    const auto* images = std::getenv("OPENHAL_TERMINAL_IMAGES");
+    if (!images) skip("no images of these programs were built for this run");
+    Bus bus;    // its directory; its own router listens elsewhere in it
+    const auto at = (bus.at / "image.sock").generic_string();
+    os::process::spawn_options options;
+    const auto* loader = std::getenv("OPENHAL_TERMINAL_OKRUN");
+    options.program = loader ? loader : "okrun";
+    options.args = {(std::filesystem::path(images) / "program_test.oke").string(), "--mtest-child", "openhal.terminal.routes", at};
+    options.out = os::process::stdio::pipe;
+    options.bound_lifetime = true;
+    auto router = os::process::process::spawn(options);
+    expect(fatal(router.has_value()));
+    std::string said;
+    const auto until = std::chrono::steady_clock::now() + 60s;
+    while (!said.contains("listening") && std::chrono::steady_clock::now() < until) {
+        const auto chunk = router->read_output_for(100ms);
+        if (!chunk || (*chunk && (*chunk)->empty())) break;
+        if (*chunk) said += **chunk;
+    }
+    if (!said.contains("listening")) said += router->read_error_for(1s).value_or(std::nullopt).value_or("");
+    expect(fatal(said.contains("listening"))) << said;
+
+    Terminal terminal{at, copy("openhal.terminal.answers")};
+    const bool ready = terminal.ready();
+    expect(fatal(ready)) << (ready ? std::string() : terminal.errors());
+    const auto node = node_on({"local", at});
+    auto look = Look::at(*node);
+    expect(look.type("one\r"));
+    expect(look.shows("got one")) << look.text;
+    expect(look.type("quit\r"));
+    expect(look.ends());
+    expect(eq(terminal.status(), 3));
 }};

@@ -1,5 +1,5 @@
-// openhal.terminal.pty.session: one program on a pseudo-terminal of its own -- what a system's binding
-// gives (src/native/).
+// openhal.terminal.pty.session: one program on a terminal of its own -- what a system's binding gives
+// (src/native/).
 export module openhal.terminal.pty.session;
 
 import std;
@@ -26,8 +26,11 @@ std::expected<std::unique_ptr<Session>, std::string> run(const Program& program,
 // Why no program can be put on a terminal here; empty when one can.
 std::string unavailable();
 
-// This program is no longer ended by the hang-up of whoever started it, nor by writing to who has gone: what
-// is left and joined again outlives both.
+// This program is no longer ended by what ends whoever started it -- a hang-up, a closing console, writing to
+// who has gone: what is left and joined again outlives them. It says what it has to say on standard output.
 void stand_apart();
+
+// The words this program was started with, after its own name, as UTF-8.
+std::vector<std::string> words_of(int argc, char** argv);
 
 }  // namespace openhal::terminal::pty

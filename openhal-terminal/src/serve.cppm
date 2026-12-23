@@ -163,6 +163,7 @@ public:
 
     int run() {
         if (const auto why = make(); why != 0) return why;
+        stand_apart();    // from here it outlives whoever started it
         std::cout << "ready\n" << std::flush;
         serve_until_told();
         const int status = status_->signalled ? 128 + status_->code : status_->code;
@@ -205,7 +206,7 @@ private:
         number_ = *number;
         (void)provider_->join(number_, *this);
 
-        const auto name = asked_.program.argv.front().substr(asked_.program.argv.front().find_last_of('/') + 1);
+        const auto name = asked_.program.argv.front().substr(asked_.program.argv.front().find_last_of("/\\") + 1);
         const auto offered = node_->offer(asked_.path + "/control",
                                           {.retained = true, .codec = kJson, .verb = "terminal-control", .effect = "irreversible",
                                            .interfaces = {"openhal.terminal-control@0.5"}},

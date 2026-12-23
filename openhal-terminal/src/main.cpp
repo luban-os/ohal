@@ -35,7 +35,7 @@ std::optional<openhal::terminal::Size> size_of(std::string_view text) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const std::vector<std::string> words(argv + std::min(argc, 1), argv + argc);
+    const auto words = pty::words_of(argc, argv);
     if (words.size() == 1 && words[0] == "--check") {
         if (const auto why = pty::unavailable(); !why.empty()) {
             std::println(std::cerr, "openhal-terminal: {}", why);
@@ -68,6 +68,5 @@ int main(int argc, char** argv) {
     if (asked.bus.empty() || asked.path.empty() || !sized) return refused("--bus, --as and --size are needed");
     if (asked.program.argv.empty()) return refused("no program is named after `--`");
 
-    pty::stand_apart();
     return pty::serve(asked);
 }

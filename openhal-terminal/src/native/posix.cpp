@@ -287,6 +287,8 @@ void stand_apart() {
     (void)::setsid();    // refused to the leader of a group, which ignoring the hang-up still serves
 }
 
+std::vector<std::string> words_of(int argc, char** argv) { return {argv + std::min(argc, 1), argv + argc}; }
+
 std::expected<std::unique_ptr<Session>, std::string> run(const Program& program, Size size, Output output, Ended ended) {
     if (program.argv.empty() || program.argv.front().empty()) return std::unexpected("no program is named");
     auto running = std::make_unique<Running>(std::move(output), std::move(ended));
