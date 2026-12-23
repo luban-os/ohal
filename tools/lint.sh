@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ohal's rules (AGENTS.md), checked on every push before the builds:
-#   layers   a module imports the standard library, mcpp-index's libraries, openhal (openlifa's
+#   layers   a module imports the standard library, mcpp-index's libraries (openkal among them), openhal (openlifa's
 #            specification), base's modules and its own: never xlings.*, Luban's or the desktop's
 #   headers  a C or system header is read only in a provider's binding (*/src/native); nowhere a
 #            preprocessor branch
@@ -13,7 +13,7 @@ fail=0
 own="$(grep -rhoE '^export module [A-Za-z0-9_.]+' --include='*.cppm' . | awk '{print $3}' | tr -d ';' | sort -u)"
 while IFS=: read -r file line rest; do
   module="$(sed -E 's/^[[:space:]]*(export[[:space:]]+)?import[[:space:]]+([A-Za-z0-9_.:]+).*/\2/' <<<"$rest")"
-  case "$module" in std|std.*|mcpplibs.*|nlohmann.*|compat.*|:*|openhal|openhal.*|opensal|opensal.*|openbus|openbus.*|luban.testkit*|luban.platform*|luban.i18n|luban.telemetry|luban.xbus*|luban.term) continue ;; esac
+  case "$module" in std|std.*|mcpplibs.*|openkal|openkal.*|nlohmann.*|compat.*|:*|openhal|openhal.*|opensal|opensal.*|openbus|openbus.*|luban.testkit*|luban.platform*|luban.i18n|luban.telemetry|luban.xbus*|luban.term) continue ;; esac
   grep -qxF "$module" <<<"$own" && continue
   echo "layers: $file:$line imports $module, which is not ohal's, base's, a specification's or mcpp-index's"; fail=1
 done < <(grep -rnE --include='*.cpp' --include='*.cppm' '^[[:space:]]*(export[[:space:]]+)?import[[:space:]]+[A-Za-z0-9_.:]+;' . | grep -v '^\./target/')

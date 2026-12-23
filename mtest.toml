@@ -8,6 +8,7 @@ jobs  = 0
 
 [host]
 kind = "mcpp"
+args = ["--workspace"]    # each member's own tests too
 
 [ledger.requirements]
 file     = "tests/ledgers/requirements.txt"
