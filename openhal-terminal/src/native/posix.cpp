@@ -116,7 +116,7 @@ std::optional<std::string> file_of(const Program& program) {
     for (int fd = 3; fd < descriptors; ++fd) ::fcntl(fd, F_SETFD, FD_CLOEXEC);
     for (const int signal : {SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGPIPE, SIGCHLD, SIGTSTP, SIGTTIN, SIGTTOU}) ::signal(signal, SIG_DFL);
     sigset_t nothing;
-    ::sigemptyset(&nothing);
+    sigemptyset(&nothing);    // a macro on macOS
     ::sigprocmask(SIG_SETMASK, &nothing, nullptr);
     if (*directory && ::chdir(directory) != 0) fail();
     ::execve(file, argv, envp);
