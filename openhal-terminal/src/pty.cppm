@@ -1,5 +1,5 @@
 // openhal.terminal.pty: virtual terminals (openhal 0.6 §10) on the system's pseudo-terminals. A terminal
-// keeps what was written last and its program, whoever looks or does not.
+// keeps what was written last (kept.cppm) and its program, whoever looks or does not.
 export module openhal.terminal.pty;
 
 import std;
@@ -14,6 +14,7 @@ std::unique_ptr<Provider> make_provider();
 
 module :private;
 
+import openhal.terminal.pty.kept;
 import openhal.terminal.pty.session;
 
 namespace openhal::terminal::pty {
@@ -95,7 +96,7 @@ public:
         const std::scoped_lock held{lock_};    // nothing is written between what is kept and what follows
         const auto terminal = find(number);
         if (!terminal) return std::unexpected(none(number));
-        if (!terminal->kept.empty()) viewer.output(std::as_bytes(std::span(terminal->kept)));
+        if (const auto kept = terminal->kept.given(); !kept.empty()) viewer.output(std::as_bytes(std::span(kept)));
         if (terminal->ended) viewer.ended(*terminal->ended);
         terminal->viewers.push_back(&viewer);
         return {};
@@ -136,7 +137,7 @@ private:
     struct Terminal {
         Size                     size;
         std::shared_ptr<Session> session;
-        std::string              kept;
+        Kept                     kept { kKept };
         std::vector<Viewer*>     viewers;
         bool                     running { false };
         std::optional<Status>    ended;
@@ -150,8 +151,7 @@ private:
 
     void wrote(Terminal& terminal, std::span<const std::byte> written) {
         const std::scoped_lock held{lock_};
-        terminal.kept.append(reinterpret_cast<const char*>(written.data()), written.size());
-        if (terminal.kept.size() > 2 * kKept) terminal.kept.erase(0, terminal.kept.size() - kKept);
+        terminal.kept.wrote({reinterpret_cast<const char*>(written.data()), written.size()});
         for (auto* viewer : terminal.viewers) viewer->output(written);
     }
     void finished(Terminal& terminal, Status status) {

@@ -98,6 +98,19 @@ UTest Terminal__WhoeverJoinsIsGivenWhatWasWrittenLast{"Terminal.WhoeverJoinsIsGi
     expect(watching.text().contains("line 0\r\n") && watching.text().ends_with("line 19999\r\n"));
 }};
 
+UTest Terminal__WhoeverJoinsLaterIsAskedNothing{"Terminal.WhoeverJoinsLaterIsAskedNothing", tag{"terminal"},
+                                                clause{"HAL-TERMINAL"}, [] {
+    const auto provider = provider_or_skip();
+    const auto n = *provider->open({80, 24});
+    Looker watching, late;
+    expect(provider->join(n, watching).has_value());
+    expect(fatal(provider->start(n, shell("printf 'before \\033[6n\\033]11;?\\007\\033[c after'")).has_value()));
+    expect(fatal(watching.end().has_value()));
+    expect(provider->join(n, late).has_value());
+    expect(watching.text() == "before \x1b[6n\x1b]11;?\x07\x1b[c after") << watching.text().size();
+    expect(late.text() == "before  after") << late.text().size();
+}};
+
 UTest Terminal__ClosingEndsAProgramThatWillNot{"Terminal.ClosingEndsAProgramThatWillNot", tag{"terminal"}, clause{"HAL-TERMINAL"}, [] {
     const auto provider = provider_or_skip();
     const auto n = *provider->open({80, 24});
