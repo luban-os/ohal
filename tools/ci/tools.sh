@@ -34,7 +34,7 @@ install() {
 for tool in "$@"; do
   if [ "$tool" = okrun ] && [ -n "${UNRELEASED:-}" ]; then
     unreleased --okrun .cache/okrun
-    bin=$(dirname "$(find "$PWD/.cache/okrun" -type f \( -name okrun -o -name okrun.exe \))"); export PATH="$bin:$PATH"
+    bin=$(dirname "$(find "$PWD/.cache/okrun" -maxdepth 2 -type f -name 'okrun*'))"); export PATH="$bin:$PATH"
     [ -z "$windows" ] || bin=$(cygpath -w "$bin")
     echo "$bin" >> "$GITHUB_PATH"
   else
