@@ -48,9 +48,6 @@ using namespace std::chrono_literals;
 
 constexpr auto kBusPatience = 10s;    // for a router to answer before anything is started
 constexpr auto kLinger = 5s;          // after the program ended: for who looks, or comes to
-// XBus sends the end of a stream ahead of data still on its way (the end is a control frame, data is bulk):
-// the end follows the last of the output by a moment.
-constexpr auto kSettle = 250ms;
 constexpr std::size_t kBehind = 8u << 20;    // the most kept for a looker that has not taken it
 constexpr std::size_t kPiece = 64u << 10;
 
@@ -117,7 +114,6 @@ private:
             if (over_) break;
             if (pending_.empty()) {    // the program has ended and all it wrote is on its way
                 told_ = true;
-                changed_.wait_for(held, kSettle, [&] { return over_; });
                 break;
             }
             const auto taken = std::exchange(pending_, {});

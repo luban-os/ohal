@@ -28,6 +28,6 @@ nlohmann.json    = "3.12.0"
 openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "59443d6f87ef1224fff88b6d4e10107f506c0473" }   # 0.6.0, until it is indexed (D70)
 openhal-host     = { path = "openhal-host" }
 openhal-emu      = { path = "openhal-emu" }
-# base, by a commit of its main (D84)
-opensal.opensal       = { git = "https://github.com/luban-os/base.git", rev = "c89595759fc8648e52226e0bac42d305a2609b69" }
-luban.testkit = { git = "https://github.com/luban-os/base.git", rev = "c89595759fc8648e52226e0bac42d305a2609b69" }
+# base, by commit (D84)
+opensal.opensal       = { git = "https://github.com/luban-os/base.git", rev = "bbf4ecb288c9f313ec607d523449fd2283eecb81" }
+luban.testkit = { git = "https://github.com/luban-os/base.git", rev = "bbf4ecb288c9f313ec607d523449fd2283eecb81" }

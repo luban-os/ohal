@@ -366,6 +366,27 @@ UTest Provider__OutlivesARouterThatEnds{"Provider.OutlivesARouterThatEnds", tag{
     expect(eq(terminal.status(), 3));
 }};
 
+// All that a program wrote reaches whoever looks before the stream ends, however much of it was still on
+// its way when the program ended: to one that takes it as it comes, and to one that begins a second later.
+UTest Provider__GivesAllOfItsOutputBeforeTheEnd{"Provider.GivesAllOfItsOutputBeforeTheEnd", tag{"terminal"}, clause{"HAL-TERMINAL-PROGRAM"}, [] {
+    need_terminals();
+    Bus bus;
+    Terminal terminal{bus.name(), shell("IFS= read -r x; head -c 3145728 /dev/zero | tr '\\0' x; echo; echo LAST; exit 4")};
+    expect(fatal(terminal.ready()));
+    const auto node = node_on(bus);
+    auto quick = Look::at(*node);
+    auto late = Look::at(*node, 1u << 18);
+    expect(quick.type("go\n"));
+    expect(quick.ends(60s)) << quick.text.size();
+    std::this_thread::sleep_for(1s);
+    expect(late.ends(60s)) << late.text.size();
+    for (const Look* look : {&quick, &late}) {
+        expect(eq(std::ranges::count(look->text, 'x'), std::ptrdiff_t{3145728}));
+        expect(look->text.ends_with("LAST\r\n")) << look->text.substr(look->text.size() - std::min<std::size_t>(look->text.size(), 40));
+    }
+    expect(eq(terminal.status(), 4));
+}};
+
 UTest Provider__TellsAProgramsEndToWhoComesAfterIt{"Provider.TellsAProgramsEndToWhoComesAfterIt", tag{"terminal"}, clause{"HAL-TERMINAL-PROGRAM"}, [] {
     need_terminals();
     Bus bus;
