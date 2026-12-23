@@ -234,6 +234,88 @@ UTest Virtio__ASharedDirectoryIsAFileServicesToAnswer{"Virtio.ASharedDirectoryIs
     expect(eq(service.calls, 1));
 }};
 
+// A service that answers when told to, as contexts of their own do.
+struct Later {
+    struct Asked {
+        std::span<const device::Bytes>        request;
+        std::span<const device::MutableBytes> reply;
+        device::Done                          done;
+    };
+    std::vector<Asked> asked;
+    device::Submit submit() {
+        return [this](std::span<const device::Bytes> q, std::span<const device::MutableBytes> r, device::Done done) {
+            asked.push_back({q, r, std::move(done)});
+        };
+    }
+    // Answers one with what it asked for, from another context.
+    void answer(std::size_t which) {
+        std::thread([one = asked[which]] {
+            std::ranges::copy(one.request[0].first(std::min(one.request[0].size(), one.reply[0].size())), one.reply[0].begin());
+            one.done(one.request[0].size());
+        }).join();
+    }
+};
+
+UTest Virtio__ARequestIsAnsweredFromAnyContextAndInAnyOrder{"Virtio.ARequestIsAnsweredFromAnyContextAndInAnyOrder", tag{"virtio"}, clause{"HAL-VIRTIO-SHARE"}, [] {
+    Later service;
+    virtio::Share share("work", service.submit());
+    Guest guest(share);
+    guest.start(2);
+    guest.write_text(0x80000, "first");
+    guest.write_text(0x80100, "other");
+    guest.add(1, {{0x80000, 5, false}, {0x90000, 16, true}});
+    guest.add(1, {{0x80100, 5, false}, {0x90100, 16, true}});
+    guest.kick(1);
+    expect(fatal(eq(service.asked.size(), 2u)));
+    expect(eq(share.unanswered(), 2u));
+    expect(guest.used(1).empty());
+    // What the guest writes over its request after it was taken is not what is answered.
+    guest.write_text(0x80000, "XXXXX");
+    service.answer(1);
+    expect(guest.used(1) == std::vector<std::uint32_t>{5});
+    expect(eq(guest.text(0x90100, 5), std::string("other")));
+    expect(eq(guest.raised, 1));
+    service.answer(0);
+    expect(guest.used(1) == std::vector<std::uint32_t>{5});
+    expect(eq(guest.text(0x90000, 5), std::string("first")));
+    expect(eq(share.unanswered(), 0u));
+}};
+
+UTest Virtio__WhatIsAnsweredAfterAResetOrADetachIsDropped{"Virtio.WhatIsAnsweredAfterAResetOrADetachIsDropped", tag{"virtio"}, clause{"HAL-VIRTIO-SHARE"}, [] {
+    Later service;
+    auto share = std::make_unique<virtio::Share>("work", service.submit());
+    Guest guest(*share);
+    const auto ask = [&] {
+        guest.start(2);
+        guest.write_text(0x80000, "hello");
+        guest.add(1, {{0x80000, 5, false}, {0x90000, 16, true}});
+        guest.kick(1);
+    };
+    const auto untouched = [&] { return guest.text(0x90000, 5) == std::string(5, '\0'); };
+    ask();
+    guest.write_register(0x70, 0);    // reset
+    service.answer(0);
+    expect(untouched());
+    expect(eq(guest.raised, 0));
+    ask();
+    share->detach();
+    service.answer(1);
+    expect(untouched());
+    expect(eq(guest.raised, 0));
+
+    // A device that is gone before its service has answered.
+    Later other;
+    auto gone = std::make_unique<virtio::Share>("work", other.submit());
+    Guest second(*gone);
+    second.start(2);
+    second.add(1, {{0x80000, 5, false}, {0x90000, 16, true}});
+    second.kick(1);
+    expect(fatal(eq(other.asked.size(), 1u)));
+    gone.reset();
+    other.answer(0);
+    expect(eq(second.raised, 0));
+}};
+
 UTest Virtio__AQueueThatCannotBeFollowedStopsTheDevice{"Virtio.AQueueThatCannotBeFollowedStopsTheDevice", tag{"virtio"}, clause{"HAL-VIRTIO-UNTRUSTED"}, [] {
     std::string out;
     virtio::Console console(into(out));

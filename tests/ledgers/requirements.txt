@@ -34,7 +34,8 @@ HAL-CPU-CONFINED
 # openhal's devices as virtio: console, random source, control channel as a named port, over one checked queue
 HAL-VIRTIO-DEVICES
 
-# a shared directory is a virtio-fs device whose requests a file service answers as bytes
+# a shared directory is a virtio-fs device whose requests a file service answers as bytes, submitted and
+# completed from any context; what is answered after a reset or a detach is dropped
 HAL-VIRTIO-SHARE
 
 # what the guest writes is untrusted: a queue that cannot be followed stops the device until it is reset, and
