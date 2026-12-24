@@ -18,12 +18,12 @@ auto gpus = here.list(openhal::Kind::Gpu);      // or why they could not be read
 
 | `modules/` | What it holds |
 |---|---|
-| `host` | this machine's devices by kind |
-| `emu` | a virtual display with its clipboard; a machine's screen as one, and a window's events as an input device's reports |
-| `virtio` | a machine's devices as virtio over mmio: console, random source, control channel, shared directory, disk, network card, keyboard, pointer, touch screen, display, sound |
-| `disk`, `net` | a file as a disk, with a second one for what is written; a network for a guest without a right on the host |
-| `cpu` | the processors of a machine, and `openhal-cpu`, the program that gives them: KVM, the Windows Hypervisor Platform or Hypervisor.framework, as the system is |
-| `terminal` | terminals that are left and joined again, also as a program on openbus |
+| [`host`](modules/host) | this machine's devices by kind |
+| [`emu`](modules/emu) | a virtual display with its clipboard; a machine's screen as one, and a window's events as an input device's reports |
+| [`virtio`](modules/virtio) | a machine's devices as virtio over mmio: console, random source, control channel, shared directory, disk, network card, keyboard, pointer, touch screen, display, sound |
+| [`disk`](modules/disk), [`net`](modules/net) | a file as a disk, with a second one for what is written; a network for a guest without a right on the host |
+| [`cpu`](modules/cpu) | the processors of a machine, and `openhal-cpu`, the program that gives them: KVM, the Windows Hypervisor Platform or Hypervisor.framework, as the system is |
+| [`terminal`](modules/terminal) | terminals that are left and joined again, also as a program on openbus |
 
 ## What it is not
 
