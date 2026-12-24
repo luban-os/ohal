@@ -225,6 +225,7 @@ UTest Virtio__RandomInputOfABlockDeviceNeitherFailsNorReachesOutside{"Virtio.Ran
         one();
     };
     Guest guest(block);
+    std::optional<Scribbler> other(std::in_place, guest.memory(), 20261225);
     constexpr std::array<std::uint32_t, 7> kTypes{kIn, kOut, kFlush, kGetId, kDiscard, kWriteZeroes, 3};
     std::uint64_t finished = 0;
     for (std::uint64_t round = 0; round < rounds; ++round) {
@@ -242,6 +243,7 @@ UTest Virtio__RandomInputOfABlockDeviceNeitherFailsNorReachesOutside{"Virtio.Ran
         if (!later.empty() && random() % 2) answer_one();
         finished += guest.used(0).size();
     }
+    other.reset();
     block.detach();
     while (!later.empty()) answer_one();
     expect(guest.guards_untouched());

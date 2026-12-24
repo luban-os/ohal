@@ -115,6 +115,7 @@ UTest Virtio__RandomInputOfANetworkCardNeitherFailsNorReachesOutside{"Virtio.Ran
         longest = std::max<std::uint64_t>(longest, f.size());
     });
     Guest guest(net);
+    std::optional<Scribbler> other(std::in_place, guest.memory(), 20261230);
     const std::vector<std::byte> incoming(1600, std::byte{'i'});
     for (std::uint64_t round = 0; round < rounds; ++round) {
         if (net.broken() || round % 64 == 0) guest.start(2);
@@ -126,6 +127,7 @@ UTest Virtio__RandomInputOfANetworkCardNeitherFailsNorReachesOutside{"Virtio.Ran
         if (random() % 2) net.receive(std::span(incoming).first(random() % incoming.size()));
         finished += guest.used(queue).size();
     }
+    other.reset();
     net.detach();
     expect(guest.guards_untouched());
     expect(le(longest, std::uint64_t{1518}));

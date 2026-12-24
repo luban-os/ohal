@@ -94,6 +94,27 @@ struct Guest {
     }
 };
 
+// Another processor of the guest: it writes over the memory at random, a few bytes at a time, where the queues
+// and the requests of the cases lie, while a device reads there; until it goes.
+class Scribbler {
+public:
+    Scribbler(std::span<std::byte> memory, std::uint64_t seed) : thread_([memory, seed](std::stop_token stop) {
+        std::mt19937_64 random{seed};
+        constexpr std::array<std::pair<std::size_t, std::size_t>, 3> kWhere{{{0x10000, 0x10000}, {0x80000, 0x2000}, {0x90000, 0x1000}}};
+        while (!stop.stop_requested()) {
+            const auto [from, length] = kWhere[random() % kWhere.size()];
+            const std::uint64_t value = random() % 2 ? random() % 300 : random();
+            const std::size_t at = from + random() % length;
+            for (std::size_t i = 0; i < (std::size_t{1} << random() % 4) && at + i < memory.size(); ++i)
+                std::atomic_ref<std::byte>(memory[at + i]).store(static_cast<std::byte>(value >> (8 * i)), std::memory_order_relaxed);
+            std::this_thread::yield();
+        }
+    }) {}
+
+private:
+    std::jthread thread_;
+};
+
 inline std::span<const std::byte> bytes_of(std::string_view text) { return std::as_bytes(std::span(text)); }
 inline auto into(std::string& out) {
     return [&out](std::span<const std::byte> b) { out.append(reinterpret_cast<const char*>(b.data()), b.size()); };

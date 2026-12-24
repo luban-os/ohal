@@ -112,6 +112,7 @@ UTest Virtio__RandomInputOfAnInputDeviceNeitherFailsNorReachesOutside{"Virtio.Ra
     std::mt19937_64 random{20261227};
     virtio::Input input(Kind::touch);
     Guest guest(input);
+    std::optional<Scribbler> other(std::in_place, guest.memory(), 20261230);
     const std::vector<device::InputEvent> report(6, device::InputEvent{3, 0x35, 7});
     std::uint64_t given = 0, finished = 0;
     for (std::uint64_t round = 0; round < rounds; ++round) {
@@ -127,6 +128,7 @@ UTest Virtio__RandomInputOfAnInputDeviceNeitherFailsNorReachesOutside{"Virtio.Ra
         given += input.give(std::span(report).first(random() % 6));
         finished += guest.used(queue).size();
     }
+    other.reset();
     input.detach();
     expect(guest.guards_untouched());
     expect(gt(given, rounds / 20)) << given;

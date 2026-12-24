@@ -173,6 +173,7 @@ UTest Virtio__RandomInputOfASoundDeviceNeitherFailsNorReachesOutside{"Virtio.Ran
     std::mt19937_64 random{20261229};
     virtio::Sound sound;
     Guest guest(sound);
+    std::optional<Scribbler> other(std::in_place, guest.memory(), 20261230);
     std::array<std::byte, 256> samples{};
     std::uint64_t played = 0, recorded = 0, finished = 0;
     for (std::uint64_t round = 0; round < rounds; ++round) {
@@ -199,6 +200,7 @@ UTest Virtio__RandomInputOfASoundDeviceNeitherFailsNorReachesOutside{"Virtio.Ran
         recorded += sound.record(std::span(samples).first(random() % samples.size()));
         for (std::uint32_t q : {0u, 2u, 3u}) finished += guest.used(q).size();
     }
+    other.reset();
     sound.detach();
     expect(guest.guards_untouched());
     expect(gt(played, 0u) && gt(recorded, 0u)) << played << recorded;

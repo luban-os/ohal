@@ -336,6 +336,8 @@ UTest Virtio__RandomInputNeitherFailsNorReachesOutside{"Virtio.RandomInputNeithe
     std::array<std::pair<virtio::Mmio*, std::uint32_t>, 4> devices{{{&console, 2}, {&noise, 1}, {&control, 4}, {&share, 2}}};
     std::vector<std::unique_ptr<Guest>> guests;
     for (const auto& [device, queues] : devices) guests.push_back(std::make_unique<Guest>(*device));
+    std::vector<std::unique_ptr<Scribbler>> others;    // each guest's other processor
+    for (std::size_t i = 0; i < guests.size(); ++i) others.push_back(std::make_unique<Scribbler>(guests[i]->memory(), 20261225 + i));
 
     std::uint64_t finished = 0, broke = 0;
     // A number as a damaged driver would write it: mostly near what is valid.
@@ -382,6 +384,7 @@ UTest Virtio__RandomInputNeitherFailsNorReachesOutside{"Virtio.RandomInputNeithe
         guest.offered[queue] = static_cast<std::uint16_t>(guest.get(Guest::base(queue) + 0x1002, 2));
         if (out.size() > 1u << 20) out.clear();
     }
+    others.clear();
     share.detach();
     while (!later.empty()) answer_one();    // too late to be written anywhere
     for (const auto& guest : guests) expect(guest->guards_untouched());

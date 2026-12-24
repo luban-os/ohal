@@ -241,6 +241,7 @@ UTest Virtio__RandomInputOfADisplayNeitherFailsNorReachesOutside{"Virtio.RandomI
                         if (!c.picture.pixels.empty()) sum += std::to_integer<int>(c.picture.pixels.back());
                     });
     Guest guest(gpu);
+    std::optional<Scribbler> other(std::in_place, guest.memory(), 20261230);
     constexpr std::array<std::uint32_t, 12> kTypes{0x100, 0x101, 0x102, 0x103, 0x104, 0x105, 0x106, 0x107, 0x10a, 0x300, 0x301, 0x55};
     const auto small = [&random] { return static_cast<std::uint32_t>(random() % 4 ? random() % 9 : random()); };
     for (std::uint64_t round = 0; round < rounds; ++round) {
@@ -273,6 +274,7 @@ UTest Virtio__RandomInputOfADisplayNeitherFailsNorReachesOutside{"Virtio.RandomI
         if (random() % 1024 == 0) gpu.resize(static_cast<std::uint32_t>(random() % 5000), static_cast<std::uint32_t>(random() % 5000));
         finished += guest.used(queue).size();
     }
+    other.reset();
     gpu.detach();
     expect(guest.guards_untouched());
     expect(gt(shown, rounds / 1000)) << shown << sum;
