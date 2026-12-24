@@ -24,10 +24,15 @@ export namespace openhal::net::user {
 
 using packet::Ip;
 
-// Whether the guest may look up `host` (port 0) or reach it at `port`: `host` is the name the guest resolved
-// the address from, or the address in text. Asked on the network's thread, which waits for the answer: an
-// owner that must ask a person says no now and yes when the guest tries again.
-using May = std::function<bool(std::string_view host, std::uint16_t port)>;
+// Whether the guest may do one of two things, asked with all that is known:
+//   - look up `host`, a name: `address` is empty and `port` 0;
+//   - reach `address` (in text, as the host system will be given it: 127.0.0.1 for the gateway's) at `port`,
+//     by TCP or UDP: `host` is a name the guest resolved that address from, asked for each such name until one
+//     is allowed, or the address again where there is none.
+// So an owner that rules by name alone reads `host`, and one that will not have an allowed name lead to this
+// computer or to a private address reads `address` too. Asked on the network's thread, which waits for the
+// answer: an owner that must ask a person says no now and yes when the guest tries again.
+using May = std::function<bool(std::string_view host, std::string_view address, std::uint16_t port)>;
 // The addresses of a name. It may wait, and is called on threads of its own, which may end after the network.
 using Resolve = std::function<std::vector<Ip>(const std::string& name)>;
 // Gives the guest a frame; false when it has no room for one now, and `room` says when it has. Called on the
@@ -293,9 +298,10 @@ private:
 
     bool allowed(Ip destination, Ip host, std::uint16_t port) const {
         if (!options_.may) return false;
+        const auto address = packet::text(host);
         const auto named = names_.find(destination);
-        if (named == names_.end()) return options_.may(packet::text(host), port);
-        return std::ranges::any_of(named->second, [&](const std::string& name) { return options_.may(name, port); });
+        if (named == names_.end()) return options_.may(address, address, port);
+        return std::ranges::any_of(named->second, [&](const std::string& name) { return options_.may(name, address, port); });
     }
 
     // ── DHCP and DNS ────────────────────────────────────────────────
@@ -351,7 +357,7 @@ private:
         if (query->name.empty()) return answer_dns(*query, port, 3, {});    // what is no name exists nowhere
         if (const auto given = options_.names.find(query->name); given != options_.names.end())
             return answer_dns(*query, port, 0, told(query->name, {&given->second, 1}));
-        if (!options_.may || !options_.may(query->name, 0)) return answer_dns(*query, port, 5, {});    // refused
+        if (!options_.may || !options_.may(query->name, "", 0)) return answer_dns(*query, port, 5, {});    // refused
         if (query->type != 1) return answer_dns(*query, port, 0, {});    // no address of any other kind here
         if (resolving_ >= kMostResolving) return;    // the guest asks again
         ++resolving_;

@@ -264,19 +264,20 @@ void echo(kal_conn conn) {
     kal_stream_write(stream, end.data(), end.size());
 }
 
+// What the owner was asked: a name alone is `name/:0`, a connection `host/address:port`.
 struct Asked {
-    std::mutex                                     mutex;
-    std::vector<std::pair<std::string, std::uint16_t>> all;
+    std::mutex               mutex;
+    std::vector<std::string> all;
     user::May answering(bool answer) {
-        return [this, answer](std::string_view host, std::uint16_t port) {
+        return [this, answer](std::string_view host, std::string_view address, std::uint16_t port) {
             const std::scoped_lock held{mutex};
-            all.emplace_back(host, port);
+            all.push_back(std::format("{}/{}:{}", host, address, port));
             return answer;
         };
     }
-    bool has(std::string_view host, std::uint16_t port) {
+    bool has(std::string_view host, std::string_view address, std::uint16_t port) {
         const std::scoped_lock held{mutex};
-        return std::ranges::contains(all, std::pair{std::string(host), port});
+        return std::ranges::contains(all, std::format("{}/{}:{}", host, address, port));
     }
 };
 
@@ -330,8 +331,8 @@ UTest Net__ANameIsAskedOfTheOwnerBeforeTheHost{"Net.ANameIsAskedOfTheOwnerBefore
     std::mutex mutex;
     std::vector<std::string> resolved;
     user::Options options;
-    options.may = [&](std::string_view host, std::uint16_t port) {
-        return asked.answering(host != "secret.test")(host, port);
+    options.may = [&](std::string_view host, std::string_view address, std::uint16_t port) {
+        return asked.answering(host != "secret.test")(host, address, port);
     };
     options.resolve = [&](const std::string& name) -> std::vector<Ip> {
         const std::scoped_lock held{mutex};
@@ -342,10 +343,10 @@ UTest Net__ANameIsAskedOfTheOwnerBeforeTheHost{"Net.ANameIsAskedOfTheOwnerBefore
     options.names = {{"given.test", packet::ip(192, 0, 2, 9)}};
     Guest guest(std::move(options));
     expect(guest.ask("given.test") == std::pair{0, std::vector<Ip>{packet::ip(192, 0, 2, 9)}});
-    expect(!asked.has("given.test", 0));
+    expect(!asked.has("given.test", "", 0));
     // The host's loopback is not among a name's addresses.
     expect(guest.ask("Far.Test") == std::pair{0, std::vector<Ip>{packet::ip(192, 0, 2, 7)}});
-    expect(asked.has("far.test", 0));
+    expect(asked.has("far.test", "", 0));
     expect(eq(guest.ask("gone.test").first, 3));      // no such name
     expect(eq(guest.ask("secret.test").first, 5));    // refused
     expect(guest.ask("far.test", 28) == std::pair{0, std::vector<Ip>{}});    // no address of another kind
@@ -360,7 +361,7 @@ UTest Net__WhatIsNoNameIsNeitherAskedOfTheOwnerNorResolved{"Net.WhatIsNoNameIsNe
     std::mutex mutex;
     std::vector<std::string> asked, resolved;
     user::Options options;
-    options.may = [&](std::string_view host, std::uint16_t) {
+    options.may = [&](std::string_view host, std::string_view, std::uint16_t) {
         const std::scoped_lock held{mutex};
         asked.emplace_back(host);
         return host.ends_with(".allowed.example");
@@ -389,6 +390,31 @@ UTest Net__WhatIsNoNameIsNeitherAskedOfTheOwnerNorResolved{"Net.WhatIsNoNameIsNe
     expect(eq(at(got->body, 0), 0x43u) && eq(at(got->body, 1), 0x21u) && eq(at(got->body, 3) & 15, 1u));
 }};
 
+// An allowed name may resolve to this computer or to a private network: the owner sees where it leads.
+UTest Net__TheOwnerIsToldWhereANameLeads{"Net.TheOwnerIsToldWhereANameLeads", tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    Server server;    // listening, and never reached
+    Asked asked;
+    // Refuses every address of this computer and of 192.168.0.0/16, whatever name led there.
+    user::Options options{.loopback = true};
+    options.may = [&](std::string_view host, std::string_view address, std::uint16_t port) {
+        asked.answering(true)(host, address, port);
+        return !address.starts_with("127.") && !address.starts_with("192.168.");
+    };
+    options.resolve = [](const std::string& name) -> std::vector<Ip> {
+        return {name == "here.allowed.example" ? packet::ip(127, 0, 0, 1) : packet::ip(192, 168, 1, 10)};
+    };
+    Guest guest(std::move(options));
+    expect(guest.ask("here.allowed.example") == std::pair{0, std::vector<Ip>{user::kGateway}});
+    expect(guest.ask("inside.allowed.example") == std::pair{0, std::vector<Ip>{packet::ip(192, 168, 1, 10)}});
+    expect(asked.has("here.allowed.example", "", 0));
+    Tcp here{guest, 40010, user::kGateway, server.port};
+    expect(!here.connect() && here.reset);
+    expect(asked.has("here.allowed.example", "127.0.0.1", server.port));
+    Tcp inside{guest, 40011, packet::ip(192, 168, 1, 10), 80};
+    expect(!inside.connect() && inside.reset);
+    expect(asked.has("inside.allowed.example", "192.168.1.10", 80));
+}};
+
 UTest Net__AConnectionCarriesBytesBothWaysAndHalfCloses{"Net.AConnectionCarriesBytesBothWaysAndHalfCloses",
     tag{"net"}, clause{"HAL-NET-USER"}, [] {
     Server server(echo);
@@ -397,7 +423,7 @@ UTest Net__AConnectionCarriesBytesBothWaysAndHalfCloses{"Net.AConnectionCarriesB
     Guest guest({.may = asked.answering(true), .loopback = true});
     Tcp tcp{guest, 40000, user::kGateway, server.port};
     expect(fatal(tcp.connect()));
-    expect(asked.has("127.0.0.1", server.port));
+    expect(asked.has("127.0.0.1", "127.0.0.1", server.port));
     // More than the window holds, so that both directions fill and empty it.
     std::string data(300'000, ' ');
     for (std::size_t i = 0; i < data.size(); ++i) data[i] = static_cast<char>('a' + i % 23);
@@ -490,12 +516,12 @@ UTest Net__WhatIsNotAllowedIsRefused{"Net.WhatIsNotAllowedIsRefused", tag{"net"}
     Guest guest(std::move(options));
     Tcp by_address{guest, 40002, user::kGateway, server.port};
     expect(!by_address.connect() && by_address.reset);
-    expect(asked.has("127.0.0.1", server.port));
+    expect(asked.has("127.0.0.1", "127.0.0.1", server.port));
     // An address the guest was told for a name is asked about by that name.
     expect(eq(guest.ask("named.test").second.size(), 1u));
     Tcp by_name{guest, 40003, packet::ip(192, 0, 2, 1), 80};
     expect(!by_name.connect() && by_name.reset);
-    expect(asked.has("named.test", 80));
+    expect(asked.has("named.test", "192.0.2.1", 80));
     // A datagram is refused as unreachable.
     guest.send_udp(user::kGateway, 4000, server.port, bytes("x"));
     const auto got = guest.packet_in();
@@ -528,7 +554,7 @@ UTest Net__AConnectionTheHostRefusesIsReset{"Net.AConnectionTheHostRefusesIsRese
     Guest guest({.may = asked.answering(true), .loopback = true});
     Tcp tcp{guest, 40010, user::kGateway, port};
     expect(!tcp.connect() && tcp.reset);
-    expect(asked.has("127.0.0.1", port));
+    expect(asked.has("127.0.0.1", "127.0.0.1", port));
 }};
 
 UTest Net__DatagramsGoAndTheirAnswersReturn{"Net.DatagramsGoAndTheirAnswersReturn", tag{"net"}, clause{"HAL-NET-USER"}, [] {
@@ -675,7 +701,7 @@ UTest Net__RandomInputFromAGuestNeitherFailsNorEndsTheNetwork{"Net.RandomInputFr
     const auto rounds = wanted ? std::stoull(wanted) : 100'000ull;
     Crowd crowd;
     expect(fatal(crowd.server.port != 0));
-    user::Options options{.may = [open = crowd.server.port](std::string_view, std::uint16_t port) { return port == open; },
+    user::Options options{.may = [open = crowd.server.port](std::string_view, std::string_view, std::uint16_t port) { return port == open; },
                           .loopback = true};
     options.resolve = [](const std::string&) { return std::vector<Ip>{}; };
     Guest guest(std::move(options));
