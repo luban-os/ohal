@@ -42,3 +42,8 @@ HAL-TERMINAL
 # is told, it outlives its lookers and a router that ends, is left and joined again, holds back for no one
 # looker, tells the program's end with its status and ends with it (openhal 0.6 §10.7)
 HAL-TERMINAL-PROGRAM
+
+# the parts of a machine a provider answers in software where its hypervisor has none are functions of their
+# input, as the hardware's documents say: the I/O APIC, the 8254 with port 0x61, PSCI 1.0 and an arm64 trap's
+# syndrome (openhal 0.6 §8.4, §9)
+HAL-CPU-PARTS
