@@ -204,3 +204,54 @@ UTest Virtio__RandomInputOfASoundDeviceNeitherFailsNorReachesOutside{"Virtio.Ran
     expect(gt(played, 0u) && gt(recorded, 0u)) << played << recorded;
     expect(gt(finished, rounds / 10)) << finished;
 }};
+
+// A buffer is 256 KiB at most, and a stream holds as many as its queue: each at the bound and one past it.
+UTest Virtio__ASoundDeviceHoldsSoMuch{"Virtio.ASoundDeviceHoldsSoMuch", tag{"virtio"}, clause{"HAL-VIRTIO-UNTRUSTED"},
+    clause{"HAL-VIRTIO-SOUND"}, [] {
+    constexpr std::uint32_t kLargest = 1u << 18, kQueue = 256;
+    Card card;
+    expect(eq(card.status(parameters(0, 2 * (kLargest + 4), kLargest + 4)), kBad)) << "a period";
+    expect(eq(card.status(parameters(0, kLargest, kLargest)), kOk));
+    expect(eq(card.status(words({kPrepare, 0})), kOk));
+    Guest& guest = card.guest;
+    for (const std::uint32_t size : {kLargest, kLargest + 4}) {
+        guest.write_text(kBuffers, words({0}));
+        guest.add(2, {{kBuffers, 4 + size, false}, {kBuffers + 0x50000, 8, true}});
+        guest.kick(2);
+        // A buffer taken is answered once it was played; one that is not, at once.
+        expect(eq(guest.used(2).size(), size > kLargest ? 1u : 0u)) << size;
+    }
+    expect(eq(guest.get(kBuffers + 0x50000, 4), std::uint64_t{kBad}));
+
+    // The queue full of buffers, and one more: it is taken when one of them was played, as it is then.
+    Card full;
+    expect(eq(full.status(parameters(0, 4, 4)), kOk));
+    expect(eq(full.status(words({kPrepare, 0})), kOk));
+    Guest& driver = full.guest;
+    driver.start(4, kQueue);
+    expect(eq(full.status(parameters(0, 4, 4)), kOk));
+    expect(eq(full.status(words({kPrepare, 0})), kOk));
+    const auto queued = [&](std::uint32_t which, std::string_view samples) {
+        const auto at = kBuffers + 16 * which;
+        driver.write_text(at, words({0}) + std::string(samples));
+        const auto entry = Guest::base(2) + 16 * (2 * (which % (kQueue / 2)));
+        driver.put(entry, at, 8), driver.put(entry + 8, 8, 4), driver.put(entry + 12, 1, 2), driver.put(entry + 14, entry / 16 % 256 + 1, 2);
+        driver.put(entry + 16, kBuffers + 0x50000, 8), driver.put(entry + 24, 8, 4), driver.put(entry + 28, 2, 2);
+        driver.put(Guest::base(2) + 0x1004 + 2 * (which % kQueue), 2 * (which % (kQueue / 2)), 2);
+        driver.put(Guest::base(2) + 0x1002, which + 1, 2);
+        driver.kick(2);
+    };
+    for (std::uint32_t i = 0; i < kQueue; ++i) queued(i, "aaaa");
+    queued(kQueue, "xxxx");
+    driver.write_text(kBuffers + 16 * kQueue + 4, "yyyy");    // written over before it could be taken
+    expect(eq(full.status(words({kStart, 0})), kOk));
+    std::vector<std::byte> samples(4 * (kQueue + 1));
+    std::size_t played = 0;
+    while (const auto n = full.sound.play(std::span(samples).subspan(played, 4))) {
+        played += n;
+        driver.kick(2);    // the driver says again that there is something to take
+        if (played == samples.size()) break;
+    }
+    expect(fatal(eq(played, samples.size())));
+    expect(eq(bytes_from(std::span(samples).last(4)), std::string("yyyy")));
+}};

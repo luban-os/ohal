@@ -13,17 +13,18 @@ inline constexpr std::uint32_t kEntries = 8;
 
 // A guest: its memory, with guards around it, and the driver's side of one device's queues.
 struct Guest {
-    std::vector<std::byte>     bytes = std::vector<std::byte>(kGuard + kMemory + kGuard, std::byte{0xa5});
+    std::vector<std::byte>     bytes;
     std::atomic<std::uint32_t> status{0};
     int                        raised{0};
     device::Device&            device;
     std::array<std::uint16_t, 8> descriptor{}, offered{}, seen{};
 
-    explicit Guest(device::Device& d) : device(d) {
+    explicit Guest(device::Device& d, std::size_t memory_size = kMemory)
+        : bytes(kGuard + memory_size + kGuard, std::byte{0xa5}), device(d) {
         std::ranges::fill(memory(), std::byte{0});
         device.attach(device::Memory(memory()), device::Line{&status, [this] { ++raised; }});
     }
-    std::span<std::byte> memory() { return std::span(bytes).subspan(kGuard, kMemory); }
+    std::span<std::byte> memory() { return std::span(bytes).subspan(kGuard, bytes.size() - 2 * kGuard); }
     bool guards_untouched() const {
         const auto kept = [](std::byte b) { return b == std::byte{0xa5}; };
         return std::all_of(bytes.begin(), bytes.begin() + kGuard, kept) && std::all_of(bytes.end() - kGuard, bytes.end(), kept);

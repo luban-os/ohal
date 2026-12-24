@@ -278,3 +278,39 @@ UTest Virtio__RandomInputOfADisplayNeitherFailsNorReachesOutside{"Virtio.RandomI
     expect(gt(shown, rounds / 1000)) << shown << sum;
     expect(gt(finished, rounds / 2)) << finished;
 }};
+
+// The bounds of what a display holds, each at the bound and one past it.
+UTest Virtio__ADisplayHoldsSoManyPicturesRunsAndBytes{"Virtio.ADisplayHoldsSoManyPicturesRunsAndBytes",
+    tag{"virtio"}, clause{"HAL-VIRTIO-UNTRUSTED"}, clause{"HAL-VIRTIO-GPU"}, [] {
+    constexpr std::uint32_t kMostRuns = 16384;
+    {
+        Screen s;
+        // A command backing picture `id` by `count` runs, too long for the usual place.
+        const auto back = [&](std::uint32_t id, std::uint32_t count) {
+            auto attach = command(0x106, {id, count});
+            attach.resize(32 + 16 * std::size_t{count});
+            s.guest.write_text(kMemoryOfPictures, attach);
+            s.guest.add(0, {{kMemoryOfPictures, static_cast<std::uint32_t>(attach.size()), false}, {kAnswer, 2048, true}});
+            s.guest.kick(0);
+            expect(fatal(eq(s.guest.used(0).size(), 1u)));
+            return word(s.guest.text(kAnswer, 24), 0);
+        };
+        for (std::uint32_t id = 1; id <= 17; ++id) expect(eq(s.done(0x101, {id, 67, 1, 1}), kDone));
+        expect(eq(back(1, kMostRuns + 1), kWrong)) << "the runs of one picture";
+        for (std::uint32_t id = 1; id <= 16; ++id) expect(eq(back(id, kMostRuns), kDone)) << id;    // 2^18 in all
+        expect(eq(back(17, 1), kNoMemory)) << "the runs of all of them";
+        expect(eq(s.done(0x102, {1, 0}), kDone));    // what a picture held is free with it
+        expect(eq(back(17, kMostRuns), kDone));
+    }
+    {
+        Screen s;
+        std::uint32_t refused = 0;
+        for (std::uint32_t id = 1; id <= 1024; ++id) refused += s.done(0x101, {id, 67, 1, 1}) != kDone;
+        expect(eq(refused, 0u));
+        expect(eq(s.done(0x101, {1025, 67, 1, 1}), kNoMemory)) << "1024 pictures";
+    }
+    Screen s;
+    expect(eq(s.done(0x101, {1, 67, 16384, 4095}), kDone));    // 256 MiB but for one row of 64 KiB
+    expect(eq(s.done(0x101, {2, 67, 16384, 1}), kDone));
+    expect(eq(s.done(0x101, {3, 67, 1, 1}), kNoMemory)) << "256 MiB";
+}};

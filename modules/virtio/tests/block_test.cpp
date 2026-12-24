@@ -248,3 +248,71 @@ UTest Virtio__RandomInputOfABlockDeviceNeitherFailsNorReachesOutside{"Virtio.Ran
     expect(eq(beyond, std::uint64_t{0}));    // the disk is never asked past its end
     expect(gt(finished, rounds / 20)) << finished;
 }};
+
+// The bounds of a request, each at the bound and one past it.
+UTest Virtio__ABlockRequestMovesSixteenMebibytesAtMost{"Virtio.ABlockRequestMovesSixteenMebibytesAtMost",
+    tag{"virtio"}, clause{"HAL-VIRTIO-UNTRUSTED"}, clause{"HAL-VIRTIO-BLOCK"}, [] {
+    constexpr std::uint32_t kMost = 16u << 20, kSectors = kMost / 512;
+    Held disk(std::size_t{kMost} + 4096);
+    virtio::Block block(disk, false);
+    Guest guest(block, std::size_t{kMost} + (2u << 20));
+    guest.start(1);
+    for (const auto type : {kIn, kOut}) {
+        const int before = disk.calls;
+        expect(eq(request(guest, type, 0, kMost, type == kIn), std::uint64_t{0})) << type;
+        expect(eq(disk.calls, before + 1));
+        expect(eq(request(guest, type, 0, kMost + 512, type == kIn), std::uint64_t{1})) << type;
+        expect(eq(disk.calls, before + 1)) << "the disk is not asked";
+    }
+    // Zeroes are written from memory of the device's own, so they have the same bound; letting go moves
+    // nothing, and its bound is the one the device says.
+    std::vector<std::pair<device::Transfer::Kind, std::uint64_t>> asked;
+    virtio::Block large(std::uint64_t{4} << 30, false, device::Move([&](const device::Transfer& t, device::Moved moved) {
+        asked.emplace_back(t.kind, t.length);
+        moved(true);
+    }));
+    Guest second(large);
+    second.start(1);
+    for (const auto [type, most] : {std::pair{kWriteZeroes, kSectors}, std::pair{kDiscard, 1u << 22}}) {
+        expect(eq(std::uint64_t{most}, config(second, type == kDiscard ? 36 : 48, 4))) << "what the device says";
+        const auto before = asked.size();
+        expect(eq(let_go(second, type, 0, most), std::uint64_t{0})) << type;
+        expect(fatal(eq(asked.size(), before + 1)));
+        expect(eq(asked.back().second, std::uint64_t{most} * 512));
+        expect(eq(let_go(second, type, 0, most + 1), std::uint64_t{1})) << type;
+        expect(eq(asked.size(), before + 1));
+    }
+}};
+
+// A chain's lengths come to a gibibyte at most: what is given back of it is counted in four bytes, and what a
+// device does for one request has an end.
+UTest Virtio__AChainOfAGibibyteIsFollowedAndALongerOneIsNot{"Virtio.AChainOfAGibibyteIsFollowedAndALongerOneIsNot",
+    tag{"virtio"}, clause{"HAL-VIRTIO-UNTRUSTED"}, [] {
+    constexpr std::uint32_t kEntriesOfQueue = 256, kEach = 8u << 20;
+    constexpr std::uint64_t kRegion = 4u << 20;
+    for (const std::uint32_t past : {0u, 1u}) {
+        Held disk(64 * 512);
+        virtio::Block block(disk, false);
+        Guest guest(block, std::size_t{16} << 20);
+        guest.start(1, kEntriesOfQueue);
+        header(guest, kIn, 0);
+        // The header, then one region named again and again: 127 times whole and once short of the gibibyte.
+        constexpr std::uint32_t kDescriptors = 129;
+        const std::uint32_t last = (1u << 30) - 16 - 127 * kEach + past;
+        for (std::uint32_t i = 0; i < kDescriptors; ++i) {
+            const auto at = Guest::base(0) + 16 * i;
+            guest.put(at, i ? kRegion : kHeader, 8);
+            guest.put(at + 8, i == 0 ? 16 : i + 1 < kDescriptors ? kEach : last, 4);
+            guest.put(at + 12, (i ? 2u : 0u) | (i + 1 < kDescriptors ? 1u : 0u), 2);
+            guest.put(at + 14, i + 1, 2);
+        }
+        guest.put(kRegion + last - 1, 0xff, 1);    // where the status of the request lies
+        guest.put(Guest::base(0) + 0x1004, 0, 2);
+        guest.put(Guest::base(0) + 0x1002, 1, 2);
+        guest.kick(0);
+        expect(eq(block.broken(), past != 0)) << past;
+        // Followed, the request is more than a read may move, and is answered so.
+        expect(eq(guest.get(kRegion + last - 1, 1), std::uint64_t{past ? 0xffu : 1u})) << past;
+        expect(eq(disk.calls, 0));
+    }
+}};
