@@ -1,0 +1,18 @@
+# openhal.emu: devices nobody holds (openhal 0.3 §6; Luban OS design
+# 2026-10-24 §4.2) -- a virtual display that keeps the picture a desktop
+# draws (the provider side of opensal.wire), says what it is, gives it input
+# and hands its frames out as PNG; what tests, agents and a desktop without a
+# monitor run on. A kit: no xlings, no luban, no platform calls -- the bytes
+# come and go by whatever carries them (a bus stream).
+[package]
+namespace = "openhal"
+name      = "emu"
+version   = "0.1.0"
+
+[targets.emu]
+kind = "lib"
+
+[dependencies]
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "6459665b616d2f55ad907c8d35cb93a812034aff" }   # 0.6.0, until it is indexed (D70)
+opensal.opensal = { git = "https://github.com/luban-os/base.git", rev = "2ad8b2ba1fb936ed017a5ae544cc93c503692e82" }   # base, by commit (D84)
+nlohmann.json = "3.12.0"

@@ -1,0 +1,43 @@
+# openhal.terminal: virtual terminals (openhal 0.6 §10): programs on pseudo-terminals that outlive whoever
+# looks at them, as a library and as a program that gives one terminal on openbus. System headers only in
+# src/native/: a pseudo-terminal on Linux and macOS, a pseudo console on Windows; elsewhere
+# src/native/none.cpp says that no terminal can be made.
+[package]
+namespace   = "openhal"
+name        = "terminal"
+version     = "0.1.0"
+
+# The program, which has its whole name wherever it is laid, and the library for whoever keeps terminals in a process of its own.
+[targets.openhal-terminal]
+kind = "bin"
+main = "src/main.cpp"
+
+[targets.terminal]
+kind = "lib"
+
+[dependencies]
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "6459665b616d2f55ad907c8d35cb93a812034aff" }   # 0.6.0, until it is indexed (D70)
+# The program's bus: openbus and base's node of it (luban.xbus), by commit of base (D84).
+openbus.openbus = { git = "https://github.com/luban-os/base.git", rev = "2ad8b2ba1fb936ed017a5ae544cc93c503692e82" }
+luban.xbus      = { git = "https://github.com/luban-os/base.git", rev = "2ad8b2ba1fb936ed017a5ae544cc93c503692e82" }
+nlohmann.json   = "3.12.0"
+
+[build]
+sources = ["src/*.cppm"]
+
+[target.'cfg(any(linux, macos))'.build]
+sources = ["src/native/posix.cpp"]
+
+[target.'cfg(windows)'.build]
+sources = ["src/native/windows.cpp"]
+
+[target.'cfg(not(any(linux, macos, windows)))'.build]
+sources = ["src/native/none.cpp"]
+
+[dev-dependencies]
+mcpplibs.mtest = "0.11.6"
+mcpplibs.os    = "0.4.22"
+
+[test]
+programs = "directory"
+discover = ["tests/*.cpp"]

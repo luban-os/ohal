@@ -1,0 +1,16 @@
+# What needs the processors themselves: met on a host whose hypervisor a provider can use, by a run that says
+# so with MTEST_HOST -- linux-kvm (an x86_64 Linux whose user may open /dev/kvm; the CI job `kvm`) or
+# windows-whp (an x86_64 Windows whose Hypervisor Platform is on; the job `whp`). Those jobs fail when a case
+# is skipped. The arm64 KVM provider runs the same cases in an emulated machine (tools/ci/arm64-kvm.sh; the
+# job `arm64-kvm`), which fails when one is skipped. No host of this ledger has Hypervisor.framework: on a Mac a
+# person runs tools/try-on-a-mac.sh.
+
+# a machine's processors are given by a provider that holds the hypervisor, keeps openhal's conversation over
+# one connection, and runs the guest: every other access asked about, a written address an event, an event an
+# interrupt, the other processors started the architecture's way (openhal 0.6 §9)
+HAL-CPU-PROCESSORS
+
+# the provider, once it has the hypervisor open, keeps no right it can give up: on Linux no file, no network and
+# no system call that running the processors does not take; on Windows it starts no program and writes no file
+# of the user's
+HAL-CPU-CONFINED

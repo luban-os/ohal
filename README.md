@@ -1,2 +1,49 @@
-# hal
-Luban's openhal providers: host, window, emu (and later drm)
+# ohal
+
+The implementations of [openhal](https://github.com/openlifa/openhal): the devices a program uses, and those a virtual
+machine is made of.
+
+A part of [Luban OS](https://github.com/luban-os/luban), used by [mvm](https://github.com/luban-os/mvm) and
+[xdesk](https://github.com/luban-os/xdesk). C++23 modules, for Linux, macOS and Windows.
+
+> **Status: in development.** The provider for macOS has never started a machine, as hosted Macs give none:
+> `tools/try-on-a-mac.sh` is for a person with one.
+
+```cpp
+import openhal.host;
+
+const openhal::host::Host here;
+auto gpus = here.list(openhal::Kind::Gpu);      // or why they could not be read; never an empty list instead
+```
+
+| `modules/` | What it holds |
+|---|---|
+| `host` | this machine's devices by kind |
+| `emu` | a virtual display with its clipboard; a machine's screen as one, and a window's events as an input device's reports |
+| `virtio` | a machine's devices as virtio over mmio: console, random source, control channel, shared directory, disk, network card, keyboard, pointer, touch screen, display, sound |
+| `disk`, `net` | a file as a disk, with a second one for what is written; a network for a guest without a right on the host |
+| `cpu`, `cpu-kvm`, `cpu-whp`, `cpu-hvf` | the processors of a machine: what the providers share, and a provider for each hypervisor |
+| `terminal` | terminals that are left and joined again, also as a program on openbus |
+
+## What it is not
+
+- Not the standard: what an interface means is said in openhal, whose checks these pass.
+- Not a machine: mvm puts processors, memory and devices together.
+- Not an emulator of processors: a provider needs the hypervisor of its system.
+
+## Documents
+
+[Architecture](docs/architecture.md) | [a machine's devices](docs/devices.md) | [the network](docs/net.md) |
+[the processors and their providers](docs/processors.md) | [terminals](docs/terminal.md)
+
+## Build and test
+
+```bash
+xlings install              # mcpp and mtest, as .xlings.json pins them
+mcpp build --workspace
+mtest run --set full
+```
+
+## License
+
+Apache-2.0.

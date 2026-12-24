@@ -1,0 +1,34 @@
+# openhal.host: openhal's device source for the machine a program runs on --
+# Linux (sysfs, DRM, ALSA, evdev), macOS (IOKit, CoreGraphics, CoreAudio),
+# Windows (DXGI, the display and audio device lists, raw input). The system
+# headers are read only under src/native/.
+[package]
+namespace = "openhal"
+name      = "host"
+version   = "0.1.0"
+
+[targets.host]
+kind = "lib"
+
+[dependencies]
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "6459665b616d2f55ad907c8d35cb93a812034aff" }   # 0.6.0, until it is indexed (D70)
+
+[target.windows.build]
+sources = ["src/native/windows.cpp"]
+cxxflags = ["-DNOMINMAX"]
+ldflags = ["-ldxgi", "-luser32", "-lwinmm", "-lole32"]
+
+# The kit's modules, and its implementation for each target (src/native/): chosen here, never by
+# the preprocessor (design 2026-12-11, principle 20, D26).
+[build]
+sources = ["src/*.cppm", "src/*.cpp"]
+
+[target.linux.build]
+sources = ["src/native/linux.cpp"]
+
+[target.macos.build]
+sources = ["src/native/macos.cpp"]
+ldflags = ["-framework", "IOKit", "-framework", "CoreFoundation", "-framework", "CoreGraphics", "-framework", "CoreAudio"]
+
+[target.'cfg(os = "openkal")'.build]
+sources = ["src/native/none.cpp"]

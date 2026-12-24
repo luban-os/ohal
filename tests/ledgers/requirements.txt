@@ -1,0 +1,79 @@
+# ohal's requirements ([ledger.requirements] of mtest.toml): a case meets one by stating its clause and passing.
+# Entries came from Luban's ledger with the cases that prove them (design 2026-12-11 supplement three).
+
+# a device given to a program or an environment is given whole, as asked, or is unavailable with
+# its reason; the conformance check refuses a grant given in part (openhal 0.5, §12.2)
+HAL-GRANT-WHOLE
+
+# openhal lists a machine's GPUs, displays, audio endpoints, input devices and terminals on Linux,
+# macOS and Windows; what it cannot read it says with a reason, never as an empty list; every
+# source passes the conformance check
+HAL-DEVICES
+
+# a desktop runs on a virtual display (luban enter <n> --display virtual[=WxH@S]): an opensal
+# provider nobody sees that keeps the picture, paces the frames, takes the desktop's size, role
+# and clipboard, hands the picture out as PNG and gives input steps as the events a window gives
+# (openhal 0.3 §6; design 2026-10-24 §4.2)
+LUBAN-DISPLAY-VIRTUAL
+
+# a desktop's frames go by reference through memory both sides map -- a machine's ivshmem device
+# (its BAR mapped in the guest through sysfs, the file behind it on the host), a desktop's frames
+# file bound into its sandbox -- only the rectangle and the offset crossing the channel (opensal
+# 0.7 Region); without it, frames go on the channel as before (design 2026-10-24 §5.4, J57)
+LUBAN-MACHINE-SHARED-FRAMES
+
+# openhal's devices as virtio: console, random source, control channel as a named port, over one checked queue
+HAL-VIRTIO-DEVICES
+
+# a shared directory is a virtio-fs device whose requests a file service answers as bytes, submitted and
+# completed from any context; what is answered after a reset or a detach is dropped
+HAL-VIRTIO-SHARE
+
+# a disk is a virtio block device: the guest reads, writes, flushes, discards and writes zeroes; what reaches
+# beyond it or writes a read-only one is answered as an error and reaches no disk (openhal 0.6 §9.15)
+HAL-VIRTIO-BLOCK
+
+# a network card is a virtio-net device: the guest's frames go to a function its owner gives, frames for the
+# guest are given by a call that says whether there was room (openhal 0.6 §9.16)
+HAL-VIRTIO-NET
+
+# a block device's disk is a file as it is, or a file only read with what is written kept in a second one,
+# which a later opening finds again
+HAL-DISK
+
+# what the guest writes is untrusted: a queue that cannot be followed stops the device until it is reset, and
+# random input neither fails nor reaches outside the guest's memory
+HAL-VIRTIO-UNTRUSTED
+
+# a program runs on a virtual terminal that outlives whoever looks at it: joining again gives what was
+# written last, with no question to a terminal in it and after the modes that hold where it begins, and what
+# follows, the size asked, and how the program ended (openhal 0.6 §10)
+HAL-TERMINAL
+
+# a program on a terminal is given by a program of its own, openhal-terminal: offered on openbus at a path it
+# is told, it outlives its lookers and a router that ends, is left and joined again, holds back for no one
+# looker, tells the program's end with its status and ends with it (openhal 0.6 §10.7)
+HAL-TERMINAL-PROGRAM
+
+# the parts of a machine a provider answers in software where its hypervisor has none are functions of their
+# input, as the hardware's documents say: the I/O APIC, the 8254 with port 0x61, PSCI 1.0 and an arm64 trap's
+# syndrome (openhal 0.6 §8.4, §9)
+HAL-CPU-PARTS
+
+# a guest's network needs no right on the host: it answers the guest's frames itself, opens ordinary
+# connections, puts every name and every address with its port to its owner first, reaches the host's loopback
+# only where that is said, and neither fails nor ends over whatever the guest sends
+HAL-NET-USER
+
+# a keyboard, a pointer or a touch screen is a virtio-input device: it says which through its configuration
+# space, and gives the guest a report of events whole or not at all (openhal 0.6 §9.17)
+HAL-VIRTIO-INPUT
+
+# a display is a virtio-gpu device in two dimensions, one screen of a size its owner gives and changes: the
+# guest's pictures are shown to a function its owner gives with what changed of them, the pointer apart, and what
+# is held for a guest is bounded (openhal 0.6 §9.18)
+HAL-VIRTIO-GPU
+
+# a sound device is a virtio-snd device with one output and one input of openhal's samples: the guest's
+# buffers are held until the owner plays them or records into them, at the pace of its clock (openhal 0.6 §9.19)
+HAL-VIRTIO-SOUND

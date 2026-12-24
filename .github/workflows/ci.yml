@@ -1,0 +1,174 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 18 * * *'    # the random input of every device, at length (the job `nightly`)
+  # ohal is built against the commit of base's main its manifests name (D84).
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  XLINGS_NON_INTERACTIVE: '1'
+  GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  lint:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/lint.sh
+
+  # The test programs of openhal.terminal as ok images, built once: the Windows job starts them with okrun on a
+  # pseudo console, one of them as the program there and one as the router openhal-terminal connects to.
+  images:
+    name: images (built once)
+    if: github.event_name != 'schedule'
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/ci/tools.sh mcpp
+      - name: Build the images
+        run: |
+          mcpp test --no-run -p terminal --target x86_64-openkal
+          mkdir -p images
+          find target/x86_64-openkal -path '*/bin/*' -name '*_test.oke' -exec cp {} images/ \;
+          ls -l images
+      - uses: actions/upload-artifact@v4
+        with: { name: images, path: images/, retention-days: 7 }
+
+  test:
+    name: test ${{ matrix.os }}
+    needs: [lint, images]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - run: bash tools/ci/tools.sh mcpp mtest ${{ runner.os == 'Windows' && 'okrun' || '' }}
+
+      - if: runner.os == 'Windows'
+        uses: actions/download-artifact@v4
+        with: { name: images, path: images }
+      - name: Name the images and their loader
+        if: runner.os == 'Windows'
+        run: |
+          loader="$(command -v okrun)"
+          echo "OPENHAL_TERMINAL_IMAGES=$(cygpath -w "$PWD/images")" >> "$GITHUB_ENV"
+          echo "OPENHAL_TERMINAL_OKRUN=$(cygpath -w "${loader%.exe}.exe")" >> "$GITHUB_ENV"
+
+      - name: Build every package
+        run: mcpp build --workspace
+
+      # Every case (mtest's set `full`), as one group per job: a job's gate judges the ledgers whose
+      # hosts it is (requirements on Linux, windows.txt on Windows) and notes the others.
+      - name: Test
+        run: |
+          mtest run --set full --group "$GITHUB_RUN_ID-$RUNNER_OS-$RUNNER_ARCH" \
+            --report-json target/mtest/report.json --md target/mtest/report.md
+
+      - name: Gate (failures and requirements)
+        run: mtest gate --set full --group "$GITHUB_RUN_ID-$RUNNER_OS-$RUNNER_ARCH"
+
+      - name: Report
+        if: always()
+        run: |
+          [ -f target/mtest/report.md ] && cat target/mtest/report.md >> "$GITHUB_STEP_SUMMARY" || true
+
+  # The processors' provider with the processors themselves: what tests/ledgers/processors.txt asks.
+  kvm:
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      # GitHub's documented rule for hardware acceleration on its Linux runners.
+      - name: Let this user use /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - run: bash tools/ci/tools.sh mcpp mtest
+      - name: The provider's cases
+        run: |
+          set -o pipefail
+          MTEST_HOST=linux-kvm mtest run --set full --program '*kvm_provider_test' --group "$GITHUB_RUN_ID-kvm" | tee run.txt
+      - name: No case was skipped
+        run: grep -E '^run .* 0 skipped' run.txt || { echo "::error::a case was skipped with KVM here"; exit 1; }
+      - name: Gate (failures and requirements)
+        run: MTEST_HOST=linux-kvm mtest gate --set full --group "$GITHUB_RUN_ID-kvm"
+
+  # The arm64 KVM provider: no hosted arm64 runner has KVM, so its cases run in an emulated arm64 machine.
+  arm64-kvm:
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-arm cpio
+      - run: bash tools/ci/tools.sh mcpp
+      - run: bash tools/ci/arm64-kvm.sh
+
+  # The same on Windows, whose Hypervisor Platform is on in these images.
+  whp:
+    name: whp ${{ matrix.os }}
+    needs: lint
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/ci/tools.sh mcpp mtest
+      - name: The provider's cases
+        run: |
+          set -o pipefail
+          MTEST_HOST=windows-whp mtest run --set full --program '*whp_provider_test' --group "$GITHUB_RUN_ID-whp" | tee run.txt
+      - name: No case was skipped
+        run: grep -E '^run .* 0 skipped' run.txt || { echo "::error::a case was skipped with the Windows Hypervisor Platform here"; exit 1; }
+      - name: Gate (failures and requirements)
+        run: MTEST_HOST=windows-whp mtest gate --set full --group "$GITHUB_RUN_ID-whp"
+
+  # The Hypervisor.framework provider on a Mac: built, signed, started. GitHub's Macs give no virtual machine
+  # (HV_UNSUPPORTED), so what this job reads is the refusal; a person runs the checks (tools/try-on-a-mac.sh).
+  hvf:
+    needs: lint
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/ci/tools.sh mcpp
+      - name: Build, sign, start and read what it says
+        run: |
+          set +e; bash tools/try-on-a-mac.sh | tee run.txt; status=${PIPESTATUS[0]}; set -e
+          [ "$status" = 0 ] || { [ "$status" = 3 ] && grep '^refused: ' run.txt; }
+
+  # Every device under random input for ten million rounds (mtest's set `nightly`).
+  nightly:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/ci/tools.sh mcpp mtest
+      - run: mtest run --set nightly --env OPENHAL_FUZZ_ROUNDS=10000000 --timeout 60m

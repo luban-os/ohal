@@ -1,0 +1,49 @@
+# openhal.cpu-kvm: the processors' provider of a machine on a Linux with KVM, x86_64 or arm64 (openhal 0.6 §9). The
+# library is the conversation with whoever runs the machine; the program is the provider, started with the
+# connection as its input. It holds /dev/kvm and nothing else. System headers only in src/native/; where
+# there is no KVM to use, src/native/none.cpp says so.
+[package]
+namespace   = "openhal"
+name        = "cpu-kvm"
+version     = "0.1.0"
+
+# The program, which has its whole name wherever it is laid, and the library for whoever runs a provider in a process of its own making.
+[targets.openhal-cpu-kvm]
+kind = "bin"
+main = "src/main.cpp"
+
+[targets.cpu-kvm]
+kind = "lib"
+
+[dependencies]
+openhal.cpu-provider = { path = "../cpu" }
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "6459665b616d2f55ad907c8d35cb93a812034aff" }   # 0.6.0, until it is indexed (D70)
+mcpplibs.openkal = ">=0.27.1, <0.28.0"
+
+[target.linux.dependencies]
+mcpplibs.openkal-linux = ">=0.28.6, <0.29.0"
+[target.macos.dependencies]
+mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
+[target.windows.dependencies]
+mcpplibs.openkal-windows = ">=0.24.3, <0.25.0"
+
+[build]
+sources = ["src/*.cppm"]
+
+[target.'cfg(all(linux, arch = "x86_64"))'.build]
+sources = ["src/native/linux.cpp", "src/native/x86_64.cpp"]
+
+[target.'cfg(all(linux, arch = "aarch64"))'.build]
+sources = ["src/native/linux.cpp", "src/native/aarch64.cpp"]
+
+[target.'cfg(not(all(linux, any(arch = "x86_64", arch = "aarch64"))))'.build]
+sources = ["src/native/none.cpp"]
+
+[dev-dependencies]
+mcpplibs.mtest      = "0.11.6"
+openhal.cpu-harness = { path = "../cpu-harness" }
+mcpplibs.os         = "0.4.22"
+
+[test]
+programs = "directory"
+discover = ["tests/*.cpp"]
