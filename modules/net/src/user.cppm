@@ -1,7 +1,8 @@
 // openhal.net.user: a network for a guest without any right on the host. The guest's frames are answered
 // here: ARP, IPv4, ICMP echo of the gateway, DHCP, DNS, UDP and TCP; TCP is an end of its own, and what the
 // guest sends goes on ordinary connections of openkal's. Every name and every address with its port is first
-// put to the function its owner gives, and the host's own loopback is reached only where that was said.
+// put to the function its owner gives, or, where the owner opens the connections itself, to that function
+// alone; the host's own loopback is reached only where that was said.
 //
 // The network the guest sees is 10.0.2.0/24: itself at .15, the gateway at .2, names at .3.
 //
@@ -39,8 +40,18 @@ using Resolve = std::function<std::vector<Ip>(const std::string& name)>;
 // network's thread.
 using ToGuest = std::function<bool(packet::Bytes frame)>;
 
+// Opens the connection for a host and a port and gives it, or says that it does not. Called on the threads
+// that connect, and may wait; the connection is the network's from then on, and a thread that answers after the
+// network is gone has its connection released.
+using Connect = std::function<std::optional<kal_conn>(const std::string& host, std::uint16_t port)>;
+
 struct Options {
     May                       may;        // none: nothing may be reached
+    // Where given, it alone decides, and `may` is not asked for a connection: a name is given an address of its
+    // own without asking any resolver, so that a connection to that address is a connection to that name and to
+    // nothing else; a connection to an address the guest came by otherwise is for that address as text; and UDP
+    // but for names is refused.
+    Connect                   connect;
     Resolve                   resolve;    // none: the host's own resolver
     std::map<std::string, Ip> names;      // answered from here, asking neither the host nor `may`
     bool                      loopback { false };    // the host's loopback is reached as the gateway's address
@@ -85,6 +96,9 @@ namespace {
 
 constexpr std::size_t   kMostFrames = 1024;      // from the guest and for it, waiting
 constexpr std::size_t   kMostConnections = 256, kMostConnecting = 64, kMostFlows = 64, kMostResolving = 16, kMostNamed = 4096;
+// Where the addresses of names are taken from when the owner connects: 198.18.0.0/15, which no network of the
+// world uses (RFC 2544).
+constexpr Ip            kNamed = packet::ip(198, 18, 0, 0), kNamedMask = 0xfffe0000u;
 constexpr std::size_t   kBuffer = 65535;         // what a connection holds for the host, and the window it offers
 constexpr std::size_t   kReadAhead = 64;         // frames waiting for the guest before the host is read no further
 constexpr std::uint64_t kMailTag = 0;            // a connection's tags begin at 256
@@ -357,6 +371,7 @@ private:
         if (query->name.empty()) return answer_dns(*query, port, 3, {});    // what is no name exists nowhere
         if (const auto given = options_.names.find(query->name); given != options_.names.end())
             return answer_dns(*query, port, 0, told(query->name, {&given->second, 1}));
+        if (options_.connect) return name_dns(*query, port);
         if (!options_.may || !options_.may(query->name, "", 0)) return answer_dns(*query, port, 5, {});    // refused
         if (query->type != 1) return answer_dns(*query, port, 0, {});    // no address of any other kind here
         if (resolving_ >= kMostResolving) return;    // the guest asks again
@@ -371,6 +386,19 @@ private:
         }).detach();
     }
 
+    // An address of the name's own, the same for as long as the network is; none is given to another name.
+    void name_dns(const packet::Query& query, std::uint16_t port) {
+        if (query.type != 1) return answer_dns(query, port, 0, {});
+        auto at = given_.find(query.name);
+        if (at == given_.end()) {
+            if (given_.size() >= kMostNamed) return answer_dns(query, port, 2, {});    // no more: the server fails
+            const Ip address = kNamed + static_cast<Ip>(given_.size()) + 1;
+            at = given_.emplace(query.name, address).first;
+            names_[address] = {query.name};
+        }
+        answer_dns(query, port, 0, {&at->second, 1});
+    }
+
     // ── UDP ─────────────────────────────────────────────────────────
 
     void flow_out(const packet::Ipv4& ip, const packet::Datagram& datagram) {
@@ -378,7 +406,7 @@ private:
         auto at = flows_.find(key);
         if (at == flows_.end()) {
             const auto host = reached(ip.destination);
-            if (!host || !allowed(ip.destination, *host, datagram.destination_port))
+            if (options_.connect || !host || !allowed(ip.destination, *host, datagram.destination_port))
                 return reply(kGateway, packet::kIcmp, packet::unreachable(ip));
             if (flows_.size() >= kMostFlows) close_flow(std::ranges::min_element(flows_, {}, [](const auto& f) { return f.second.used; }));
             Flow flow{.reached = *host};
@@ -469,10 +497,29 @@ private:
         });
     }
 
+    // How a connection to `destination` is opened, on a thread of its own; nothing for one that is refused.
+    std::function<void(Opened&)> way(Ip destination, std::uint16_t port) {
+        const auto host = reached(destination);
+        if (!host) return {};
+        if (!options_.connect) {
+            if (!allowed(destination, *host, port)) return {};
+            return [to = endpoint(*host, port)](Opened& opened) {
+                const kal_place at = kal::conn::at(to);
+                opened.condition = kal_conn_open(kal::conn::stream.bits, &at, &opened.conn);
+            };
+        }
+        const auto named = names_.find(destination);
+        if (named == names_.end() && (destination & kNamedMask) == kNamed) return {};    // an address of no name
+        const auto name = named == names_.end() ? packet::text(*host) : *named->second.begin();
+        return [connect = options_.connect, name, port](Opened& opened) {
+            if (const auto made = connect(name, port)) opened.conn = *made, opened.condition = kal_ok;
+        };
+    }
+
     void open(const Key& key, const packet::Segment& s) {
-        const auto host = reached(key.destination);
-        if (!host || connections_.size() >= kMostConnections || connecting_ >= kMostConnecting || !allowed(key.destination, *host, key.port))
-            return refuse(key, s);
+        if (connections_.size() >= kMostConnections || connecting_ >= kMostConnecting) return refuse(key, s);
+        auto connect = way(key.destination, key.port);
+        if (!connect) return refuse(key, s);
         auto connection = std::make_unique<Connection>();
         connection->id = ++last_id_ << 8;
         connection->key = key;
@@ -484,10 +531,9 @@ private:
         keys_[key] = id;
         connections_[id] = std::move(connection);
         ++connecting_;
-        std::thread([this, mail = mail_, id, to = endpoint(*host, key.port)] {
+        std::thread([this, mail = mail_, id, connect = std::move(connect)] {
             auto opened = std::make_shared<Opened>();
-            const kal_place at = kal::conn::at(to);
-            opened->condition = kal_conn_open(kal::conn::stream.bits, &at, &opened->conn);
+            connect(*opened);
             mail->post([this, id, opened] { connected(id, *opened); });
         }).detach();
     }
@@ -626,6 +672,7 @@ private:
     std::map<Key, std::uint64_t>                         keys_;    // of those not dead
     std::map<Key, Flow>                                  flows_;
     std::map<Ip, std::set<std::string>>                  names_;    // what each address was resolved from
+    std::map<std::string, Ip>                            given_;    // the addresses made for names
     std::size_t                                          connecting_ { 0 }, resolving_ { 0 };
     std::uint64_t                                        last_id_ { 0 };
     std::mt19937                                         random_ { std::random_device{}() };

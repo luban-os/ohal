@@ -66,10 +66,12 @@ struct Guest {
     std::condition_variable arrived;
     std::deque<Frame>       in;
     bool                    full{false};    // a card with no buffer
+    std::function<void()>   hold;           // called, on the network's thread, as it gives a frame; set before any
     user::Network           network;
 
     explicit Guest(user::Options options)
         : network(std::move(options), [this](Bytes frame) {
+              if (hold) hold();
               const std::scoped_lock held{mutex};
               if (full) return false;
               in.emplace_back(frame.begin(), frame.end());
@@ -99,6 +101,7 @@ struct Guest {
         std::uint16_t port{0};
         std::uint8_t  protocol{0};
         Frame         body;
+        std::uint16_t to{0};    // the guest's port
     };
     std::optional<Got> packet_in() {
         auto frame = next();
@@ -109,17 +112,22 @@ struct Guest {
         if (ip->protocol != packet::kUdp) return Got{ip->source, 0, ip->protocol, {ip->payload.begin(), ip->payload.end()}};
         const auto d = packet::udp(*ip);
         if (!d) return std::nullopt;
-        return Got{ip->source, d->source_port, ip->protocol, {d->payload.begin(), d->payload.end()}};
+        return Got{ip->source, d->source_port, ip->protocol, {d->payload.begin(), d->payload.end()}, d->destination_port};
     }
 
-    // A name asked of 10.0.2.3: the answer's code and the addresses it lists.
-    std::pair<int, std::vector<Ip>> ask(std::string_view name, std::uint16_t type = 1) {
+    static Frame query(std::string_view name, std::uint16_t type = 1) {
         Frame q = bytes(std::string_view("\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00", 12));
         for (const auto label : std::views::split(name, '.')) {
             q.push_back(static_cast<std::byte>(label.size()));
             q.append_range(bytes(std::string_view(label.begin(), label.end())));
         }
         for (const int b : {0, type >> 8, type & 255, 0, 1}) q.push_back(static_cast<std::byte>(b));
+        return q;
+    }
+
+    // A name asked of 10.0.2.3: the answer's code and the addresses it lists.
+    std::pair<int, std::vector<Ip>> ask(std::string_view name, std::uint16_t type = 1) {
+        const Frame q = query(name, type);
         send_udp(user::kNames, 5353, 53, q);
         const auto got = packet_in();
         if (!got || got->port != 53 || got->body.size() < q.size()) return {-1, {}};
@@ -278,6 +286,90 @@ struct Asked {
     bool has(std::string_view host, std::string_view address, std::uint16_t port) {
         const std::scoped_lock held{mutex};
         return std::ranges::contains(all, std::format("{}/{}:{}", host, address, port));
+    }
+};
+
+// A ping of the gateway, numbered, with `size` bytes to be sent back.
+Frame echo_request(std::uint16_t number, std::size_t size = 4) {
+    Frame m(8 + size, std::byte{'.'});
+    m[0] = std::byte{8}, m[1] = std::byte{0}, m[2] = std::byte{0}, m[3] = std::byte{0}, m[4] = std::byte{0}, m[5] = std::byte{7};
+    m[6] = static_cast<std::byte>(number >> 8), m[7] = static_cast<std::byte>(number);
+    std::uint32_t sum = 0;
+    for (std::size_t i = 0; i < m.size(); ++i) sum += at(m, i) << (i % 2 ? 0 : 8);
+    while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
+    sum = ~sum;
+    m[2] = static_cast<std::byte>(sum >> 8), m[3] = static_cast<std::byte>(sum);
+    return m;
+}
+void ping(Guest& guest, std::uint16_t number, std::size_t size = 4) {
+    guest.send(user::kGateway, packet::kIcmp, echo_request(number, size));
+}
+// The number of the next answer to a ping; nothing where the next packet is none.
+std::optional<std::uint32_t> pinged(Guest& guest) {
+    const auto got = guest.packet_in();
+    if (!got || got->protocol != packet::kIcmp || got->body.size() < 8 || at(got->body, 0) != 0) return std::nullopt;
+    return at(got->body, 6) << 8 | at(got->body, 7);
+}
+
+// The network's thread, kept where it gives its next frame until `release`: what the guest sends meanwhile waits.
+struct Held {
+    std::binary_semaphore entered{0}, left{0};
+    std::atomic<bool>     armed{true};
+    void install(Guest& guest) {
+        guest.hold = [this] {
+            if (!armed.exchange(false)) return;
+            entered.release();
+            std::ignore = left.try_acquire_for(kPatience);
+        };
+        ping(guest, 0);
+        expect(fatal(entered.try_acquire_for(kPatience)));
+    }
+    void release() { left.release(); }
+};
+
+// What waits for events a case cannot be told of: a count of them that reaches `wanted`.
+bool reaches(const std::function<std::size_t()>& count, std::size_t wanted) {
+    const auto until = std::chrono::steady_clock::now() + kPatience;
+    while (count() < wanted && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+    return count() == wanted;
+}
+
+// An owner that opens connections itself: each is one end of a pair, and the case has the other.
+struct Owner {
+    std::mutex               mutex;
+    std::condition_variable  opened;
+    std::vector<std::string> asked;    // `host:port`
+    std::vector<kal_conn>    ends;     // the case's, in the order they were asked for
+    std::string              refuses;
+    bool                     waits{false};
+
+    static user::Connect connect(std::shared_ptr<Owner> owner) {
+        return [owner](const std::string& host, std::uint16_t port) -> std::optional<kal_conn> {
+            std::unique_lock held{owner->mutex};
+            owner->asked.push_back(std::format("{}:{}", host, port));
+            owner->opened.wait_for(held, kPatience, [&] { return !owner->waits; });
+            if (host == owner->refuses) return std::nullopt;
+            const auto pair = kal::conn::pair(kal::conn::stream);
+            if (pair.e != kal_ok) return std::nullopt;
+            owner->ends.push_back(pair.b);
+            return pair.a;
+        };
+    }
+    std::size_t count() {
+        const std::scoped_lock held{mutex};
+        return asked.size();
+    }
+    bool has(std::string_view what) {
+        const std::scoped_lock held{mutex};
+        return std::ranges::contains(asked, what);
+    }
+    void release() {
+        const std::scoped_lock held{mutex};
+        waits = false;
+        opened.notify_all();
+    }
+    ~Owner() {
+        for (const auto end : ends) kal::conn::close(end);
     }
 };
 
@@ -717,4 +809,271 @@ UTest Net__RandomInputFromAGuestNeitherFailsNorEndsTheNetwork{"Net.RandomInputFr
         if (round % 512 == 511) expect(fatal(mark(guest))) << "no answer after round" << round;
     }
     expect(mark(guest));
+}};
+
+// Where the owner opens the connections itself, it alone decides, and a name has an address of its own: no
+// resolver is asked, and a connection to the address is one to the name.
+UTest Net__AnOwnerThatConnectsIsAskedByNameAndNothingElseLeaves{"Net.AnOwnerThatConnectsIsAskedByNameAndNothingElseLeaves",
+    tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    const auto owner = std::make_shared<Owner>();
+    owner->refuses = "no.test";
+    std::atomic<int> elsewhere{0};
+    user::Options options;
+    options.connect = Owner::connect(owner);
+    options.may = [&](std::string_view, std::string_view, std::uint16_t) { return ++elsewhere, true; };
+    options.resolve = [&](const std::string&) -> std::vector<Ip> { return ++elsewhere, std::vector<Ip>{packet::ip(192, 0, 2, 1)}; };
+    options.names = {{"given.test", packet::ip(192, 0, 2, 9)}};
+    Guest guest(std::move(options));
+    const auto one = guest.ask("one.test"), two = guest.ask("two.test"), no = guest.ask("no.test");
+    expect(fatal(one.second.size() == 1u && two.second.size() == 1u && no.second.size() == 1u));
+    expect(eq(one.second[0] >> 17, packet::ip(198, 18, 0, 0) >> 17) && one.second[0] != two.second[0]);
+    expect(guest.ask("One.Test") == one) << "the same for the same name";
+    expect(guest.ask("one.test", 28) == std::pair{0, std::vector<Ip>{}});
+    expect(guest.ask("given.test") == std::pair{0, std::vector<Ip>{packet::ip(192, 0, 2, 9)}});
+
+    Tcp tcp{guest, 40200, one.second[0], 443};
+    expect(fatal(tcp.connect()));
+    expect(owner->has("one.test:443"));
+    expect(tcp.send("hello"));
+    std::array<char, 16> buffer;
+    const auto end = kal::conn::stream_of(owner->ends.at(0));
+    expect(eq(kal_stream_read(end, buffer.data(), buffer.size()), kal_intptr{5}));
+    expect(std::string_view(buffer.data(), 5) == "hello");
+    expect(eq(kal_stream_write(end, "world", 5), kal_intptr{5}));
+    expect(tcp.receive(5) && tcp.received == "world");
+
+    Tcp literal{guest, 40201, packet::ip(192, 0, 2, 7), 80}, given{guest, 40202, packet::ip(192, 0, 2, 9), 81};
+    expect(literal.connect() && given.connect());
+    expect(owner->has("192.0.2.7:80") && owner->has("given.test:81"));
+    Tcp refused{guest, 40203, no.second[0], 80};
+    expect(!refused.connect() && refused.reset);
+    expect(owner->has("no.test:80"));
+
+    // An address of no name, this computer, and a datagram: nobody is asked.
+    const auto before = owner->count();
+    Tcp never{guest, 40204, packet::ip(198, 18, 200, 1), 80}, here{guest, 40205, user::kGateway, 80};
+    expect(!never.connect() && never.reset);
+    expect(!here.connect() && here.reset);
+    guest.send_udp(packet::ip(192, 0, 2, 7), 4003, 9999, bytes("out?"));
+    const auto unreachable = guest.packet_in();
+    expect(unreachable && unreachable->protocol == packet::kIcmp && at(unreachable->body, 0) == 3u);
+    expect(eq(owner->count(), before));
+    expect(eq(elsewhere.load(), 0));
+}};
+
+// The bounds of the network, each at the bound and one past it.
+UTest Net__ConnectionsAndThoseBeingOpenedAreBounded{"Net.ConnectionsAndThoseBeingOpenedAreBounded",
+    tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    const auto owner = std::make_shared<Owner>();
+    owner->waits = true;
+    Guest guest({.connect = Owner::connect(owner)});
+    const auto to = packet::ip(192, 0, 2, 7);
+    for (std::uint16_t i = 0; i < 64; ++i) Tcp{guest, static_cast<std::uint16_t>(41000 + i), to, 80}.segment(packet::kSyn);
+    Tcp early{guest, 41064, to, 80};
+    expect(!early.connect() && early.reset) << "64 being opened";
+    expect(reaches([&] { return owner->count(); }, 64));
+    owner->release();
+    for (int i = 0; i < 64; ++i) {
+        const auto got = guest.packet_in();
+        expect(fatal(got && got->protocol == packet::kTcp && got->body.size() >= 20));
+        expect(eq(at(got->body, 13), std::uint32_t{packet::kSyn | packet::kAck}));
+    }
+    std::uint32_t open = 0;
+    for (std::uint16_t i = 64; i < 256; ++i) open += Tcp{guest, static_cast<std::uint16_t>(41100 + i), to, 80}.connect();
+    expect(eq(open, 192u));    // 256 with the first
+    Tcp more{guest, 42000, to, 80};
+    expect(!more.connect() && more.reset) << "256 open";
+    Tcp{guest, 41000, to, 80}.stray(1001, packet::kRst);
+    // Its place is free once what it waited for has been taken back, which the guest is not told of.
+    std::uint16_t next = 42001;
+    bool taken = false;
+    for (const auto until = std::chrono::steady_clock::now() + kPatience; !taken && std::chrono::steady_clock::now() < until;)
+        taken = Tcp{guest, next++, to, 80}.connect();
+    expect(taken) << "one that ended leaves its place";
+}};
+
+UTest Net__WhatAConnectionHoldsForTheHostIsBounded{"Net.WhatAConnectionHoldsForTheHostIsBounded",
+    tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    const auto owner = std::make_shared<Owner>();    // its end is never read
+    Guest guest({.connect = Owner::connect(owner)});
+    Tcp tcp{guest, 43000, packet::ip(192, 0, 2, 7), 80};
+    expect(fatal(tcp.connect()));
+    expect(eq(tcp.window, 65535));
+    const std::uint32_t first = tcp.sent;
+    Held held;
+    held.install(guest);
+    // More than the window, all at the network before it can pass any of it on.
+    const std::string data(1460, 'd');
+    for (int i = 0; i < 45; ++i) tcp.segment(packet::kAck, bytes(data));
+    held.release();
+    expect(pinged(guest) == 0u);
+    for (int i = 0; i < 45; ++i) expect(fatal(tcp.step()));
+    expect(eq(tcp.acknowledged - first, 65535u));
+    expect(eq(tcp.window, 0));
+}};
+
+UTest Net__FramesThatWaitAreBounded{"Net.FramesThatWaitAreBounded", tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    {    // From the guest: 1024.
+        Guest guest({});
+        Held held;
+        held.install(guest);
+        for (int i = 0; i < 24; ++i) guest.network.from_guest(who_has(packet::ip(10, 0, 2, 99)));    // answered by nobody
+        for (std::uint16_t i = 1; i <= 1025; ++i) ping(guest, i);
+        held.release();
+        std::uint32_t expected = 0;
+        while (expected <= 1000 && pinged(guest) == expected) ++expected;
+        expect(eq(expected, 1001u));
+        ping(guest, 2000);
+        expect(pinged(guest) == 2000u) << "the rest was dropped";
+    }
+    {    // For a guest that has no room: 1024.
+        // A datagram after each lot, which a server here hears: the network has then seen all of it.
+        const auto address = loopback();
+        const auto server = kal::datagram::open(address);
+        expect(fatal(server.e == kal_ok));
+        const auto port = static_cast<std::uint16_t>(kal::datagram::local(server.d).ep.port);
+        Asked asked;
+        Guest guest({.may = asked.answering(true), .loopback = true});
+        {
+            const std::scoped_lock lock{guest.mutex};
+            guest.full = true;
+        }
+        for (int lot = 0; lot < 3; ++lot) {
+            for (std::uint16_t i = 0; i < 600; ++i) ping(guest, static_cast<std::uint16_t>(lot * 600 + i));
+            guest.send_udp(user::kGateway, 4005, port, bytes("seen?"));
+            std::array<char, 16> buffer;
+            expect(fatal(kal::timeout::recv_from(server.d, buffer.data(), buffer.size(), kBound).n > 0));
+        }
+        {
+            const std::scoped_lock lock{guest.mutex};
+            guest.full = false;
+        }
+        guest.network.room();
+        std::uint32_t given = 0;
+        while (given < 1024 && pinged(guest)) ++given;
+        expect(eq(given, 1024u));
+        ping(guest, 2000);
+        expect(pinged(guest) == 2000u);
+        kal_close(kal_handle{kal::kind::datagram, server.d.h});
+    }
+    // A frame is as long as the guest's largest and a tag.
+    Guest guest({});
+    constexpr std::size_t kHeaders = 14 + 20 + 8;
+    ping(guest, 1, 1500 + 18 - kHeaders);
+    expect(pinged(guest) == 1u);
+    ping(guest, 2, 1500 + 19 - kHeaders);
+    ping(guest, 3);
+    expect(pinged(guest) == 3u);
+}};
+
+UTest Net__LookUpsAndNamesAreBounded{"Net.LookUpsAndNamesAreBounded", tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    {    // At a time: 16.
+        std::atomic<std::size_t> calls{0};
+        std::atomic<bool> go{false};
+        user::Options options;
+        options.may = [](std::string_view, std::string_view, std::uint16_t) { return true; };
+        options.resolve = [&](const std::string&) -> std::vector<Ip> {
+            ++calls;
+            go.wait(false);
+            return {packet::ip(192, 0, 2, 7)};
+        };
+        Guest guest(std::move(options));
+        for (int i = 0; i < 17; ++i)
+            guest.send_udp(user::kNames, 5353, 53, Guest::query(std::format("r{}.test", i)));
+        ping(guest, 1);
+        expect(pinged(guest) == 1u);    // all seventeen were seen
+        expect(reaches([&] { return calls.load(); }, 16));
+        go = true;
+        go.notify_all();
+        for (int i = 0; i < 16; ++i) expect(fatal(guest.packet_in().has_value()));
+        expect(eq(guest.ask("r16.test").first, 0)) << "asked again";
+        expect(eq(calls.load(), 17u)) << "the one past the bound was not looked up";
+    }
+    {    // Addresses made for names: 4096.
+        const auto owner = std::make_shared<Owner>();
+        Guest guest({.connect = Owner::connect(owner)});
+        const auto first = guest.ask("n0.test");
+        std::uint32_t answered = 1;
+        for (int i = 1; i < 4096; ++i) answered += guest.ask(std::format("n{}.test", i)).second.size();
+        expect(eq(answered, 4096u));
+        expect(eq(guest.ask("n4096.test").first, 2)) << "the server fails";
+        expect(guest.ask("n0.test") == first);
+    }
+    // Addresses remembered for their names: 4096, after which the lowest is forgotten.
+    Asked asked;
+    user::Options options;
+    options.may = asked.answering(false);
+    options.resolve = [](const std::string& name) -> std::vector<Ip> {
+        return {packet::ip(172, 16, 0, 0) + static_cast<Ip>(std::stoul(name.substr(1)))};
+    };
+    options.may = [&](std::string_view host, std::string_view address, std::uint16_t port) {
+        asked.answering(true)(host, address, port);
+        return port == 0;
+    };
+    Guest guest(std::move(options));
+    for (int i = 1; i <= 4096; ++i) expect(fatal(eq(guest.ask(std::format("m{}.test", i)).first, 0)));
+    Tcp known{guest, 44000, packet::ip(172, 16, 0, 1), 80};
+    expect(!known.connect() && known.reset);
+    expect(asked.has("m1.test", "172.16.0.1", 80));
+    expect(eq(guest.ask("m4097.test").first, 0));
+    Tcp forgotten{guest, 44001, packet::ip(172, 16, 0, 1), 81};
+    expect(!forgotten.connect() && forgotten.reset);
+    expect(asked.has("172.16.0.1", "172.16.0.1", 81));
+}};
+
+UTest Net__FlowsAreBoundedAndTakeOnlyTheirOwnAnswers{"Net.FlowsAreBoundedAndTakeOnlyTheirOwnAnswers",
+    tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    const auto address = loopback();
+    const auto opened = kal::datagram::open(address), other = kal::datagram::open(address);
+    expect(fatal(opened.e == kal_ok && other.e == kal_ok));
+    const auto port = static_cast<std::uint16_t>(kal::datagram::local(opened.d).ep.port);
+    Asked asked;
+    Guest guest({.may = asked.answering(true), .loopback = true});
+    std::map<std::string, kal_endpoint> peers;    // where each of the guest's ports is reached from the host
+    const auto send = [&](int which) {
+        guest.send_udp(user::kGateway, static_cast<std::uint16_t>(5000 + which), port, bytes(std::to_string(which)));
+        std::array<char, 16> buffer;
+        const auto got = kal::timeout::recv_from(opened.d, buffer.data(), buffer.size(), kBound);
+        expect(fatal(got.n > 0));
+        peers[std::string(buffer.data(), static_cast<std::size_t>(got.n))] = got.from;
+    };
+    const auto reply = [&](kal_datagram from, int to, std::string_view what) {
+        kal::datagram::send_to(from, what.data(), what.size(), peers[std::to_string(to)]);
+    };
+    for (int i = 0; i < 64; ++i) send(i);
+    reply(opened.d, 0, "first");
+    auto got = guest.packet_in();
+    expect(fatal(got.has_value()));
+    expect(eq(got->to, 5000) && text(got->body) == "first") << "all 64 are there";
+    for (int i = 2; i < 64; ++i) send(i);
+    send(64);    // the flow used longest ago gives its place: the second
+    reply(opened.d, 1, "lost");
+    reply(other.d, 2, "not the flow's");
+    reply(opened.d, 2, "kept");
+    got = guest.packet_in();
+    expect(fatal(got.has_value()));
+    expect(eq(got->to, 5002) && text(got->body) == "kept") << got->to << text(got->body);
+    // A flow that is still there is reached where it was; one that gave its place is made anew.
+    const auto third = peers["3"].port, second = peers["1"].port;
+    send(3);
+    expect(eq(peers["3"].port, third));
+    send(1);
+    expect(peers["1"].port != second) << second;
+    kal_close(kal_handle{kal::kind::datagram, opened.d.h});
+    kal_close(kal_handle{kal::kind::datagram, other.d.h});
+}};
+
+UTest Net__OnlyTheGuestsOwnAddressIsServed{"Net.OnlyTheGuestsOwnAddressIsServed", tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    Asked asked;
+    Guest guest({.may = asked.answering(true), .loopback = true});
+    const Ip other = packet::ip(10, 0, 2, 16);
+    guest.send(user::kGateway, packet::kIcmp, echo_request(1), other);
+    packet::Segment syn{.source_port = 45000, .destination_port = 80, .sequence = 1, .flags = packet::kSyn, .window = 1000};
+    guest.send(packet::ip(192, 0, 2, 7), packet::kTcp, packet::segment(other, packet::ip(192, 0, 2, 7), syn, {}), other);
+    guest.send(packet::ip(192, 0, 2, 7), packet::kUdp, packet::datagram(other, packet::ip(192, 0, 2, 7), 45001, 80, bytes("x")), other);
+    guest.send(user::kNames, packet::kUdp, packet::datagram(other, user::kNames, 45002, 53, Guest::query("a.test")), other);
+    ping(guest, 2);
+    expect(pinged(guest) == 2u);
+    const std::scoped_lock held{asked.mutex};
+    expect(asked.all.empty()) << asked.all.size();
 }};
