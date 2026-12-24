@@ -91,6 +91,22 @@ std::optional<Api> load() {
     return a;
 }
 
+// How often a second this processor's time stamp counter counts, which a guest's does too: the partition's is
+// not scaled. The platform says it; where it does not, the counter is measured against the performance counter.
+std::uint64_t counter_hz(const Api& api) {
+    WHV_CAPABILITY capability{};
+    UINT32 written = 0;
+    const HRESULT asked = api.get_capability(WHvCapabilityCodeProcessorClockFrequency, &capability, sizeof capability, &written);
+    if (SUCCEEDED(asked) && capability.ProcessorClockFrequency != 0) return capability.ProcessorClockFrequency;
+    LARGE_INTEGER per_second{}, from{}, to{};
+    if (!::QueryPerformanceFrequency(&per_second) || !::QueryPerformanceCounter(&from)) return 0;
+    const std::uint64_t first = ReadTimeStampCounter();
+    ::Sleep(20);
+    const std::uint64_t counted = ReadTimeStampCounter() - first;
+    if (!::QueryPerformanceCounter(&to) || to.QuadPart <= from.QuadPart) return 0;
+    return counted * static_cast<std::uint64_t>(per_second.QuadPart) / static_cast<std::uint64_t>(to.QuadPart - from.QuadPart);
+}
+
 // ── giving up rights ────────────────────────────────────────────────
 
 // A job of this program's own that holds one program: it can start none.
@@ -499,7 +515,8 @@ std::expected<std::unique_ptr<provider::Host>, std::string> open_host() {
                       .processors = 64,    // every version of the platform makes this many
                       .memory_bytes = system.ullTotalPhys,
                       .modes = {Mode::x86_64_long, Mode::x86_32_protected},
-                      .hardware = true};
+                      .hardware = true,
+                      .counter_hz = counter_hz(*api)};
     if (!give_up_children()) return std::unexpected(failed_call("the right to start programs could not be given up"));
     return std::make_unique<Whp>(*api, hello);
 }

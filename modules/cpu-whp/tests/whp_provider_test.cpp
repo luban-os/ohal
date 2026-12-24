@@ -84,6 +84,17 @@ UTest CpuWhp__TheConversationHolds{"CpuWhp.TheConversationHolds", tag{"cpu"}, cl
     expect(report.ok()) << told(report);
 }};
 
+// A Linux here cannot measure its time stamp counter and is told how fast it counts, so it is always said.
+UTest CpuWhp__ItSaysHowFastTheCounterCounts{"CpuWhp.ItSaysHowFastTheCounterCounts", tag{"cpu"}, clause{"HAL-CPU-PROCESSORS"}, [] {
+    need_processors();
+    Machine machine;
+    const auto first = machine.receive();
+    expect(fatal(first.has_value()));
+    const auto* hello = std::get_if<cpu::Hello>(&*first);
+    expect(fatal(hello != nullptr));
+    expect(hello->counter_hz > 100'000'000u) << hello->counter_hz;
+}};
+
 UTest CpuWhp__AGuestsAccessesEventsAndEnd{"CpuWhp.AGuestsAccessesEventsAndEnd", tag{"cpu"}, clause{"HAL-CPU-PROCESSORS"}, [] {
     need_processors();
     Machine machine;

@@ -4,7 +4,9 @@ A provider is a program a machine starts with one end of a connection as its inp
 `openhal-cpu-whp` needs the Windows feature HypervisorPlatform (as an administrator:
 `DISM /Online /Enable-Feature /FeatureName:HypervisorPlatform /All`, then restart); without it it says
 `refused`. It can take from itself only what Windows lets a running program give up: it can still read
-what its user can read and reach the network.
+what its user can read and reach the network. It says in `hello` how often a second the guest's time
+stamp counter counts, as the platform says it or, where it does not, as measured: a Linux that cannot
+measure it here is told it on its command line.
 
 `openhal-cpu-hvf` needs the entitlement `com.apple.security.hypervisor`: `tools/sign-macos.sh <program>`
 signs it ad hoc; without it the provider says `refused`. A Mac that is itself a virtual machine gives no
