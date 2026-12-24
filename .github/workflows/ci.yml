@@ -90,7 +90,7 @@ jobs:
         run: |
           [ -f target/mtest/report.md ] && cat target/mtest/report.md >> "$GITHUB_STEP_SUMMARY" || true
 
-  # The processors' provider with the processors themselves: what tests/ledgers/kvm.txt asks.
+  # The processors' provider with the processors themselves: what tests/ledgers/processors.txt asks.
   kvm:
     needs: lint
     runs-on: ubuntu-24.04
@@ -107,11 +107,36 @@ jobs:
       - name: The provider's cases
         run: |
           set -o pipefail
-          MTEST_HOST=linux-kvm mtest run --set full --program '*provider_test' --group "$GITHUB_RUN_ID-kvm" | tee run.txt
+          MTEST_HOST=linux-kvm mtest run --set full --program '*kvm_provider_test' --group "$GITHUB_RUN_ID-kvm" | tee run.txt
       - name: No case was skipped
         run: grep -E '^run .* 0 skipped' run.txt || { echo "::error::a case was skipped with KVM here"; exit 1; }
       - name: Gate (failures and requirements)
         run: MTEST_HOST=linux-kvm mtest gate --set full --group "$GITHUB_RUN_ID-kvm"
+
+  # The same on Windows, whose Hypervisor Platform is on in these images.
+  whp:
+    name: whp ${{ matrix.os }}
+    needs: lint
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/ci/tools.sh mcpp mtest
+      - name: The provider's cases
+        run: |
+          set -o pipefail
+          MTEST_HOST=windows-whp mtest run --set full --program '*whp_provider_test' --group "$GITHUB_RUN_ID-whp" | tee run.txt
+      - name: No case was skipped
+        run: grep -E '^run .* 0 skipped' run.txt || { echo "::error::a case was skipped with the Windows Hypervisor Platform here"; exit 1; }
+      - name: Gate (failures and requirements)
+        run: MTEST_HOST=windows-whp mtest gate --set full --group "$GITHUB_RUN_ID-whp"
 
   # Every device under random input for ten million rounds (mtest's set `nightly`).
   nightly:
