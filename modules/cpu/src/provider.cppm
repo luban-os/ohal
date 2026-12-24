@@ -188,7 +188,7 @@ struct Link {
     }
 };
 
-// The memory file the machine made, mapped; the file is released either way.
+// The memory file the machine made, mapped.
 std::expected<std::span<std::byte>, std::string> mapped(const Create& create, const kal_handle& handle) {
     const std::uint64_t bytes = create.memory_bytes + kRegisterBytes;
     if (handle.kind != kal::kind::file) return std::unexpected("create comes with the memory file");
@@ -198,7 +198,6 @@ std::expected<std::span<std::byte>, std::string> mapped(const Create& create, co
     void* region = nullptr;
     const bool large_enough = kal_fs_file_info(file, kal::fs::field::size, &info) == kal_ok && info.size >= bytes;
     const bool there = large_enough && kal_map_file(file, 0, bytes, (kal::map::write | kal::map::shared).bits, &region) == kal_ok;
-    kal_close(kal_handle{kal::kind::file, file.h});
     if (!there) return std::unexpected("the memory file cannot be mapped at the size asked");
     return std::span(static_cast<std::byte*>(region), static_cast<std::size_t>(bytes));
 }
@@ -208,7 +207,6 @@ bool create(const Link& link, Host& host, const Create& asked, std::span<const k
     auto why = beyond(asked, host.describe());
     if (handles.size() != 1) why.push_back("create comes with the memory file");
     if (!why.empty()) {
-        for (const auto& h : handles) kal_close(h);
         link.say(Refused{std::move(why)});
         return false;
     }
@@ -273,7 +271,10 @@ int serve(std::uintptr_t connection, Open open) {
         if (received != kal_ok) return 1;
         const auto message = decode(std::span(bytes).first(in.len));
         const auto carried = std::span<const kal_handle>(handles).first(in.count);
-        if (!message || carried.size() != handles_of(*message) || !heard(link, **host, created, *message, carried)) return 1;
+        const bool taken = message && carried.size() == handles_of(*message) && heard(link, **host, created, *message, carried);
+        // Nothing a message carries outlives it (the memory file is mapped by then), whatever became of it.
+        for (const auto& handle : carried) kal_close(handle);
+        if (!taken) return 1;
     }
     (*host)->stop();
     return 0;
