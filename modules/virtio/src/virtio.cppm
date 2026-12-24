@@ -48,8 +48,12 @@ protected:
     bool current(std::uint32_t queue, const Chain& chain) const { return queues_[queue].setup == chain.setup; }
     // The request is done, `written` bytes of its writable part filled.
     void finish(std::uint32_t queue, const Chain& chain, std::uint32_t written);
+    // `length` bytes of the guest's memory at `address`, where they lie wholly in it. Under `guard_`.
+    std::optional<std::span<std::byte>> guest(std::uint64_t address, std::uint64_t length) const { return memory_.at(address, length); }
     // The device's configuration space, as its kind lays it out.
     std::vector<std::byte> config_;
+    // The configuration space has changed: the guest is told. Under `guard_`.
+    void reconfigured() { raise(2); }
     // Held by whoever touches the queues or the registers: the calls, and a completion that comes
     // from another context.
     mutable std::mutex guard_;

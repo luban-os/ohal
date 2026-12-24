@@ -68,3 +68,8 @@ HAL-NET-USER
 # a keyboard, a pointer or a touch screen is a virtio-input device: it says which through its configuration
 # space, and gives the guest a report of events whole or not at all (openhal 0.6 §9.17)
 HAL-VIRTIO-INPUT
+
+# a display is a virtio-gpu device in two dimensions, one screen of a size its owner gives and changes: the
+# guest's pictures are shown to a function its owner gives with what changed of them, the pointer apart, and what
+# is held for a guest is bounded (openhal 0.6 §9.18)
+HAL-VIRTIO-GPU

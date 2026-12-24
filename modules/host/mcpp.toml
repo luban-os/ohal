@@ -11,7 +11,7 @@ version   = "0.1.0"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "65114ef76883064dcc83678aca0ab92520c14f30" }   # 0.6.0, until it is indexed (D70)
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "84e401103a648f8d9cac8759c829eb7ec5424b24" }   # 0.6.0, until it is indexed (D70)
 
 [target.windows.build]
 sources = ["src/native/windows.cpp"]

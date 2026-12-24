@@ -3,6 +3,7 @@ module openhal.emu;
 import std;
 import opensal;
 import opensal.wire;
+import openhal.device;
 import openhal.display;
 
 namespace openhal::emu {
@@ -148,6 +149,21 @@ std::string VirtualDisplay::feed(std::string_view bytes) {
 std::string VirtualDisplay::capture() const {
     std::lock_guard l(s_->m);
     return png(s_->pixels, s_->mode.width, s_->mode.height, s_->mode.width * 4);
+}
+
+void VirtualDisplay::show(const device::Picture& screen, const device::Area& changed) {
+    std::lock_guard l(s_->m);
+    if (screen.width) {
+        const auto from = std::size_t{changed.y} * screen.stride + std::size_t{changed.x} * 4;
+        if (from >= screen.pixels.size()) return;
+        const auto rows = screen.pixels.subspan(from);
+        s_->blit({{static_cast<std::int32_t>(changed.x), static_cast<std::int32_t>(changed.y), changed.width, changed.height}, screen.stride},
+                 std::string_view(reinterpret_cast<const char*>(rows.data()), rows.size()));
+    } else {
+        s_->clear();
+    }
+    ++s_->frames;
+    s_->last = std::chrono::steady_clock::now();
 }
 
 std::string VirtualDisplay::set_mode(display::Mode mode) {

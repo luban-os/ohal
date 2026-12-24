@@ -217,3 +217,19 @@ UTest OpenhalEmu__AWindowsInputIsAnInputDevicesReports{"OpenhalEmu.AWindowsInput
     expect(eq(said(touch, {opensal::PointerMotion{0, 600}, opensal::PointerButton{opensal::Button::Left, false}, opensal::Wheel{0, 1}}),
               std::string("p 3:53=0 3:54=32767 3:0=0 3:1=32767;p 3:57=-1 1:330=0;")));
 }};
+
+UTest OpenhalEmu__AMachinesScreenIsShownAsAFrameIs{"OpenhalEmu.AMachinesScreenIsShownAsAFrameIs", tag{"desktop"}, clause{"HAL-VIRTIO-GPU"}, [] {
+    emu::VirtualDisplay display({.width = 4, .height = 2});
+    std::vector<std::byte> expected(4 * 2 * 4);
+    for (std::size_t i = 3; i < expected.size(); i += 4) expected[i] = std::byte{0xff};
+    // A screen wider than the display, its rows apart; the two pixels of the second row that changed.
+    std::vector<std::byte> screen(6 * 2 * 4, std::byte{0x80});
+    display.show({.width = 5, .height = 2, .stride = 24, .pixels = std::span(screen).first(24 + 20)}, {.x = 3, .y = 1, .width = 2, .height = 1});
+    for (std::size_t i = 0; i < 4; ++i) expected[16 + 12 + i] = std::byte{0x80};
+    expect(display.capture() == emu::png(expected, 4, 2, 16));
+    expect(eq(display.frames(), std::uint64_t{1}));
+    display.show({}, {});    // the machine shows nothing
+    for (std::size_t i = 28; i < 31; ++i) expected[i] = std::byte{0};
+    expect(display.capture() == emu::png(expected, 4, 2, 16));
+    expect(eq(display.frames(), std::uint64_t{2}));
+}};

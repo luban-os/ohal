@@ -9,6 +9,7 @@ export module openhal.emu;
 import std;
 import opensal;
 import opensal.wire;
+import openhal.device;
 import openhal.display;
 
 export namespace openhal::emu {
@@ -42,6 +43,9 @@ public:
     std::string feed(std::string_view bytes);
     // Its picture now, as PNG.
     std::string capture() const;
+    // A virtual machine's screen (openhal 0.6 §9.18) shown as a frame is: what changed of it, as far as this
+    // display reaches, and black where the machine shows nothing.
+    void show(const device::Picture& screen, const device::Area& changed);
     // A new mode: the events that say it (the picture is cleared to it).
     std::string set_mode(display::Mode mode);
     // Events as the wire carries them to the consumer.
