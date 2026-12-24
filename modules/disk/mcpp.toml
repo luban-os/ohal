@@ -1,0 +1,30 @@
+# openhal.disk: disks a block device is given (openhal 0.6 §9.15): an openkal file as it is, and a read-only
+# one under a second file that keeps what is written.
+[package]
+namespace   = "openhal"
+name        = "disk"
+version     = "0.1.0"
+
+[targets.disk]
+kind = "lib"
+
+[dependencies]
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "aaf838fead12949fdd76f99f545de970849fc6ce" }   # 0.6.0, until it is indexed (D70)
+mcpplibs.openkal = ">=0.27.1, <0.28.0"
+
+[target.linux.dependencies]
+mcpplibs.openkal-linux = ">=0.28.6, <0.29.0"
+[target.macos.dependencies]
+mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
+[target.windows.dependencies]
+mcpplibs.openkal-windows = ">=0.24.3, <0.25.0"
+
+[build]
+sources = ["src/*.cppm"]
+
+[dev-dependencies]
+mcpplibs.mtest = "0.11.6"
+
+[test]
+programs = "directory"
+discover = ["tests/*.cpp"]

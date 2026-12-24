@@ -29,6 +29,14 @@ HAL-VIRTIO-DEVICES
 # completed from any context; what is answered after a reset or a detach is dropped
 HAL-VIRTIO-SHARE
 
+# a disk is a virtio block device: the guest reads, writes, flushes, discards and writes zeroes; what reaches
+# beyond it or writes a read-only one is answered as an error and reaches no disk (openhal 0.6 §9.15)
+HAL-VIRTIO-BLOCK
+
+# a block device's disk is a file as it is, or a file only read with what is written kept in a second one,
+# which a later opening finds again
+HAL-DISK
+
 # what the guest writes is untrusted: a queue that cannot be followed stops the device until it is reset, and
 # random input neither fails nor reaches outside the guest's memory
 HAL-VIRTIO-UNTRUSTED
