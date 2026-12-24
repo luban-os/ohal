@@ -17,7 +17,7 @@ C++23 modules, Linux, macOS and Windows.
 | `cpu-harness` | the machine's side of a provider, for the tests of providers |
 | `cpu-kvm` | the processors of a machine on a Linux with KVM, x86_64 or arm64 (openhal §9): a library, and `openhal-cpu-kvm`, a provider that holds `/dev/kvm` and nothing else |
 | `cpu-whp` | the processors of a machine on an x86_64 Windows with the Windows Hypervisor Platform: a library, and `openhal-cpu-whp`, which starts no program and writes no file of the user's |
-| `cpu-hvf` | the processors of a machine on a Mac with Apple silicon, macOS 15 or later, from Hypervisor.framework: a library, and `openhal-cpu-hvf`, which is signed for it (`tools/sign-macos.sh`) and enters a sandbox that allows nothing |
+| `cpu-hvf` | the processors of a machine on a Mac with Apple silicon, macOS 15 or later, from Hypervisor.framework: a library, and `openhal-cpu-hvf`, which is signed for it (`tools/sign-macos.sh`) and enters a sandbox that allows nothing. An idle processor looks again each millisecond, since the framework's controller does not tell of an interrupt that waits; never tried on a Mac, as the hosted runners give no virtual machine |
 | `terminal` | terminals that are left and joined again (openhal §10): a pseudo-terminal on Linux and macOS, a pseudo console on Windows (1809 and later); the library `openhal.terminal.pty`, and `openhal-terminal`, a program that gives one on openbus |
 
 The specification is openlifa's (`openlifa.openhal`); what two or more repositories share comes from
