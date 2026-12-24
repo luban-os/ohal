@@ -45,11 +45,12 @@ struct Identity {
     std::uint32_t eax { 0 }, ebx { 0 }, ecx { 0 }, edx { 0 };
 };
 // The leaves whose answer is `identified`: the provider asks for their exits.
-inline constexpr std::array<std::uint32_t, 4> kIdentifiedLeaves{0x1, 0xb, 0x1f, 0x40000000};
+inline constexpr std::array<std::uint32_t, 5> kIdentifiedLeaves{0x1, 0xb, 0x1f, 0x40000000, 0x80000007};
 // What processor `processor` of `processors` is told for `leaf`, of what the platform would tell it: that a
 // hypervisor is there (one no kernel knows), its own number, and no x2APIC, VMX, SMX or MONITOR, which
-// this machine does not hold.
-Identity identified(std::uint32_t leaf, Identity given, std::uint32_t processor, std::uint32_t processors);
+// this machine does not hold; and, where the host's time stamp counter is invariant, that the guest's is: the
+// platform leaves that out, and a Linux of several processors on AMD then keeps no time by the counter.
+Identity identified(std::uint32_t leaf, Identity given, std::uint32_t processor, std::uint32_t processors, bool invariant);
 
 }  // namespace openhal::cpu::whp
 
@@ -134,7 +135,7 @@ std::optional<std::uint64_t> Pc::tick(std::uint64_t now) {
     return next;
 }
 
-Identity identified(std::uint32_t leaf, Identity given, std::uint32_t processor, std::uint32_t processors) {
+Identity identified(std::uint32_t leaf, Identity given, std::uint32_t processor, std::uint32_t processors, bool invariant) {
     constexpr std::uint32_t kMonitor = 1u << 3, kVmx = 1u << 5, kSmx = 1u << 6, kX2apic = 1u << 21, kHypervisor = 1u << 31;
     constexpr std::uint32_t kThreads = 1u << 28;    // edx: more than one logical processor
     if (leaf == 0x1) {
@@ -142,6 +143,7 @@ Identity identified(std::uint32_t leaf, Identity given, std::uint32_t processor,
         given.ecx = (given.ecx & ~(kMonitor | kVmx | kSmx | kX2apic)) | kHypervisor;
         if (processors > 1) given.edx |= kThreads;
     } else if ((leaf == 0xb || leaf == 0x1f) && (given.eax || given.ebx)) given.edx = processor;
+    else if (leaf == 0x80000007 && invariant) given.edx |= 1u << 8;
     else if (leaf == 0x40000000) given = {.eax = 0x40000000};
     return given;
 }

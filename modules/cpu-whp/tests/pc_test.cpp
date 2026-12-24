@@ -91,17 +91,20 @@ UTest Pc__ChannelZeroRaisesLineZero{"Pc.ChannelZeroRaisesLineZero", tag{"cpu"}, 
 
 UTest Pc__TheGuestIsToldOfItsProcessor{"Pc.TheGuestIsToldOfItsProcessor", tag{"cpu"}, clause{"HAL-CPU-PARTS"}, [] {
     const whp::Identity given{.eax = 0x906ea, .ebx = 0x07100800, .ecx = 0x00200028 | 1u << 6, .edx = 0x0f8bfbff};
-    const auto one = whp::identified(1, given, 3, 4);
+    const auto one = whp::identified(1, given, 3, 4, false);
     expect(eq(one.eax, 0x906eau));
     expect(eq(one.ebx >> 24, 3u));
     expect(eq(one.ebx >> 16 & 0xff, 4u));
     expect(eq(one.ebx & 0xffff, 0x0800u));
     expect(eq(one.ecx, 1u << 31));    // a hypervisor; no MONITOR, VMX, SMX or x2APIC
     expect((one.edx & 1u << 28) != 0u);
-    const auto topology = whp::identified(0xb, {.eax = 1, .ebx = 2, .ecx = 0x100, .edx = 7}, 3, 4);
+    const auto topology = whp::identified(0xb, {.eax = 1, .ebx = 2, .ecx = 0x100, .edx = 7}, 3, 4, false);
     expect(eq(topology.edx, 3u));
-    expect(eq(whp::identified(0x1f, {}, 3, 4).edx, 0u));    // no such leaf stays none
-    const auto hypervisor = whp::identified(0x40000000, {.eax = 0x40000005, .ebx = 0x7263694d}, 0, 1);
+    expect(eq(whp::identified(0x1f, {}, 3, 4, false).edx, 0u));    // no such leaf stays none
+    // The counter is said to be invariant where the host's is, and not otherwise.
+    expect(eq(whp::identified(0x80000007, {.edx = 1}, 0, 2, true).edx, 0x101u));
+    expect(eq(whp::identified(0x80000007, {.edx = 1}, 0, 2, false).edx, 1u));
+    const auto hypervisor = whp::identified(0x40000000, {.eax = 0x40000005, .ebx = 0x7263694d}, 0, 1, false);
     expect(eq(hypervisor.eax, 0x40000000u));
     expect(eq(hypervisor.ebx, 0u));
 }};

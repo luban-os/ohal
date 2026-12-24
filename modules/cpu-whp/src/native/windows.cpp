@@ -363,7 +363,7 @@ private:
         const auto told = identified(static_cast<std::uint32_t>(c.Rax),
                                      {static_cast<std::uint32_t>(c.DefaultResultRax), static_cast<std::uint32_t>(c.DefaultResultRbx),
                                       static_cast<std::uint32_t>(c.DefaultResultRcx), static_cast<std::uint32_t>(c.DefaultResultRdx)},
-                                     index, processors_.size());
+                                     index, processors_.size(), invariant_counter_);
         const std::array names{WHvX64RegisterRip, WHvX64RegisterRax, WHvX64RegisterRbx, WHvX64RegisterRcx, WHvX64RegisterRdx};
         const std::array values{number(exit.VpContext.Rip + exit.VpContext.InstructionLength), number(told.eax), number(told.ebx),
                                 number(told.ecx), number(told.edx)};
@@ -454,6 +454,10 @@ private:
         if (const HRESULT set = property(WHvPartitionPropertyCodeCpuidExitList, kIdentifiedLeaves.data(), sizeof kIdentifiedLeaves); FAILED(set))
             return std::unexpected(failed("the CPUID leaves", set));
         if (const HRESULT done = api_.setup_partition(partition_); FAILED(done)) return std::unexpected(failed("WHvSetupPartition", done));
+        WHV_CAPABILITY host{};
+        UINT32 written = 0;
+        invariant_counter_ = SUCCEEDED(api_.get_capability(WHvCapabilityCodeProcessorFeaturesBanks, &host, sizeof host, &written))
+                             && host.ProcessorFeaturesBanks.Bank1.TscInvariantSupport;
         const std::uint64_t low = std::min(create.memory_bytes, kLowMemoryEnd);
         const std::array<std::array<std::uint64_t, 3>, 2> regions{{{0, low, 0}, {kHighMemoryStart, create.memory_bytes - low, low}}};
         const auto all = static_cast<WHV_MAP_GPA_RANGE_FLAGS>(WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute);
@@ -474,6 +478,7 @@ private:
     provider::Processors                        processors_;
     Pc                                          pc_;
     std::optional<provider::Events>             events_ { std::in_place };
+    bool                                        invariant_counter_ { false };
     std::mutex                                  timer_mutex_;
     std::condition_variable                     timer_changed_;
     std::thread                                 timer_;
