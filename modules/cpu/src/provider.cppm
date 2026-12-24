@@ -46,7 +46,8 @@ int program(std::string_view name, int (*serve)(std::uintptr_t connection));
 // access each waits to have answered, and the machine's end.
 class Processors {
 public:
-    // What one system does for a processor, from any thread and under this object's lock.
+    // What one system does for a processor, from any thread and under this object's lock. Neither is called
+    // once `stop` has returned: what they reach into may be deleted then.
     struct Binding {
         std::function<void(std::uint32_t processor)> leave;    // brings it out of guest code; it stays out until `admit`
         std::function<void(std::uint32_t processor)> admit;    // it may enter guest code again; may be empty
@@ -66,6 +67,8 @@ public:
 
     void run();
     void pause();        // returns when no processor runs guest code
+    // The value an access waits for. An answer that none waits for ends the machine as a fault: kept, it would
+    // answer the next access, and every later one would be one behind.
     void answer(const Answer& answer);
     bool stop();         // true when the machine had not ended by itself
 
@@ -76,13 +79,15 @@ public:
     bool wait(std::uint32_t processor, const std::function<bool()>& ready,
               std::optional<std::chrono::steady_clock::time_point> deadline = {});
     void wake();
-    std::uint64_t ask(std::uint32_t processor, Access access);    // the answer's value; zero once ending
+    // The answer's value; zero once ending, and nothing is asked then: nothing follows `ended`.
+    std::uint64_t ask(std::uint32_t processor, Access access);
     void end(End how, std::string reason);                        // said once, and the processors stop
 
 private:
     struct Processor {
         std::thread                  thread;
         bool                         held { false };    // parked, asking, or gone: not running guest code
+        bool                         asking { false };    // an access of it is unanswered
         std::optional<std::uint64_t> answer;
     };
     void leave_all();
@@ -97,6 +102,7 @@ private:
     bool                     ran_ { false };
     bool                     stopping_ { false };
     bool                     ended_ { false };
+    bool                     gone_ { false };    // the threads are joined: nothing is brought out any more
 };
 
 // The shared registers and the notify addresses of the conversation, for a provider whose hypervisor does
@@ -346,9 +352,16 @@ void Processors::pause() {
 }
 
 void Processors::answer(const Answer& answer) {
-    const std::lock_guard lock(mutex_);
-    if (answer.processor < all_.size()) all_[answer.processor].answer = answer.value;
-    changed_.notify_all();
+    {
+        const std::lock_guard lock(mutex_);
+        if (all_.empty()) return;    // no machine was made, so nothing was asked
+        if (answer.processor < all_.size() && std::exchange(all_[answer.processor].asking, false)) {
+            all_[answer.processor].answer = answer.value;
+            changed_.notify_all();
+            return;
+        }
+    }
+    end(End::fault, std::format("an answer for processor {} that no access waits for", answer.processor));
 }
 
 bool Processors::stop() {
@@ -362,6 +375,8 @@ bool Processors::stop() {
     }
     for (auto& p : all_)
         if (p.thread.joinable()) p.thread.join();
+    const std::lock_guard lock(mutex_);
+    gone_ = true;
     return first;
 }
 
@@ -402,12 +417,16 @@ void Processors::wake() {
 std::uint64_t Processors::ask(std::uint32_t processor, Access access) {
     auto& p = all_[processor];
     access.processor = processor;
-    say_(access);
     std::unique_lock lock(mutex_);
+    if (!ended_) {    // under the lock, as `ended` is said
+        p.asking = true;
+        say_(access);
+    }
     p.held = true;
     changed_.notify_all();
     changed_.wait(lock, [&] { return p.answer.has_value() || stopping_; });
     p.held = false;
+    p.asking = false;
     return std::exchange(p.answer, std::nullopt).value_or(0);
 }
 
@@ -421,6 +440,7 @@ void Processors::end(End how, std::string reason) {
 }
 
 void Processors::leave_all() {
+    if (gone_) return;
     for (std::uint32_t i = 0; i < size(); ++i) binding_.leave(i);
 }
 
