@@ -10,7 +10,7 @@ version     = "0.1.0"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "aaf838fead12949fdd76f99f545de970849fc6ce" }   # 0.6.0, until it is indexed (D70)
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "234625d4f4ebfd743f5efe3de9167b5414063a46" }   # 0.6.0, until it is indexed (D70)
 mcpplibs.openkal = ">=0.27.1, <0.28.0"
 mcpplibs.os      = "0.4.22"
 

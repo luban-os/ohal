@@ -33,6 +33,10 @@ HAL-VIRTIO-SHARE
 # beyond it or writes a read-only one is answered as an error and reaches no disk (openhal 0.6 §9.15)
 HAL-VIRTIO-BLOCK
 
+# a network card is a virtio-net device: the guest's frames go to a function its owner gives, frames for the
+# guest are given by a call that says whether there was room (openhal 0.6 §9.16)
+HAL-VIRTIO-NET
+
 # a block device's disk is a file as it is, or a file only read with what is written kept in a second one,
 # which a later opening finds again
 HAL-DISK

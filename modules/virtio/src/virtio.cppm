@@ -38,6 +38,8 @@ protected:
 
     // The next request of a queue; nothing when there is none or the device is not being driven.
     std::optional<Chain> take(std::uint32_t queue);
+    // Whether the queue holds a request not yet taken, the device being driven.
+    bool offers(std::uint32_t queue) const;
     // Whether the queue is still as it was set up when the request was taken from it. It is not after a
     // reset, a detach, or the guest taking the queue down: what is answered then is dropped.
     bool current(std::uint32_t queue, const Chain& chain) const { return queues_[queue].setup == chain.setup; }
@@ -426,6 +428,13 @@ std::expected<std::optional<Chain>, std::string_view> Mmio::next(Queue& queue) c
         if (!(flags & 1)) return chain;
         index = static_cast<std::uint32_t>(number(one.subspan(14, 2)));
     }
+}
+
+bool Mmio::offers(std::uint32_t index) const {
+    if (index >= queues_.size() || !(status_ & kDriverOk) || broken() || !queues_[index].ready) return false;
+    const auto& queue = queues_[index];
+    const auto available = memory_.at(queue.available, 4);
+    return available && queue.available % 2 == 0 && shared_word(available->subspan(2, 2)).load(std::memory_order_acquire) != queue.taken;
 }
 
 std::optional<Chain> Mmio::take(std::uint32_t index) {

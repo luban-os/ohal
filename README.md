@@ -9,7 +9,7 @@ C++23 modules, Linux, macOS and Windows.
 |---|---|
 | `host` | `openhal.host`: this machine's devices by kind, a virtual display and clipboard; one binding per system (`src/native`) |
 | `emu` | `openhal.emu`: a machine's emulated devices (a display whose frames are shared, input) |
-| `virtio` | `openhal.virtio`: a machine's devices as virtio over mmio: console, random source, control channel, shared directory (to a file service it is given); `openhal.virtio.block`: a disk (to a disk it is given) |
+| `virtio` | `openhal.virtio`: a machine's devices as virtio over mmio: console, random source, control channel, shared directory (to a file service it is given); `openhal.virtio.block`: a disk (to a disk it is given); `openhal.virtio.net`: a network card (frames to a function it is given) |
 | `virtio-harness` | a guest, for the tests of devices |
 | `disk` | `openhal.disk`: a disk over a file as it is, and over a read-only one with a second file that keeps what is written |
 | `cpu` | `openhal.cpu.provider`: what every processors' provider of a machine shares (openhal §9): the conversation, the processors' threads, the shared registers, events as pipes; `openhal.cpu.{ioapic,pit,arm64}`: what some hypervisors lack |
