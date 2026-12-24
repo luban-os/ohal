@@ -182,6 +182,13 @@ struct Tcp {
         return true;
     }
 
+    // A segment at a place of its own, out of the run of what was sent: a probe, or a mistake. It
+    // acknowledges `ahead` bytes more than have arrived.
+    void stray(std::uint32_t sequence, std::uint8_t flags = packet::kAck, std::uint32_t ahead = 0) {
+        const packet::Segment s{.source_port = port, .destination_port = to_port, .sequence = sequence, .acknowledged = expected + ahead,
+                                .flags = flags, .window = offered};
+        guest.send(to, packet::kTcp, packet::segment(user::kGuest, to, s, {}));
+    }
     bool connect() {
         segment(packet::kSyn);
         return step() && open;
@@ -408,6 +415,45 @@ UTest Net__AConnectionCarriesBytesBothWaysAndHalfCloses{"Net.AConnectionCarriesB
     tcp.segment(packet::kAck);
     while (!tcp.reset && tcp.step()) {}
     expect(tcp.reset);
+}};
+
+// What Linux sends to learn whether the other end is there (a keepalive, and a probe of a closed window: empty,
+// one byte back) and what has no place in the connection are answered with an acknowledgement, never with a
+// reset (RFC 9293 3.10.7.4).
+UTest Net__WhatProbesAConnectionIsAnswered{"Net.WhatProbesAConnectionIsAnswered", tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    std::binary_semaphore read_now{0};
+    Server server([&](kal_conn conn) {
+        std::ignore = read_now.try_acquire_for(kPatience * 3);    // until then it reads nothing
+        std::vector<char> buffer(65536);
+        while (kal_stream_read(kal::conn::stream_of(conn), buffer.data(), buffer.size()) > 0) {}
+    });
+    expect(fatal(server.port != 0));
+    Asked asked;
+    Guest guest({.may = asked.answering(true), .loopback = true});
+    Tcp tcp{guest, 40100, user::kGateway, server.port};
+    expect(fatal(tcp.connect()));
+    const auto answered = [&] { return tcp.step() && !tcp.reset && tcp.acknowledged == tcp.sent; };
+    tcp.stray(tcp.sent - 1);
+    expect(fatal(answered())) << "a keepalive";
+    tcp.stray(tcp.sent, packet::kAck, 100);
+    expect(fatal(answered())) << "an acknowledgement of what was never sent";
+    tcp.stray(tcp.sent + 100'000, packet::kSyn);
+    expect(fatal(answered())) << "an opening of what is open";
+    // The server stops reading: the window closes, and the probes of it are answered.
+    const std::string chunk(1460, 'x');
+    while (tcp.window > 0)
+        if (const std::uint32_t taken = tcp.sent - tcp.acknowledged; taken < tcp.window)
+            tcp.segment(packet::kAck | packet::kPsh, bytes(std::string_view(chunk).substr(0, tcp.window - taken)));
+        else if (!tcp.step()) break;
+    while (tcp.acknowledged != tcp.sent && tcp.step()) {}
+    expect(fatal(tcp.window == 0));
+    for (int probe = 0; probe < 3; ++probe) {
+        tcp.stray(tcp.sent - 1);
+        expect(fatal(answered())) << "a probe of a closed window";
+    }
+    read_now.release();
+    while (tcp.window == 0 && tcp.step()) {}
+    expect(tcp.window > 0 && !tcp.reset);
 }};
 
 UTest Net__AGuestThatHadNoRoomLosesNothing{"Net.AGuestThatHadNoRoomLosesNothing", tag{"net"}, clause{"HAL-NET-USER"}, [] {

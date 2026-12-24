@@ -510,12 +510,17 @@ private:
         }
         auto& c = *connections_.at(at->second);
         if (s.flags & packet::kRst) return kill(c);
-        if (s.flags & packet::kSyn) {    // sent again: our answer to it was not taken
-            if (c.connected && c.next - c.acknowledged == 1 && !c.closed)
-                send_segment(c.key, c.acknowledged, c.expected, packet::kSyn | packet::kAck, c.offered());
-            return;
+        if (!c.connected) return;    // not yet said to be open: the guest sends its SYN again
+        // What has no place in the connection is answered with what has (RFC 9293 3.10.7.4): that is how the
+        // guest learns that an idle connection is there, and that a window it was told closed still is.
+        if (s.flags & packet::kSyn) {
+            if (c.next - c.acknowledged == 1 && !c.closed)    // sent again: our answer to it was not taken
+                return send_segment(c.key, c.acknowledged, c.expected, packet::kSyn | packet::kAck, c.offered());
+            return emit(c, packet::kAck);
         }
-        if (!c.connected || !(s.flags & packet::kAck)) return;
+        if (!in_window(c, s)) return emit(c, packet::kAck);
+        if (!(s.flags & packet::kAck)) return;
+        if (static_cast<std::int32_t>(s.acknowledged - c.next) > 0) return emit(c, packet::kAck);    // of what was never sent
         if (s.acknowledged - c.acknowledged <= c.next - c.acknowledged) c.acknowledged = s.acknowledged;
         c.window = s.window;
         bool answer = !s.payload.empty() || (s.flags & packet::kFin);
@@ -533,6 +538,14 @@ private:
         }
         if (answer) emit(c, packet::kAck);
         if (over(c)) kill(c);    // at once: what comes after this segment finds no connection
+    }
+
+    // Whether some of a segment lies where the connection takes bytes. A closed window still takes what
+    // stands at its edge, so that its acknowledgement is heard.
+    static bool in_window(const Connection& c, const packet::Segment& s) {
+        const auto room = std::max<std::uint32_t>(c.offered(), 1);
+        const auto length = static_cast<std::uint32_t>(s.payload.size()) + ((s.flags & packet::kFin) ? 1 : 0);
+        return s.sequence - c.expected < room || (length && s.sequence + length - 1 - c.expected < room);
     }
 
     // Both ends have closed and the guest has all that was sent to it.
