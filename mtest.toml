@@ -15,10 +15,10 @@ file     = "tests/ledgers/requirements.txt"
 evidence = "clauses"
 hosts    = ["linux"]
 
-[ledger.kvm]
-file     = "tests/ledgers/kvm.txt"
+[ledger.processors]
+file     = "tests/ledgers/processors.txt"
 evidence = "clauses"
-hosts    = ["linux-kvm"]
+hosts    = ["linux-kvm", "windows-whp"]
 
 # The random input of every device, for as long as a night allows: the cases the requirement
 # HAL-VIRTIO-UNTRUSTED names, run with OPENHAL_FUZZ_ROUNDS=10000000 (.github/workflows/ci.yml).

@@ -130,7 +130,7 @@ public:
         std::function<void()> signal;          // from any thread, without waiting; signals gather
     };
 
-    Events() = default;
+    Events();
     Events(const Events&) = delete;
     ~Events();    // after it, `arrived` is not called
 
@@ -144,7 +144,7 @@ private:
         std::mutex mutex;
         bool       open { true };
     };
-    std::shared_ptr<Gate>              gate_ = std::make_shared<Gate>();
+    std::shared_ptr<Gate>              gate_;
     std::vector<std::function<void()>> quit_;    // what ends a notifier's thread
 };
 
@@ -471,6 +471,8 @@ std::expected<std::pair<kal_stream, kal_stream>, std::string> pipe() {
 }
 
 }  // namespace
+
+Events::Events() : gate_(std::make_shared<Gate>()) {}
 
 std::expected<Events::Notifier, std::string> Events::notifier() {
     const auto ends = pipe();

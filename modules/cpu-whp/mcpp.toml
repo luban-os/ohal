@@ -1,0 +1,48 @@
+# openhal.cpu-whp: the processors' provider of a machine on an x86_64 Windows with the Windows Hypervisor
+# Platform (openhal 0.6 §9). The library is the provider; the program is started with the connection as its
+# input. WinHvPlatform.dll and WinHvEmulation.dll are loaded when it starts, not linked. System headers
+# only in src/native/; elsewhere src/native/none.cpp says that no machine can be given.
+[package]
+namespace   = "openhal"
+name        = "cpu-whp"
+version     = "0.1.0"
+
+[targets.openhal-cpu-whp]
+kind = "bin"
+main = "src/main.cpp"
+
+[targets.cpu-whp]
+kind = "lib"
+
+[dependencies]
+openhal.cpu-provider = { path = "../cpu" }
+openlifa.openhal     = { git = "https://github.com/openlifa/openhal.git", rev = "97bc6ca85c42de578e0f782584c444960efa1cec" }   # 0.6.0, until it is indexed (D70)
+mcpplibs.openkal     = ">=0.27.1, <0.28.0"
+
+[target.linux.dependencies]
+mcpplibs.openkal-linux = ">=0.28.6, <0.29.0"
+[target.macos.dependencies]
+mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
+[target.windows.dependencies]
+mcpplibs.openkal-windows = ">=0.24.3, <0.25.0"
+
+[build]
+sources = ["src/*.cppm"]
+
+[target.'cfg(all(windows, arch = "x86_64"))'.build]
+sources = ["src/native/windows.cpp"]
+# The token and mitigation calls of advapi32 and kernel32, where openkal-windows does not already ask for them.
+[target.'cfg(all(windows, not(env = "msvc")))'.build]
+ldflags = ["-ladvapi32"]
+
+[target.'cfg(not(all(windows, arch = "x86_64")))'.build]
+sources = ["src/native/none.cpp"]
+
+[dev-dependencies]
+mcpplibs.mtest      = "0.11.6"
+mcpplibs.os         = "0.4.22"
+openhal.cpu-harness = { path = "../cpu-harness" }
+
+[test]
+programs = "directory"
+discover = ["tests/*.cpp"]

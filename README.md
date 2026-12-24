@@ -13,10 +13,19 @@ C++23 modules, Linux, macOS and Windows.
 | `cpu` | `openhal.cpu.provider`: what every processors' provider of a machine shares (openhal §9): the conversation, the processors' threads, the shared registers, events as pipes; `openhal.cpu.{ioapic,pit,arm64}`: what some hypervisors lack |
 | `cpu-harness` | the machine's side of a provider, for the tests of providers |
 | `cpu-kvm` | the processors of a machine on an x86_64 Linux (openhal §9): a library, and `openhal-cpu-kvm`, a provider that holds `/dev/kvm` and nothing else |
+| `cpu-whp` | the processors of a machine on an x86_64 Windows with the Windows Hypervisor Platform: a library, and `openhal-cpu-whp`, which starts no program and writes no file of the user's |
 | `terminal` | terminals that are left and joined again (openhal §10): a pseudo-terminal on Linux and macOS, a pseudo console on Windows (1809 and later); the library `openhal.terminal.pty`, and `openhal-terminal`, a program that gives one on openbus |
 
 The specification is openlifa's (`openlifa.openhal`); what two or more repositories share comes from
 [base](https://github.com/luban-os/base) (`opensal`, `luban.testkit`).
+
+## Processors
+
+A provider is a program a machine starts with one end of a connection as its input (openhal §9.9).
+`openhal-cpu-whp` needs the Windows feature HypervisorPlatform (as an administrator:
+`DISM /Online /Enable-Feature /FeatureName:HypervisorPlatform /All`, then restart); without it it says
+`refused`. It can take from itself only what Windows lets a running program give up: it can still read
+what its user can read and reach the network.
 
 ## A program on a terminal
 

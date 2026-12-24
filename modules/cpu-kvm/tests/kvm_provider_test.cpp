@@ -70,6 +70,13 @@ UTest CpuKvm__AGuestsAccessesEventsAndEnd{"CpuKvm.AGuestsAccessesEventsAndEnd", 
     expect(report.ok()) << told(report);
 }};
 
+UTest CpuKvm__TheOtherProcessorsAreStarted{"CpuKvm.TheOtherProcessorsAreStarted", tag{"cpu"}, clause{"HAL-CPU-PROCESSORS"}, [] {
+    need_processors();
+    Machine machine;
+    const auto report = openhal::conformance::check_start(machine);
+    expect(report.ok()) << told(report);
+}};
+
 UTest CpuKvm__ItKeepsOnlyWhatAMachineNeeds{"CpuKvm.ItKeepsOnlyWhatAMachineNeeds", tag{"cpu"}, clause{"HAL-CPU-CONFINED"}, [] {
     need_processors();
     Machine machine;
