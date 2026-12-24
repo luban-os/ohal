@@ -1033,7 +1033,10 @@ UTest Net__FlowsAreBoundedAndTakeOnlyTheirOwnAnswers{"Net.FlowsAreBoundedAndTake
     const auto send = [&](int which) {
         guest.send_udp(user::kGateway, static_cast<std::uint16_t>(5000 + which), port, bytes(std::to_string(which)));
         std::array<char, 16> buffer;
-        const auto got = kal::timeout::recv_from(opened.d, buffer.data(), buffer.size(), kBound);
+        auto got = kal::timeout::recv_from(opened.d, buffer.data(), buffer.size(), kBound);
+        // Windows says first, as an error of this socket, that an earlier reply found nobody listening.
+        for (int again = 0; got.n < 0 && again < 4; ++again)
+            got = kal::timeout::recv_from(opened.d, buffer.data(), buffer.size(), kBound);
         expect(fatal(got.n > 0));
         peers[std::string(buffer.data(), static_cast<std::size_t>(got.n))] = got.from;
     };
