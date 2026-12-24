@@ -4,9 +4,9 @@
 //
 // The second file is its own format: a header naming the size of the disk under it; a table of one entry of
 // eight bytes for each cluster of 64 KiB, zero where the cluster is the first file's and otherwise the
-// number of the cluster it was kept as; then the clusters kept, in the order they were first written. Data
-// is made durable before the table that names it, so that a machine that stops midway loses no more than
-// was not yet flushed.
+// number of the cluster it was kept as; then the clusters kept, in the order they were first written. The
+// header is durable before anything else is written, and data before the table that names it, so that a
+// machine that stops midway loses no more than was not yet flushed.
 export module openhal.disk;
 
 import std;
@@ -32,6 +32,16 @@ private:
     std::uint64_t size_ { 0 };
 };
 
+// What an overlay does with the file it keeps changes in.
+struct Changes {
+    std::function<std::uint64_t()>                                     size;
+    std::function<bool(std::uint64_t at, device::MutableBytes into)>   read;    // what lies beyond the end is zero
+    std::function<bool(std::uint64_t at, device::Bytes from)>          write;
+    std::function<bool()>                                              flush;   // what was written before is durable
+
+    static Changes of(kal_file file);    // the file's own, which stays the caller's
+};
+
 class Overlay {
 public:
     static constexpr std::uint64_t kCluster = 65536;
@@ -39,22 +49,30 @@ public:
     // `base` is only read; `changes`, empty or one this made for a base of the same size, keeps what is
     // written. Both stay the caller's. The error says why the second file cannot be used.
     static std::expected<std::unique_ptr<Overlay>, std::string> over(kal_file base, kal_file changes);
-    ~Overlay();
+    static std::expected<std::unique_ptr<Overlay>, std::string> over(kal_file base, Changes changes);
+    ~Overlay();    // `close`, where the owner did not; what that cannot tell is lost
 
     std::uint64_t size() const { return base_.size(); }
     bool read(std::uint64_t at, device::MutableBytes into);
     bool write(std::uint64_t at, device::Bytes from);
+    // What was written is durable when this is true. Once it was false, what was written before may be
+    // lost, and neither a later flush nor `close` says otherwise.
     bool flush();
     bool discard(std::uint64_t, std::uint64_t) { return true; }
+    // The last flush, which whoever owns the disk calls to learn whether everything was kept. Nothing is
+    // written after it.
+    bool close();
 
 private:
-    Overlay(kal_file base, kal_file changes) : base_(base), changes_(changes) {}
+    Overlay(kal_file base, Changes changes) : base_(base), changes_(std::move(changes)) {}
     std::uint64_t place(std::uint64_t cluster) const { return data_ + (cluster - 1) * kCluster; }
     bool keep(std::uint64_t cluster, std::uint64_t within, device::Bytes from);
+    bool write_table();    // the entries not yet in the file, between two flushes of it
 
     Raw                        base_;
-    kal_file                   changes_;
+    Changes                    changes_;
     std::shared_mutex          mutex_;
+    bool                       lost_ { false }, closed_ { false };
     std::vector<std::uint64_t> table_;    // for each cluster of the disk, zero or the number it is kept as
     std::uint64_t              kept_ { 0 }, data_ { 0 };
     std::set<std::uint64_t>    unwritten_;    // entries of the table not yet in the file
@@ -126,36 +144,59 @@ bool Raw::read(std::uint64_t at, device::MutableBytes into) { return read_all(fi
 bool Raw::write(std::uint64_t at, device::Bytes from) { return write_all(file_, at, from); }
 bool Raw::flush() { return durable(file_); }
 
+Changes Changes::of(kal_file file) {
+    return {.size = [file] { return size_of(file); },
+            .read = [file](std::uint64_t at, device::MutableBytes into) { return read_all(file, at, into); },
+            .write = [file](std::uint64_t at, device::Bytes from) { return write_all(file, at, from); },
+            .flush = [file] { return durable(file); }};
+}
+
 std::expected<std::unique_ptr<Overlay>, std::string> Overlay::over(kal_file base, kal_file changes) {
-    std::unique_ptr<Overlay> disk(new Overlay(base, changes));
+    return over(base, Changes::of(changes));
+}
+
+std::expected<std::unique_ptr<Overlay>, std::string> Overlay::over(kal_file base, Changes changes) {
+    std::unique_ptr<Overlay> disk(new Overlay(base, std::move(changes)));
+    const Changes& file = disk->changes_;
+    disk->closed_ = true;    // nothing to keep until the second file is taken
     const std::uint64_t clusters = (disk->size() + kCluster - 1) / kCluster;
     if (clusters > (1u << 24)) return std::unexpected("a disk under changes is at most 1 TiB");
     disk->data_ = (kTable + 8 * clusters + kCluster - 1) / kCluster * kCluster;
     disk->table_.resize(static_cast<std::size_t>(clusters));
 
     std::array<std::byte, 24> header{};
-    if (size_of(changes) == 0) {
+    if (file.size() == 0) {
         std::ranges::copy(kMagic, header.begin());
         store(std::span(header).subspan(8, 8), kCluster);
         store(std::span(header).subspan(16, 8), disk->size());
-        if (!write_all(changes, 0, header)) return std::unexpected("the file for changes cannot be written");
+        if (!file.write(0, header) || !file.flush()) return std::unexpected("the file for changes cannot be written");
+        disk->closed_ = false;
         return disk;
     }
-    if (!read_all(changes, 0, header) || !std::ranges::equal(std::span(header).first(8), kMagic) || little(std::span(header).subspan(8, 8)) != kCluster)
+    if (!file.read(0, header) || !std::ranges::equal(std::span(header).first(8), kMagic) || little(std::span(header).subspan(8, 8)) != kCluster)
         return std::unexpected("the file for changes is not one of openhal.disk's");
     if (little(std::span(header).subspan(16, 8)) != disk->size())
         return std::unexpected("these changes were kept over a disk of another size");
     std::vector<std::byte> entries(8 * static_cast<std::size_t>(clusters));
-    if (!read_all(changes, kTable, entries)) return std::unexpected("the file for changes cannot be read");
+    if (!file.read(kTable, entries)) return std::unexpected("the file for changes cannot be read");
     for (std::size_t i = 0; i < disk->table_.size(); ++i) {
         disk->table_[i] = little(std::span(entries).subspan(8 * i, 8));
         if (disk->table_[i] > clusters) return std::unexpected("the file for changes is damaged");
         disk->kept_ = std::max(disk->kept_, disk->table_[i]);
     }
+    disk->closed_ = false;
     return disk;
 }
 
-Overlay::~Overlay() { flush(); }
+Overlay::~Overlay() { close(); }
+
+bool Overlay::close() {
+    if (closed_) return !lost_;
+    const bool kept = flush();
+    const std::unique_lock held{mutex_};
+    closed_ = true;
+    return kept;
+}
 
 bool Overlay::read(std::uint64_t at, device::MutableBytes into) {
     const std::shared_lock held{mutex_};
@@ -163,7 +204,7 @@ bool Overlay::read(std::uint64_t at, device::MutableBytes into) {
         const std::uint64_t cluster = at / kCluster, within = at % kCluster;
         const auto part = into.first(static_cast<std::size_t>(std::min<std::uint64_t>(into.size(), kCluster - within)));
         const std::uint64_t kept = cluster < table_.size() ? table_[static_cast<std::size_t>(cluster)] : 0;
-        if (kept ? !read_all(changes_, place(kept) + within, part) : !base_.read(at, part)) return false;
+        if (kept ? !changes_.read(place(kept) + within, part) : !base_.read(at, part)) return false;
         at += part.size();
         into = into.subspan(part.size());
     }
@@ -173,11 +214,11 @@ bool Overlay::read(std::uint64_t at, device::MutableBytes into) {
 // Writes into a cluster; one not yet kept is first made whole from the disk under it.
 bool Overlay::keep(std::uint64_t cluster, std::uint64_t within, device::Bytes from) {
     auto& entry = table_[static_cast<std::size_t>(cluster)];
-    if (entry) return write_all(changes_, place(entry) + within, from);
+    if (entry) return changes_.write(place(entry) + within, from);
     std::vector<std::byte> whole(static_cast<std::size_t>(kCluster));
     if (from.size() < kCluster && !base_.read(cluster * kCluster, whole)) return false;
     std::ranges::copy(from, whole.begin() + static_cast<std::ptrdiff_t>(within));
-    if (!write_all(changes_, place(kept_ + 1), whole)) return false;
+    if (!changes_.write(place(kept_ + 1), whole)) return false;
     entry = ++kept_;
     unwritten_.insert(cluster);
     return true;
@@ -185,7 +226,7 @@ bool Overlay::keep(std::uint64_t cluster, std::uint64_t within, device::Bytes fr
 
 bool Overlay::write(std::uint64_t at, device::Bytes from) {
     const std::unique_lock held{mutex_};
-    if (at > size() || from.size() > size() - at) return false;
+    if (closed_ || at > size() || from.size() > size() - at) return false;
     while (!from.empty()) {
         const std::uint64_t cluster = at / kCluster, within = at % kCluster;
         const auto part = from.first(static_cast<std::size_t>(std::min<std::uint64_t>(from.size(), kCluster - within)));
@@ -196,15 +237,20 @@ bool Overlay::write(std::uint64_t at, device::Bytes from) {
     return true;
 }
 
-bool Overlay::flush() {
-    const std::unique_lock held{mutex_};
-    if (!durable(changes_)) return false;
+bool Overlay::write_table() {
     for (const auto cluster : unwritten_) {
         std::array<std::byte, 8> entry{};
         store(entry, table_[static_cast<std::size_t>(cluster)]);
-        if (!write_all(changes_, kTable + 8 * cluster, entry)) return false;
+        if (!changes_.write(kTable + 8 * cluster, entry)) return false;
     }
-    if (!unwritten_.empty() && !durable(changes_)) return false;
+    return unwritten_.empty() || changes_.flush();
+}
+
+bool Overlay::flush() {
+    const std::unique_lock held{mutex_};
+    // A system may forget a write it could not make durable, and report the next flush as good.
+    lost_ = lost_ || !changes_.flush() || !write_table();
+    if (lost_) return false;
     unwritten_.clear();
     return true;
 }
