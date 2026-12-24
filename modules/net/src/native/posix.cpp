@@ -1,4 +1,4 @@
-// openhal.net.user's resolver on Linux and macOS: the system's own, as any program of the host asks it.
+// openhal.net.user's resolver on Linux and macOS, and in an image: the C library's, as any program asks it.
 module;
 
 #include <netdb.h>

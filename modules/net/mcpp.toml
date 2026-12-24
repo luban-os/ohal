@@ -1,7 +1,7 @@
 # openhal.net.user: a network for a guest without any right on the host. It answers the guest's frames itself
 # (ARP, IPv4, ICMP echo, DHCP, DNS, UDP, TCP) and opens ordinary connections through openkal, each first put
-# to the function its owner gives. openkal has no name resolution: the host's resolver is bound in
-# src/native/.
+# to the function its owner gives. openkal has no name resolution: the resolver is the C library's (src/native/),
+# which is the system's own for a program of the system, and in an image reads /etc/resolv.conf itself.
 [package]
 namespace   = "openhal"
 name        = "net"
@@ -23,14 +23,11 @@ mcpplibs.openkal-windows = ">=0.24.3, <0.25.0"
 [build]
 sources = ["src/*.cppm"]
 
-[target.'cfg(any(linux, macos))'.build]
-sources = ["src/native/posix.cpp"]
-
 [target.'cfg(windows)'.build]
 sources = ["src/native/windows.cpp"]
 
-[target.'cfg(not(any(linux, macos, windows)))'.build]
-sources = ["src/native/none.cpp"]
+[target.'cfg(not(windows))'.build]
+sources = ["src/native/posix.cpp"]
 
 [dev-dependencies]
 mcpplibs.mtest = "0.11.6"
