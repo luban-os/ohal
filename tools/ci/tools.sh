@@ -5,7 +5,11 @@
 set -euo pipefail
 windows=; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1 ;; esac
 if [ -n "$windows" ]; then
-  powershell -NoProfile -Command 'irm https://raw.githubusercontent.com/openxlings/xlings/main/tools/other/quick_install.ps1 | iex'
+  for attempt in 1 2 3 4 5; do
+    if powershell -NoProfile -Command 'irm https://raw.githubusercontent.com/openxlings/xlings/main/tools/other/quick_install.ps1 | iex'; then break; fi
+    [ "$attempt" != 5 ] || { echo "::error::xlings could not be installed"; exit 1; }
+    sleep 30
+  done
   home=$(cygpath "$USERPROFILE")
 else
   curl -fsSL --retry 5 https://raw.githubusercontent.com/openxlings/xlings/main/tools/other/quick_install.sh | bash
