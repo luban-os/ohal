@@ -67,11 +67,13 @@ std::optional<Dhcp> dhcp(Bytes payload);
 
 struct Query {
     std::uint16_t id { 0 }, flags { 0 };
-    std::string   name;    // in lower case, without the last dot
+    // In lower case, without the last dot: letters, digits, `-`, `_` and `.`. Empty where what was asked is no
+    // such name, so that nothing later reads it as another one than the owner was asked about.
+    std::string   name;
     std::uint16_t type { 0 };
     Frame         question;    // as asked, to be said again in the answer
 };
-// A query of one question; nothing for what is not one.
+// A query of one question; nothing for what does not read as one.
 std::optional<Query> dns(Bytes payload);
 
 // ── what is made ────────────────────────────────────────────────────
@@ -93,6 +95,8 @@ struct Lease {
 Frame dhcp_answer(const Dhcp& asked, std::uint8_t type, const Lease& lease);
 // The answer to `query`: code 0 with `addresses` for a query of them (none for any other type), or an error.
 Frame dns_answer(const Query& query, std::uint8_t code, std::span<const Ip> addresses);
+// The answer to what does not read as a query: FORMERR; nothing for what is no query at all.
+std::optional<Frame> dns_unread(Bytes payload);
 
 }  // namespace openhal::net::packet
 
@@ -213,6 +217,7 @@ std::optional<Query> dns(Bytes p) {
     // A query (not a response) of one question.
     if (p.size() < 17 || (at16(p, 2) & 0x8000) || at16(p, 4) != 1) return std::nullopt;
     Query out{at16(p, 0), at16(p, 2), {}, 0, {}};
+    bool named = true;
     std::size_t i = 12;
     for (; i < p.size() && at8(p, i) != 0; i += 1 + at8(p, i)) {
         const std::size_t length = at8(p, i);
@@ -220,10 +225,13 @@ std::optional<Query> dns(Bytes p) {
         if (!out.name.empty()) out.name += '.';
         for (std::size_t k = 0; k < length; ++k) {
             const char c = static_cast<char>(at8(p, i + 1 + k));
-            out.name += c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+            const char lower = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+            named = named && ((lower >= 'a' && lower <= 'z') || (lower >= '0' && lower <= '9') || lower == '-' || lower == '_');
+            out.name += lower;
         }
     }
-    if (i + 5 > p.size() || out.name.empty()) return std::nullopt;
+    if (i + 5 > p.size()) return std::nullopt;
+    if (!named) out.name.clear();
     out.type = at16(p, i + 1);
     out.question.assign(p.begin() + 12, p.begin() + static_cast<std::ptrdiff_t>(i + 5));
     return out;
@@ -313,6 +321,13 @@ Frame dhcp_answer(const Dhcp& asked, std::uint8_t type, const Lease& lease) {
     option(26, lease.mtu, 2);
     put8(m, 255);
     if (m.size() < 300) m.resize(300);
+    return m;
+}
+
+std::optional<Frame> dns_unread(Bytes p) {
+    if (p.size() < 4 || (at16(p, 2) & 0x8000)) return std::nullopt;    // an answer is never answered
+    Frame m;
+    put16(m, at16(p, 0)), put16(m, 0x8081), put32(m, 0), put32(m, 0);
     return m;
 }
 

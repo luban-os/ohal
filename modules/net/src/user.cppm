@@ -342,8 +342,13 @@ private:
 
     void dns_in(const packet::Datagram& datagram) {
         const auto query = packet::dns(datagram.payload);
-        if (!query) return;
         const auto port = datagram.source_port;
+        if (!query) {
+            if (const auto unread = packet::dns_unread(datagram.payload))
+                reply(kNames, packet::kUdp, packet::datagram(kNames, kGuest, 53, port, *unread));
+            return;
+        }
+        if (query->name.empty()) return answer_dns(*query, port, 3, {});    // what is no name exists nowhere
         if (const auto given = options_.names.find(query->name); given != options_.names.end())
             return answer_dns(*query, port, 0, told(query->name, {&given->second, 1}));
         if (!options_.may || !options_.may(query->name, 0)) return answer_dns(*query, port, 5, {});    // refused

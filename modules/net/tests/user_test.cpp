@@ -346,6 +346,42 @@ UTest Net__ANameIsAskedOfTheOwnerBeforeTheHost{"Net.ANameIsAskedOfTheOwnerBefore
     expect(resolved == std::vector<std::string>{"far.test", "gone.test"});
 }};
 
+// A name the system's resolver would read as another one: a NUL ends it there, so that what an owner allowed by
+// its end would not be what is asked of the resolver.
+UTest Net__WhatIsNoNameIsNeitherAskedOfTheOwnerNorResolved{"Net.WhatIsNoNameIsNeitherAskedOfTheOwnerNorResolved",
+    tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    std::mutex mutex;
+    std::vector<std::string> asked, resolved;
+    user::Options options;
+    options.may = [&](std::string_view host, std::uint16_t) {
+        const std::scoped_lock held{mutex};
+        asked.emplace_back(host);
+        return host.ends_with(".allowed.example");
+    };
+    options.resolve = [&](const std::string& name) -> std::vector<Ip> {
+        const std::scoped_lock held{mutex};
+        resolved.push_back(name);
+        return {packet::ip(192, 0, 2, 7)};
+    };
+    Guest guest(std::move(options));
+    using namespace std::string_view_literals;
+    for (const auto name : {"172.17.0.1\0.allowed.example"sv, "evil.com\0.allowed.example"sv, "a b.allowed.example"sv,
+                            "a/b.allowed.example"sv, "a%00.allowed.example"sv, "\xc3\xa9.allowed.example"sv})
+        expect(eq(guest.ask(name).first, 3)) << name;    // no such name
+    {
+        const std::scoped_lock held{mutex};
+        expect(asked.empty() && resolved.empty()) << asked.size() << resolved.size();
+    }
+    expect(eq(guest.ask("Ok_1-x.Allowed.Example").first, 0));
+    const std::scoped_lock held{mutex};
+    expect(asked == std::vector<std::string>{"ok_1-x.allowed.example"} && resolved == asked);
+    // A query that does not read is said to be so: a label longer than one may be.
+    guest.send_udp(user::kNames, 5353, 53, bytes("\x43\x21\1\0\0\1\0\0\0\0\0\0\xc0\x0c\0\1\0\1"sv));
+    const auto got = guest.packet_in();
+    expect(fatal(got && got->body.size() >= 12));
+    expect(eq(at(got->body, 0), 0x43u) && eq(at(got->body, 1), 0x21u) && eq(at(got->body, 3) & 15, 1u));
+}};
+
 UTest Net__AConnectionCarriesBytesBothWaysAndHalfCloses{"Net.AConnectionCarriesBytesBothWaysAndHalfCloses",
     tag{"net"}, clause{"HAL-NET-USER"}, [] {
     Server server(echo);
