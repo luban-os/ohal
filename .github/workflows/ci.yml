@@ -149,6 +149,20 @@ jobs:
       - name: Gate (failures and requirements)
         run: MTEST_HOST=windows-whp mtest gate --set full --group "$GITHUB_RUN_ID-whp"
 
+  # The Hypervisor.framework provider on a Mac: built, signed, started. GitHub's Macs give no virtual machine
+  # (HV_UNSUPPORTED), so what this job reads is the refusal; a person runs the checks (tools/try-on-a-mac.sh).
+  hvf:
+    needs: lint
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/ci/tools.sh mcpp
+      - name: Build, sign, start and read what it says
+        run: |
+          set +e; bash tools/try-on-a-mac.sh | tee run.txt; status=${PIPESTATUS[0]}; set -e
+          [ "$status" = 0 ] || { [ "$status" = 3 ] && grep '^refused: ' run.txt; }
+
   # Every device under random input for ten million rounds (mtest's set `nightly`).
   nightly:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
