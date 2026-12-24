@@ -19,9 +19,7 @@ public:
     Block(D& disk, bool read_only, std::string_view name = "ohal") : Block(disk.size(), read_only, asking(disk), name) {}
     ~Block() override { abandon(); }
 
-private:
-    class Sectors;
-
+    // A disk that answers where it is asked, as a `Move`: for an owner that asks it on a context of its own.
     template <device::Disk D>
     static device::Move asking(D& disk) {
         return [&disk](const device::Transfer& t, device::Moved moved) {
@@ -34,6 +32,9 @@ private:
             }
         };
     }
+
+private:
+    class Sectors;
 
     std::shared_ptr<Request> prepare(std::uint32_t queue, const Chain& chain) override;
     // Answers a request the disk is not asked about: its status at the end of its writable part, after `before`
