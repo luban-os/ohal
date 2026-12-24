@@ -446,6 +446,19 @@ UTest Net__ANameIsAskedOfTheOwnerBeforeTheHost{"Net.ANameIsAskedOfTheOwnerBefore
     expect(resolved == std::vector<std::string>{"far.test", "gone.test"});
 }};
 
+// An image that openkal starts has no resolver to ask; the loopback's names are known without one.
+UTest Net__LocalhostNeedsNoResolver{"Net.LocalhostNeedsNoResolver", tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    Asked asked;
+    user::Options options;
+    options.may = asked.answering(true);
+    options.loopback = true;
+    options.resolve = [](const std::string&) { return std::vector<Ip>{}; };
+    Guest guest(std::move(options));
+    expect(guest.ask("localhost") == std::pair{0, std::vector<Ip>{packet::ip(10, 0, 2, 2)}});
+    expect(guest.ask("a.localhost") == std::pair{0, std::vector<Ip>{packet::ip(10, 0, 2, 2)}});
+    expect(asked.has("localhost", "", 0));    // its owner is still asked
+}};
+
 // A name the system's resolver would read as another one: a NUL ends it there, so that what an owner allowed by
 // its end would not be what is asked of the resolver.
 UTest Net__WhatIsNoNameIsNeitherAskedOfTheOwnerNorResolved{"Net.WhatIsNoNameIsNeitherAskedOfTheOwnerNorResolved",

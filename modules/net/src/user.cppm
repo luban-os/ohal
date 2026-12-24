@@ -374,6 +374,11 @@ private:
         if (options_.connect) return name_dns(*query, port);
         if (!options_.may || !options_.may(query->name, "", 0)) return answer_dns(*query, port, 5, {});    // refused
         if (query->type != 1) return answer_dns(*query, port, 0, {});    // no address of any other kind here
+        // RFC 6761: these names are the loopback whatever a resolver says, and so where there is no resolver.
+        if (query->name == "localhost" || query->name.ends_with(".localhost")) {
+            constexpr Ip loopback = packet::ip(127, 0, 0, 1);
+            return answer_dns(*query, port, 0, told(query->name, {&loopback, 1}));
+        }
         if (resolving_ >= kMostResolving) return;    // the guest asks again
         ++resolving_;
         std::thread([this, mail = mail_, resolve = options_.resolve, query = *query, port] {
