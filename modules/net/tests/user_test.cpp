@@ -474,6 +474,26 @@ UTest Net__DatagramsGoAndTheirAnswersReturn{"Net.DatagramsGoAndTheirAnswersRetur
     kal_close(kal_handle{kal::kind::datagram, opened.d.h});
 }};
 
+UTest Net__AnIdleFlowSeldomWakesTheNetwork{"Net.AnIdleFlowSeldomWakesTheNetwork", tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    const auto address = loopback();
+    const auto opened = kal::datagram::open(address);
+    expect(fatal(opened.e == kal_ok));
+    Asked asked;
+    Guest guest({.may = asked.answering(true), .loopback = true});
+    // A flow that hears nothing back.
+    guest.send_udp(user::kGateway, 4002, static_cast<std::uint16_t>(kal::datagram::local(opened.d).ep.port), bytes("anyone?"));
+    std::array<char, 64> buffer;
+    expect(fatal(kal::timeout::recv_from(opened.d, buffer.data(), buffer.size(), kBound).n > 0));
+    // A rate, so that a machine under load, where this sleep is long, does not fail it.
+    const auto before = guest.network.rounds();
+    const auto from = std::chrono::steady_clock::now();
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    const auto woken = guest.network.rounds() - before;
+    const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count();
+    expect(lt(woken, static_cast<std::uint64_t>(milliseconds) / 20 + 10)) << woken << "wakes in" << milliseconds << "ms";
+    kal_close(kal_handle{kal::kind::datagram, opened.d.h});
+}};
+
 // Gives a damaged frame sums that are right again, so that what reads beyond them is reached too.
 void resum(Frame& f) {
     const auto word = [&f](std::size_t i) { return at(f, i) << 8 | at(f, i + 1); };

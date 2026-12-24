@@ -55,6 +55,8 @@ public:
     void from_guest(packet::Bytes frame);
     // The guest, which had no room, has some again.
     void room();
+    // How often the network's thread has woken: a quiet network's seldom does.
+    std::uint64_t rounds() const;
 
 private:
     class Stack;
@@ -188,17 +190,18 @@ public:
     void room() {
         mail_->post([] {});
     }
+    std::uint64_t rounds() const { return rounds_; }
 
 private:
     // ── the thread ──────────────────────────────────────────────────
 
     void run() {
         while (!quit_) {
+            ++rounds_;
             for (const auto& [id, connection] : connections_) pump(*connection);
             const bool sent = send_out();    // what was sent leaves room to read more: go round again
             reap();
-            wait(sent ? std::optional(std::chrono::milliseconds(0))
-                 : flows_.empty() ? std::nullopt : std::optional<std::chrono::milliseconds>(kPollSoonest));
+            wait(sent ? std::optional(std::chrono::milliseconds(0)) : until_a_flow_is_due());
             poll_flows();
         }
         // Everything submitted is taken back before its memory goes.
@@ -210,6 +213,14 @@ private:
         }
         for (const auto& [key, flow] : flows_) kal_close(kal_handle{kal::kind::datagram, flow.socket.h});
         flows_.clear();
+    }
+
+    // Until the first flow is to be asked again; no bound where there is none. A flow's idle end is seen
+    // then too, since none waits longer than kPollRarest.
+    std::optional<std::chrono::milliseconds> until_a_flow_is_due() const {
+        if (flows_.empty()) return std::nullopt;
+        const auto due = std::ranges::min(flows_ | std::views::values | std::views::transform(&Flow::due));
+        return std::max(std::chrono::ceil<std::chrono::milliseconds>(due - Clock::now()), std::chrono::milliseconds(0));
     }
 
     // Waits for what comes next, without a bound where none is given.
@@ -516,7 +527,11 @@ private:
             ++c.expected;
         }
         if (answer) emit(c, packet::kAck);
+        if (over(c)) kill(c);    // at once: what comes after this segment finds no connection
     }
+
+    // Both ends have closed and the guest has all that was sent to it.
+    static bool over(const Connection& c) { return c.closed && c.shut && c.acknowledged == c.next; }
 
     // Moves what can be moved, both ways.
     void pump(Connection& c) {
@@ -540,7 +555,7 @@ private:
             emit(c, packet::kFin | packet::kAck);
             c.closed = true;
         }
-        if (c.closed && c.shut && c.acknowledged == c.next) kill(c);
+        if (over(c)) kill(c);
     }
 
     // The host's bytes, as far as the guest's window takes them.
@@ -580,6 +595,7 @@ private:
     std::shared_ptr<Mail>                                mail_;
     std::thread                                          thread_;
     bool                                                 quit_ { false };
+    std::atomic<std::uint64_t>                           rounds_ { 0 };
     packet::Mac                                          guest_ {};
     std::deque<packet::Frame>                            out_;
     std::map<std::uint64_t, std::unique_ptr<Connection>> connections_;
@@ -595,5 +611,6 @@ Network::Network(Options options, ToGuest to_guest) : stack_(std::make_unique<St
 Network::~Network() = default;
 void Network::from_guest(packet::Bytes frame) { stack_->from_guest(frame); }
 void Network::room() { stack_->room(); }
+std::uint64_t Network::rounds() const { return stack_->rounds(); }
 
 }  // namespace openhal::net::user
