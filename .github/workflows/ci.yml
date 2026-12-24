@@ -113,6 +113,17 @@ jobs:
       - name: Gate (failures and requirements)
         run: MTEST_HOST=linux-kvm mtest gate --set full --group "$GITHUB_RUN_ID-kvm"
 
+  # The arm64 KVM provider: no hosted arm64 runner has KVM, so its cases run in an emulated arm64 machine.
+  arm64-kvm:
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-arm cpio
+      - run: bash tools/ci/tools.sh mcpp
+      - run: bash tools/ci/arm64-kvm.sh
+
   # The same on Windows, whose Hypervisor Platform is on in these images.
   whp:
     name: whp ${{ matrix.os }}
