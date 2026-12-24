@@ -33,6 +33,9 @@ struct Nothing final : provider::Host {
 
 std::expected<std::unique_ptr<provider::Host>, std::string> open_nothing() { return std::make_unique<Nothing>(); }
 
+// Released by a processor of `Late` each time it is in "guest code".
+std::counting_semaphore<> inside{0};
+
 // One processor, in "guest code" from `run` until it is brought out, which takes it a while: then it asks one
 // thing of the machine before it parks, as a processor whose last exit was an access.
 struct Late final : provider::Host {
@@ -46,6 +49,7 @@ struct Late final : provider::Host {
         processors.say_to(std::move(say));
         const auto started = processors.start(1, [](std::uint32_t) -> std::expected<void, std::string> { return {}; }, [this](std::uint32_t i) {
             while (processors.may_run(i)) {
+                inside.release();
                 out.acquire();
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 processors.ask(i, {.space = Space::port, .address = 0x80, .size = 1, .write = true, .value = 7});
@@ -176,6 +180,7 @@ UTest Serve__APauseIsAnsweredWhenTheProcessorsAreOutAndAStrayAnswerIsAFault{"Ser
 
     // What the processor does until it is out is seen before the pause is answered.
     machine.say(Run{});
+    expect(fatal(inside.try_acquire_for(std::chrono::seconds(10))));
     machine.say(Pause{});
     answer = machine.receive();
     expect(fatal(answer.has_value() && std::holds_alternative<Access>(*answer))) << "the processor's last access comes first";
