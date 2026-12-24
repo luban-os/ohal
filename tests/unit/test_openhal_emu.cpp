@@ -8,7 +8,9 @@ import std;
 import opensal;
 import opensal.wire;
 import openhal.display;
+import openhal.device;
 import openhal.emu;
+import openhal.emu.evdev;
 
 import mcpplibs.mtest;
 
@@ -178,4 +180,40 @@ UTest OpenhalEmu__AFrameByReferenceIsReadInTheRegion{"OpenhalEmu.AFrameByReferen
     expect(eq(v.frames(), 1u));
     // Out of the region: nothing, not a crash.
     expect(static_cast<bool>(v.feed(wire::encode_region_frame({.rect = {0, 0, 16, 8}, .stride = 64, .offset = 200})).empty()));
+}};
+
+UTest OpenhalEmu__AWindowsInputIsAnInputDevicesReports{"OpenhalEmu.AWindowsInputIsAnInputDevicesReports", tag{"desktop"}, clause{"HAL-VIRTIO-INPUT"}, [] {
+    // Every report as "k" or "p" and its events, type:code=value.
+    const auto said = [](emu::Evdev& evdev, std::initializer_list<opensal::Event> events) {
+        std::string out;
+        for (const auto& event : events)
+            for (const auto& report : evdev.reports(event)) {
+                out += report.keyboard ? "k" : "p";
+                for (const auto& e : report.events) out += std::format(" {}:{}={}", e.type, e.code, e.value);
+                out += ";";
+            }
+        return out;
+    };
+    emu::Evdev evdev({801, 601});
+    // Keys by their place: a is 30; a capital already shifted by the window is its key alone.
+    expect(eq(said(evdev, {opensal::Key{.down = true, .keysym = 'a'}, opensal::Key{.down = false, .keysym = 'a'}}),
+              std::string("k 1:30=1;k 1:30=0;")));
+    expect(eq(said(evdev, {opensal::Key{.down = true, .keysym = 'a', .repeat = true}}), std::string()));
+    expect(eq(said(evdev, {opensal::Key{.down = true, .keysym = 'A', .mods = opensal::Shift}}), std::string("k 1:30=1;")));
+    expect(eq(said(evdev, {opensal::Key{.down = true, .keysym = 'A'}, opensal::Key{.down = false, .keysym = 'A'}}),
+              std::string("k 1:42=1;k 1:30=1;k 1:30=0;k 1:42=0;")));
+    expect(eq(said(evdev, {opensal::TextCommit{"a\n你"}}), std::string("k 1:30=1;k 1:30=0;k 1:28=1;k 1:28=0;")));
+    // The pointer over the axes, its buttons, and whole steps of its wheel.
+    expect(eq(said(evdev, {opensal::PointerMotion{400, 600}, opensal::PointerMotion{-5, 9000}}),
+              std::string("p 3:0=16384 3:1=32767;p 3:0=0 3:1=32767;")));
+    expect(eq(said(evdev, {opensal::PointerButton{opensal::Button::Right, true}}), std::string("p 1:273=1;")));
+    expect(eq(said(evdev, {opensal::Wheel{0, 0.5}, opensal::Wheel{0, 0.5}, opensal::Wheel{-1, -2}}),
+              std::string("p 2:8=1;p 2:6=-1 2:8=-2;")));
+    // A touch screen is touched while the left button is held.
+    emu::Evdev touch({801, 601}, true);
+    expect(eq(said(touch, {opensal::PointerMotion{800, 0}, opensal::PointerButton{opensal::Button::Right, true}}), std::string()));
+    expect(eq(said(touch, {opensal::PointerButton{opensal::Button::Left, true}}),
+              std::string("p 3:57=1 3:53=32767 3:54=0 1:330=1 3:0=32767 3:1=0;")));
+    expect(eq(said(touch, {opensal::PointerMotion{0, 600}, opensal::PointerButton{opensal::Button::Left, false}, opensal::Wheel{0, 1}}),
+              std::string("p 3:53=0 3:54=32767 3:0=0 3:1=32767;p 3:57=-1 1:330=0;")));
 }};

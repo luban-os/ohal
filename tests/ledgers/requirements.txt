@@ -64,3 +64,7 @@ HAL-CPU-PARTS
 # connections, puts every name and every address with its port to its owner first, reaches the host's loopback
 # only where that is said, and neither fails nor ends over whatever the guest sends
 HAL-NET-USER
+
+# a keyboard, a pointer or a touch screen is a virtio-input device: it says which through its configuration
+# space, and gives the guest a report of events whole or not at all (openhal 0.6 §9.17)
+HAL-VIRTIO-INPUT

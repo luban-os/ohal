@@ -1,5 +1,5 @@
 # openhal.virtio: openhal's devices in the form a virtual machine's kernel drives (virtio over mmio):
-# console, random source, control channel, shared directory, block device, network card. Standard library only: where bytes
+# console, random source, control channel, shared directory, block device, network card, keyboard, pointer and touch screen. Standard library only: where bytes
 # come from and go to is given by whoever puts the machine together.
 [package]
 namespace   = "openhal"
@@ -10,7 +10,7 @@ version     = "0.1.0"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "234625d4f4ebfd743f5efe3de9167b5414063a46" }   # 0.6.0, until it is indexed (D70)
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "65114ef76883064dcc83678aca0ab92520c14f30" }   # 0.6.0, until it is indexed (D70)
 
 [build]
 sources = ["src/*.cppm"]

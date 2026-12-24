@@ -38,8 +38,9 @@ protected:
 
     // The next request of a queue; nothing when there is none or the device is not being driven.
     std::optional<Chain> take(std::uint32_t queue);
-    // Whether the queue holds a request not yet taken, the device being driven.
-    bool offers(std::uint32_t queue) const;
+    // How many requests the queue holds not yet taken, the device being driven.
+    std::uint32_t offered(std::uint32_t queue) const;
+    bool offers(std::uint32_t queue) const { return offered(queue) != 0; }
     // Whether the queue is still as it was set up when the request was taken from it. It is not after a
     // reset, a detach, or the guest taking the queue down: what is answered then is dropped.
     bool current(std::uint32_t queue, const Chain& chain) const { return queues_[queue].setup == chain.setup; }
@@ -77,6 +78,9 @@ private:
     // does not keep it forever (what it adds meanwhile is notified again).
     virtual void serve(std::uint32_t queue) = 0;
     virtual void reset() {}
+    // The guest wrote the configuration space, of which a kind of device keeps what it lets be written.
+    // Under `guard_`.
+    virtual void configure(std::uint64_t, std::span<const std::byte>) {}
     // Called after every call with `guard_` released, for what may not be done while it is held.
     virtual void after() {}
 
@@ -354,7 +358,12 @@ void Mmio::read(std::uint64_t offset, std::span<std::byte> into) {
 }
 
 void Mmio::write(std::uint64_t offset, std::span<const std::byte> from) {
-    if (offset >= 0x100 || offset % 4 != 0 || from.size() != 4) return;
+    if (offset >= 0x100) {
+        const std::scoped_lock held{guard_};
+        configure(offset - 0x100, from);
+        return;
+    }
+    if (offset % 4 != 0 || from.size() != 4) return;
     {
         const std::scoped_lock held{guard_};
         register_write(offset, static_cast<std::uint32_t>(number(from)));
@@ -430,11 +439,13 @@ std::expected<std::optional<Chain>, std::string_view> Mmio::next(Queue& queue) c
     }
 }
 
-bool Mmio::offers(std::uint32_t index) const {
-    if (index >= queues_.size() || !(status_ & kDriverOk) || broken() || !queues_[index].ready) return false;
+std::uint32_t Mmio::offered(std::uint32_t index) const {
+    if (index >= queues_.size() || !(status_ & kDriverOk) || broken() || !queues_[index].ready) return 0;
     const auto& queue = queues_[index];
     const auto available = memory_.at(queue.available, 4);
-    return available && queue.available % 2 == 0 && shared_word(available->subspan(2, 2)).load(std::memory_order_acquire) != queue.taken;
+    if (!available || queue.available % 2 != 0) return 0;
+    const std::uint16_t added = shared_word(available->subspan(2, 2)).load(std::memory_order_acquire) - queue.taken;
+    return std::min<std::uint32_t>(added, queue.size);
 }
 
 std::optional<Chain> Mmio::take(std::uint32_t index) {

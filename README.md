@@ -8,8 +8,8 @@ C++23 modules, Linux, macOS and Windows.
 | `modules/` | What |
 |---|---|
 | `host` | `openhal.host`: this machine's devices by kind, a virtual display and clipboard; one binding per system (`src/native`) |
-| `emu` | `openhal.emu`: a machine's emulated devices (a display whose frames are shared, input) |
-| `virtio` | `openhal.virtio`: a machine's devices as virtio over mmio: console, random source, control channel, shared directory (to a file service it is given); `openhal.virtio.block`: a disk (to a disk it is given); `openhal.virtio.net`: a network card (frames to a function it is given) |
+| `emu` | `openhal.emu`: a machine's emulated devices (a display whose frames are shared, input); `openhal.emu.evdev`: a window's input events as an input device's reports |
+| `virtio` | `openhal.virtio`: a machine's devices as virtio over mmio: console, random source, control channel, shared directory (to a file service it is given); `openhal.virtio.block`: a disk (to a disk it is given); `openhal.virtio.net`: a network card (frames to a function it is given); `openhal.virtio.input`: a keyboard, a pointer or a touch screen (events given to it by the report) |
 | `virtio-harness` | a guest, for the tests of devices |
 | `disk` | `openhal.disk`: a disk over a file as it is, and over a read-only one with a second file that keeps what is written |
 | `net` | `openhal.net.user`: a network for a guest without any right on the host (ARP, DHCP, DNS, ping of the gateway, UDP, TCP over openkal's connections); every name and every address with its port is first put to a function its owner gives, and the host's loopback is reached only where that is said. It pairs with `openhal.virtio.net`: `send` to `from_guest`, `room` to `room`, and its frames to `receive` |
