@@ -1,5 +1,4 @@
-# openhal.virtio-harness: a guest for the cases of openhal.virtio's devices: its memory and the driver's side
-# of a device's queues.
+# A guest for the cases of openhal.virtio's devices: its memory and the driver's side of a device's queues.
 [package]
 namespace   = "openhal"
 name        = "virtio-harness"

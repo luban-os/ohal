@@ -36,10 +36,11 @@ take() {
   built=$(find target/aarch64-linux-musl -type f -name "$1" -path '*/bin/*' -printf '%T@ %p\n' | sort -nr | head -1 | cut -d' ' -f2-)
   cp "${built:?arm64-kvm: $1 was not built}" "$work/root/ohal/"
 }
-mcpp build -p cpu-kvm --target aarch64-linux-musl
-take openhal-cpu-kvm
-mcpp test --no-run -p cpu-kvm --target aarch64-linux-musl
-take kvm_provider_test
+mcpp build -p cpu --target aarch64-linux-musl
+take openhal-cpu
+mcpp test --no-run -p cpu --target aarch64-linux-musl
+take provider_test
+take kvm_test
 cat > "$work/root/init" <<'INIT'
 #!/bin/sh
 mount -t proc proc /proc
@@ -47,8 +48,8 @@ mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null
 mount -t tmpfs tmp /tmp
 dmesg | grep -i 'kvm' | head -5
-cd /tmp && HOME=/tmp MCPP_BIN_OPENHAL_CPU_KVM=/ohal/openhal-cpu-kvm /ohal/kvm_provider_test
-echo "OHAL-ARM64-STATUS $?"
+cd /tmp && export HOME=/tmp MCPP_BIN_OPENHAL_CPU=/ohal/openhal-cpu
+for cases in provider_test kvm_test; do /ohal/$cases; echo "OHAL-ARM64-STATUS $cases $?"; done
 poweroff -f
 INIT
 chmod +x "$work/root/init"
@@ -58,6 +59,8 @@ timeout 900 "$qemu" -M virt,virtualization=on,gic-version=3 -cpu max,pauth-impde
   -nographic -no-reboot -kernel "$downloads/${kernel##*/}" -initrd "$work/initramfs.gz" \
   -append "console=ttyAMA0 rdinit=/init panic=-1 quiet" < /dev/null | tee "$work/console"
 
-grep -q '^OHAL-ARM64-STATUS 0' "$work/console" || { echo "arm64-kvm: the cases did not pass" >&2; exit 1; }
-grep -q '0 failed, 0 skipped' "$work/console" || { echo "arm64-kvm: a case was skipped with KVM here" >&2; exit 1; }
+for cases in provider_test kvm_test; do
+  grep -q "^OHAL-ARM64-STATUS $cases 0" "$work/console" || { echo "arm64-kvm: the cases of $cases did not pass" >&2; exit 1; }
+done
+[ "$(grep -c '0 failed, 0 skipped' "$work/console")" = 2 ] || { echo "arm64-kvm: a case was skipped with KVM here" >&2; exit 1; }
 echo "arm64-kvm: PASS"

@@ -1,5 +1,11 @@
-// openhal-cpu-kvm's binding: KVM's calls, and the rights the provider gives up. What one architecture
-// makes of a machine is its own unit's (x86_64.cpp, aarch64.cpp).
+// KVM: a machine's processors on Linux, and the rights that are given up for them. What one architecture makes of a
+// machine is `openhal.cpu.kvm.arch`'s.
+//
+// Once `open` has returned, the calling thread and those it starts have no descriptor but the three streams and the
+// hypervisor's, can open no file, start no program and, from Linux 6.7, open no TCP connection. Once `create` has, no
+// thread of the process can make a system call but those that run processors and carry messages: no socket, and no
+// signal to another process.
+//
 // The provider is a program for one system and relies on its openkal implementation, openkal-linux,
 // where openkal has no word: an event is an eventfd, handed on as an openkal stream because a stream
 // handle there is the descriptor (src/serve.cpp), and the calls the filter allows are those that
@@ -28,13 +34,16 @@ module;
 #include <sys/syscall.h>
 #include <unistd.h>
 
-module openhal.cpu.kvm;
+module openhal.cpu.hypervisor;
 
 import std;
 import openhal.cpu;
+import openhal.cpu.kvm.arch;
 import openhal.cpu.provider;
 
-namespace openhal::cpu::kvm::native {
+namespace openhal::cpu::hypervisor {
+
+namespace arch = kvm::arch;
 
 namespace {
 
@@ -270,7 +279,7 @@ std::expected<void, std::vector<std::string>> Kvm::create(const Create& create, 
 
 }  // namespace
 
-std::expected<std::unique_ptr<provider::Host>, std::string> open_host() {
+std::expected<std::unique_ptr<provider::Host>, std::string> open() {
     ::syscall(kCloseRange, 3u, ~0u, 0);    // nothing inherited beyond the three streams
     const int kvm = ::open("/dev/kvm", O_RDWR | O_CLOEXEC);
     if (kvm < 0) return std::unexpected(failed("/dev/kvm"));
@@ -298,4 +307,4 @@ std::expected<std::unique_ptr<provider::Host>, std::string> open_host() {
     return std::make_unique<Kvm>(kvm, hello, run_bytes, architecture);
 }
 
-}  // namespace openhal::cpu::kvm::native
+}  // namespace openhal::cpu::hypervisor

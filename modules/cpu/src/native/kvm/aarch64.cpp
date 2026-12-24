@@ -12,12 +12,12 @@ module;
 #include <string.h>
 #include <sys/ioctl.h>
 
-module openhal.cpu.kvm;
+module openhal.cpu.kvm.arch;
 
 import std;
 import openhal.cpu;
 
-namespace openhal::cpu::kvm::native::arch {
+namespace openhal::cpu::kvm::arch {
 
 namespace {
 
@@ -89,4 +89,4 @@ std::expected<void, std::string> finish(int controllers) {
     return {};
 }
 
-}  // namespace openhal::cpu::kvm::native::arch
+}  // namespace openhal::cpu::kvm::arch

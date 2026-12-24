@@ -1,13 +1,10 @@
-// The KVM provider, started as a machine starts it: openhal's checks, and what it keeps of its rights.
-// Cases need a Linux with KVM, x86_64 or arm64, and are skipped, with the provider's reason, where it says
-// there is none. On x86_64 they run where /dev/kvm is, on arm64 in an emulated machine (tools/ci/arm64-kvm.sh).
+// openhal-cpu over KVM: what it keeps of its rights. Cases need a Linux with KVM, x86_64 or arm64; on x86_64 they run
+// where /dev/kvm is, on arm64 in an emulated machine (tools/ci/arm64-kvm.sh).
 import std;
 import mcpplibs.mtest;
-import openhal.conformance;
-import openhal.conformance.cpu;
 import openhal.cpu;
 import openhal.cpu.harness;
-import openhal.cpu.kvm;
+import openhal.cpu.hypervisor;
 import openhal.cpu.provider;
 import mcpplibs.os.process;
 import openkal.conn;
@@ -15,36 +12,11 @@ import openkal.datagram;
 import openkal.process;
 
 using namespace mcpplibs::mtest;
+using namespace openhal::cpu::harness;
 namespace cpu = openhal::cpu;
 namespace os = mcpplibs::os;
 
 namespace {
-
-using Harness = openhal::cpu::harness::Machine;
-
-// One provider and the machine's side of its connection.
-struct Machine : Harness {
-    static std::filesystem::path program() {
-        const auto path = std::getenv("MCPP_BIN_OPENHAL_CPU_KVM");
-        if (!path) skip("the provider program is given by `mcpp test`");
-        return path;
-    }
-    Machine() : Harness(program()) { expect(fatal(error().empty())) << error(); }
-};
-
-// Skips the case where this host gives no processors.
-void need_processors() {
-    Machine probe;
-    const auto first = probe.receive();
-    expect(fatal(first.has_value()));
-    if (const auto* refused = std::get_if<cpu::Refused>(&*first)) skip(refused->reasons.front());
-}
-
-std::string told(const openhal::conformance::Report& report) {
-    std::string all;
-    for (const auto& f : report.failed) all += f + "; ";
-    return all;
-}
 
 // The provider's process as this system shows it.
 std::map<std::string, std::string> status_of_child() {
@@ -56,7 +28,7 @@ std::map<std::string, std::string> status_of_child() {
         for (std::string line; std::getline(file, line);)
             if (const auto colon = line.find(':'); colon != std::string::npos)
                 fields[line.substr(0, colon)] = line.substr(std::min(line.size(), line.find_first_not_of(" \t", colon + 1)));
-        if (fields["PPid"] == self && fields["Name"] == "openhal-cpu-kvm") return fields;
+        if (fields["PPid"] == self && fields["Name"] == "openhal-cpu") return fields;
     }
     return {};
 }
@@ -84,8 +56,8 @@ bool started(std::string_view name) {
     return status && status->success();
 }
 
-const child nothing{"openhal.cpu-kvm.nothing", [](std::vector<std::string>) { return 0; }};
-const child sleeps{"openhal.cpu-kvm.sleeps", [](std::vector<std::string>) {
+const child nothing{"openhal.cpu.nothing", [](std::vector<std::string>) { return 0; }};
+const child sleeps{"openhal.cpu.sleeps", [](std::vector<std::string>) {
     while (std::cin.get() != std::char_traits<char>::eof()) {}
     return 0;
 }};
@@ -105,7 +77,7 @@ struct Tries {
         note(stage, "read a file", std::ifstream(file).is_open());
         note(stage, "write a file", std::ofstream(file + ".new").is_open());
         note(stage, "connect", kal::conn::open(kal::conn::stream, kal::conn::at(loopback(port))).e == kal_ok);
-        note(stage, "start a program", started("openhal.cpu-kvm.nothing"));
+        note(stage, "start a program", started("openhal.cpu.nothing"));
         std::clearerr(before);
         note(stage, "read what was open before", std::fgetc(before) >= 0);
     }
@@ -113,12 +85,12 @@ struct Tries {
 
 // The child: gives up its rights as the provider does, stage by stage, and tries. Its arguments are the
 // file, the listener's port and the process group of a program it may try to end.
-const child confined{"openhal.cpu-kvm.confined", [](std::vector<std::string> args) {
+const child confined{"openhal.cpu.confined", [](std::vector<std::string> args) {
     Tries tries{.file = args.at(0), .port = static_cast<std::uint16_t>(std::stoul(args.at(1)))};
     // Several, so that the one read is not a number the provider's own next descriptor takes.
     for (int i = 0; i < 8; ++i) tries.before = std::fopen(tries.file.c_str(), "r");
     std::setbuf(tries.before, nullptr);
-    auto host = openhal::cpu::kvm::open();
+    auto host = openhal::cpu::hypervisor::open();
     if (!host) return std::println("none: {}", host.error()), 0;
     tries.files_and_network("opened");
 
@@ -144,30 +116,9 @@ const child confined{"openhal.cpu-kvm.confined", [](std::vector<std::string> arg
 
 }  // namespace
 
-UTest CpuKvm__TheConversationHolds{"CpuKvm.TheConversationHolds", tag{"cpu"}, clause{"HAL-CPU-PROCESSORS"}, [] {
-    need_processors();
-    Machine machine;
-    const auto report = openhal::conformance::check_processors(machine);
-    expect(report.ok()) << told(report);
-}};
-
-UTest CpuKvm__AGuestsAccessesEventsAndEnd{"CpuKvm.AGuestsAccessesEventsAndEnd", tag{"cpu"}, clause{"HAL-CPU-PROCESSORS"}, [] {
-    need_processors();
-    Machine machine;
-    const auto report = openhal::conformance::check_guest(machine);
-    expect(report.ok()) << told(report);
-}};
-
-UTest CpuKvm__TheOtherProcessorsAreStarted{"CpuKvm.TheOtherProcessorsAreStarted", tag{"cpu"}, clause{"HAL-CPU-PROCESSORS"}, [] {
-    need_processors();
-    Machine machine;
-    const auto report = openhal::conformance::check_start(machine);
-    expect(report.ok()) << told(report);
-}};
-
 UTest CpuKvm__ItKeepsOnlyWhatAMachineNeeds{"CpuKvm.ItKeepsOnlyWhatAMachineNeeds", tag{"cpu"}, clause{"HAL-CPU-CONFINED"}, [] {
-    need_processors();
-    Machine machine;
+    given("kvm");
+    Provider machine;
     const auto first = machine.receive();
     const auto* hello = first ? std::get_if<cpu::Hello>(&*first) : nullptr;
     expect(fatal(hello && !hello->modes.empty()));
@@ -184,7 +135,7 @@ UTest CpuKvm__ItKeepsOnlyWhatAMachineNeeds{"CpuKvm.ItKeepsOnlyWhatAMachineNeeds"
 }};
 
 UTest CpuKvm__WhatItGaveUpIsRefused{"CpuKvm.WhatItGaveUpIsRefused", tag{"cpu"}, clause{"HAL-CPU-CONFINED"}, [] {
-    need_processors();
+    given("kvm");
     const auto file = temp_dir() / "there";
     std::ofstream(file) << "something\n";
     const auto address = loopback(0);
@@ -192,7 +143,7 @@ UTest CpuKvm__WhatItGaveUpIsRefused{"CpuKvm.WhatItGaveUpIsRefused", tag{"cpu"}, 
     expect(fatal(listener.e == kal_ok));
     // A program in a group of its own, which the child tries to end.
     os::process::spawn_options options;
-    const auto command = child_command("openhal.cpu-kvm.sleeps");
+    const auto command = child_command("openhal.cpu.sleeps");
     options.program = command.front();
     options.args.assign(command.begin() + 1, command.end());
     options.in = os::process::stdio::pipe;
@@ -202,7 +153,7 @@ UTest CpuKvm__WhatItGaveUpIsRefused{"CpuKvm.WhatItGaveUpIsRefused", tag{"cpu"}, 
     auto sleeper = os::process::process::spawn(options);
     expect(fatal(sleeper.has_value()));
 
-    const auto confinement = child_command("openhal.cpu-kvm.confined", std::vector<std::string>{
+    const auto confinement = child_command("openhal.cpu.confined", std::vector<std::string>{
         file.string(), std::to_string(kal::conn::local(listener.l).ep.port), std::to_string(sleeper->id())});
     options = {};
     options.program = confinement.front();

@@ -3,8 +3,10 @@
 export module openhal.cpu.harness;
 
 import std;
+import mcpplibs.mtest;
 import mcpplibs.os.channel;
 import mcpplibs.os.process;
+import openhal.conformance;
 import openhal.conformance.cpu;
 import openhal.cpu;
 
@@ -37,6 +39,18 @@ private:
     std::unique_ptr<State>          state_;
     std::string                     error_;
 };
+
+// The provider this package builds, openhal-cpu, and the machine's side of its connection.
+struct Provider : Machine {
+    Provider();
+};
+
+// What the provider gives here. The case is skipped, with the provider's reason, where that is nothing, and where another
+// hypervisor than `backend` is this system's.
+Hello given(std::string_view backend = {});
+
+// Every check that failed, in a line.
+std::string told(const openhal::conformance::Report& report);
 
 }  // namespace openhal::cpu::harness
 
@@ -143,5 +157,31 @@ bool Machine::signal(std::size_t event) {
 }
 
 static_assert(conformance::MachineHarness<Machine>);
+
+Provider::Provider() : Machine([] {
+    const auto path = std::getenv("MCPP_BIN_OPENHAL_CPU");
+    if (!path) mcpplibs::mtest::skip("the provider program is given by `mcpp test`");
+    return std::filesystem::path{path};
+}()) {
+    mcpplibs::mtest::expect(mcpplibs::mtest::fatal(error().empty())) << error();
+}
+
+Hello given(std::string_view backend) {
+    using namespace mcpplibs::mtest;
+    Provider   probe;
+    const auto first = probe.receive();
+    expect(fatal(first.has_value()));
+    if (const auto* refused = std::get_if<Refused>(&*first)) skip(refused->reasons.front());
+    const auto* hello = std::get_if<Hello>(&*first);
+    expect(fatal(hello != nullptr));
+    if (!backend.empty() && hello->backend != backend) skip(std::format("the hypervisor here is {}", hello->backend));
+    return *hello;
+}
+
+std::string told(const openhal::conformance::Report& report) {
+    std::string all;
+    for (const auto& f : report.failed) all += f + "; ";
+    return all;
+}
 
 }  // namespace openhal::cpu::harness

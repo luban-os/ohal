@@ -9,12 +9,12 @@ module;
 #include <string.h>
 #include <sys/ioctl.h>
 
-module openhal.cpu.kvm;
+module openhal.cpu.kvm.arch;
 
 import std;
 import openhal.cpu;
 
-namespace openhal::cpu::kvm::native::arch {
+namespace openhal::cpu::kvm::arch {
 
 namespace {
 
@@ -110,4 +110,4 @@ std::expected<void, std::string> make_processor(int kvm, int, int processor, std
 
 std::expected<void, std::string> finish(int) { return {}; }
 
-}  // namespace openhal::cpu::kvm::native::arch
+}  // namespace openhal::cpu::kvm::arch

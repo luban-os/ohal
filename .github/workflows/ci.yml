@@ -107,7 +107,7 @@ jobs:
       - name: The provider's cases
         run: |
           set -o pipefail
-          MTEST_HOST=linux-kvm mtest run --set full --program '*kvm_provider_test' --group "$GITHUB_RUN_ID-kvm" | tee run.txt
+          MTEST_HOST=linux-kvm mtest run --set full --program '*cpu/provider_test' --program '*cpu/kvm_test' --group "$GITHUB_RUN_ID-kvm" | tee run.txt
       - name: No case was skipped
         run: grep -E '^run .* 0 skipped' run.txt || { echo "::error::a case was skipped with KVM here"; exit 1; }
       - name: Gate (failures and requirements)
@@ -143,7 +143,7 @@ jobs:
       - name: The provider's cases
         run: |
           set -o pipefail
-          MTEST_HOST=windows-whp mtest run --set full --program '*whp_provider_test' --group "$GITHUB_RUN_ID-whp" | tee run.txt
+          MTEST_HOST=windows-whp mtest run --set full --program '*cpu/provider_test' --program '*cpu/whp_test' --group "$GITHUB_RUN_ID-whp" | tee run.txt
       - name: No case was skipped
         run: grep -E '^run .* 0 skipped' run.txt || { echo "::error::a case was skipped with the Windows Hypervisor Platform here"; exit 1; }
       - name: Gate (failures and requirements)

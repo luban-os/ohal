@@ -22,7 +22,7 @@ auto gpus = here.list(openhal::Kind::Gpu);      // or why they could not be read
 | `emu` | a virtual display with its clipboard; a machine's screen as one, and a window's events as an input device's reports |
 | `virtio` | a machine's devices as virtio over mmio: console, random source, control channel, shared directory, disk, network card, keyboard, pointer, touch screen, display, sound |
 | `disk`, `net` | a file as a disk, with a second one for what is written; a network for a guest without a right on the host |
-| `cpu`, `cpu-kvm`, `cpu-whp`, `cpu-hvf` | the processors of a machine: what the providers share, and a provider for each hypervisor |
+| `cpu` | the processors of a machine, and `openhal-cpu`, the program that gives them: KVM, the Windows Hypervisor Platform or Hypervisor.framework, as the system is |
 | `terminal` | terminals that are left and joined again, also as a program on openbus |
 
 ## What it is not

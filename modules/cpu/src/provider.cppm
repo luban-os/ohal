@@ -40,7 +40,7 @@ using Open = std::expected<std::unique_ptr<Host>, std::string> (*)();
 int serve(std::uintptr_t connection, Open open);
 
 // A provider program: `serve` of the connection it was started with as its input.
-int program(std::string_view name, int (*serve)(std::uintptr_t connection));
+int program(std::string_view name, Open open);
 
 // The processors of a machine, each on a thread of its own: whether they may run the guest's code, the
 // access each waits to have answered, and the machine's end.
@@ -286,13 +286,13 @@ int serve(std::uintptr_t connection, Open open) {
     return 0;
 }
 
-int program(std::string_view name, int (*run)(std::uintptr_t)) {
+int program(std::string_view name, Open open) {
     kal_conn machine{};
     if (kal_conn_adopt(kal_stdin(), kal::conn::messages_with_handles.bits, &machine) != kal_ok) {
         std::println(std::cerr, "{}: it is started by a machine, with the connection to it as its input (openhal §9.9)", name);
         return 2;
     }
-    return run(machine.h);
+    return serve(machine.h, open);
 }
 
 std::expected<void, std::string> Processors::start(std::uint32_t count,

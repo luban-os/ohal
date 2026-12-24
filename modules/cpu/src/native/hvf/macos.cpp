@@ -1,5 +1,6 @@
-// openhal-cpu-hvf's binding: Hypervisor.framework's virtual machine with the framework's GICv3, a thread for
-// each processor, and the sandbox the provider enters once the machine is made. What an exit asks is
+// Apple's Hypervisor.framework: a machine's processors on a Mac with Apple silicon, each on a thread, with the framework's
+// GICv3. The calling program is signed with the entitlement com.apple.security.hypervisor. Once `create` has returned it
+// is in a sandbox that allows nothing: it opens no file, reaches no network and starts no program. What an exit asks is
 // openhal.cpu.hvf.guest's; PSCI is openhal.cpu.arm64's, since the framework gives the `hvc` and no more.
 module;
 
@@ -11,7 +12,7 @@ module;
 extern "C" int sandbox_init_with_parameters(const char* profile, unsigned long long flags, const char* const parameters[],
                                             char** errorbuf);
 
-module openhal.cpu.hvf;
+module openhal.cpu.hypervisor;
 
 import std;
 import openhal.cpu;
@@ -19,7 +20,9 @@ import openhal.cpu.arm64;
 import openhal.cpu.hvf.guest;
 import openhal.cpu.provider;
 
-namespace openhal::cpu::hvf::native {
+namespace openhal::cpu::hypervisor {
+
+using namespace hvf;
 
 namespace {
 
@@ -220,7 +223,7 @@ private:
         } else if (const auto* system = std::get_if<SystemAccess>(&asked)) {
             const auto& r = system->reg;
             if (noted_.first(r))
-                std::println(std::cerr, "openhal-cpu-hvf: the system register S{}_{}_C{}_C{}_{} is not known and reads as zero",
+                std::println(std::cerr, "openhal-cpu: the system register S{}_{}_C{}_C{}_{} is not known and reads as zero",
                              r.op0, r.op1, r.crn, r.crm, r.op2);
             carry(held, *system);
         } else {
@@ -298,7 +301,7 @@ std::expected<void, std::vector<std::string>> Hvf::create(const Create& create, 
 
 }  // namespace
 
-std::expected<std::unique_ptr<provider::Host>, std::string> open_host() {
+std::expected<std::unique_ptr<provider::Host>, std::string> open() {
     if (__builtin_available(macOS 15.0, *)) {
     } else {
         return std::unexpected("this system has no interrupt controller for a virtual machine: macOS 15 or later is needed");
@@ -324,4 +327,4 @@ std::expected<std::unique_ptr<provider::Host>, std::string> open_host() {
     return std::make_unique<Hvf>(hello, bits);
 }
 
-}  // namespace openhal::cpu::hvf::native
+}  // namespace openhal::cpu::hypervisor

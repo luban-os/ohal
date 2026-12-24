@@ -1,14 +1,20 @@
 # The processors' providers
 
 A provider is a program a machine starts with one end of a connection as its input (openhal §9.9). It holds the
-hypervisor, and gives up what else it can before the guest's first instruction. One that can give no machine where
-it runs says `refused` and why.
+hypervisor, and gives up what else it can before the guest's first instruction. Where it can give no machine it says
+`refused` and why.
 
-| | Needs | Gives up |
+Here it is one program, `openhal-cpu`, over the hypervisor of the system it was built for:
+
+| Hypervisor | Needs | Gives up |
 |---|---|---|
-| `openhal-cpu-kvm` | a Linux on x86_64 or arm64, `/dev/kvm` | every file, program and system call that running the processors does not take |
-| `openhal-cpu-whp` | Windows on x86_64 with the feature HypervisorPlatform | what Windows lets a running program drop: it starts no program and writes no file of its user's; it can still read what they can and reach the network |
-| `openhal-cpu-hvf` | macOS 15 or later on Apple silicon, the entitlement `com.apple.security.hypervisor` | all that a sandbox can refuse |
+| `kvm` | a Linux on x86_64 or arm64, `/dev/kvm` | every file, program and system call that running the processors does not take |
+| `whp`, the Windows Hypervisor Platform | Windows on x86_64 with the feature HypervisorPlatform | what Windows lets a running program drop: it starts no program and writes no file of its user's; it can still read what they can and reach the network |
+| `hvf`, Hypervisor.framework | macOS 15 or later on Apple silicon, the entitlement `com.apple.security.hypervisor` | all that a sandbox can refuse |
+
+**Another hypervisor** is a unit beneath `modules/cpu/src/native/` that answers `provider::Host`
+(`openhal.cpu.provider`) and is named in `modules/cpu/mcpp.toml`. The conversation with the machine, the processors'
+threads and what some hypervisors lack are there already, and `provider_test` holds it to openhal's checks.
 
 **Windows.** An administrator switches the feature on, then restarts:
 `DISM /Online /Enable-Feature /FeatureName:HypervisorPlatform /All`. The provider says in `hello` how often a second

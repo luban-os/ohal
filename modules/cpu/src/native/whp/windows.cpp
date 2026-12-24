@@ -1,5 +1,14 @@
-// openhal-cpu-whp's binding: the Windows Hypervisor Platform's calls, and the rights the provider gives up.
-// x86_64. The two libraries are loaded when the provider starts, so that where they are missing it says so
+// The Windows Hypervisor Platform: a machine's processors on an x86_64 Windows, with what a PC has and the platform does
+// not (`openhal.cpu.whp.pc`), and the rights that are given up for them.
+//
+// The calling process gives up what this system lets a running program give up. Once `open` has returned it can start no
+// program: it is in a job of its own that holds one. Once `create` has, it writes no file of the user's and no setting:
+// its integrity is lowered to the low level, and no extension or remote image is loaded into it. What this system cannot
+// take from a running program it keeps: it can read what the user can read, and reach the network. (The memory file
+// arrives before the integrity is lowered, because a program of low integrity takes no handle from the one that started
+// it.)
+//
+// The two libraries are loaded when the provider starts, so that where they are missing it says so
 // instead of not starting. An event is a pipe's end (openhal.cpu.provider's `Events`), which openkal-windows
 // takes as a stream.
 module;
@@ -14,7 +23,7 @@ module;
 #include <winhvplatform.h>
 #include <winhvemulation.h>
 
-module openhal.cpu.whp;
+module openhal.cpu.hypervisor;
 
 import std;
 import openhal.cpu;
@@ -22,7 +31,9 @@ import openhal.cpu.ioapic;
 import openhal.cpu.provider;
 import openhal.cpu.whp.pc;
 
-namespace openhal::cpu::whp::native {
+namespace openhal::cpu::hypervisor {
+
+using namespace whp;
 
 namespace {
 
@@ -505,7 +516,7 @@ std::expected<void, std::vector<std::string>> Whp::create(const Create& create, 
 
 }  // namespace
 
-std::expected<std::unique_ptr<provider::Host>, std::string> open_host() {
+std::expected<std::unique_ptr<provider::Host>, std::string> open() {
     const auto api = load();
     if (!api) return std::unexpected(std::format("this Windows has no Windows Hypervisor Platform to load: {}", kHowToSwitchOn));
     WHV_CAPABILITY capability{};
@@ -526,4 +537,4 @@ std::expected<std::unique_ptr<provider::Host>, std::string> open_host() {
     return std::make_unique<Whp>(*api, hello);
 }
 
-}  // namespace openhal::cpu::whp::native
+}  // namespace openhal::cpu::hypervisor
