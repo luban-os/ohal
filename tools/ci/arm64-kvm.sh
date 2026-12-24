@@ -26,13 +26,20 @@ fetch() {
 fetch "$kernel" "$kernel_sha"
 fetch "$rootfs" "$rootfs_sha"
 
-mcpp test --no-run -p cpu-kvm --target aarch64-linux-musl
-built=$(find target/aarch64-linux-musl -type f -name kvm_provider_test -path '*/bin/*' -printf '%T@ %h\n' | sort -nr | head -1 | cut -d' ' -f2-)
-
 mkdir "$work/root"
 tar -xzf "$downloads/$rootfs" -C "$work/root"
 mkdir "$work/root/ohal"
-cp "$built/openhal-cpu-kvm" "$built/kvm_provider_test" "$work/root/ohal/"
+
+# The newest program of a name that was built, copied at once: a later build may replace the directory it is in.
+take() {
+  local built
+  built=$(find target/aarch64-linux-musl -type f -name "$1" -path '*/bin/*' -printf '%T@ %p\n' | sort -nr | head -1 | cut -d' ' -f2-)
+  cp "${built:?arm64-kvm: $1 was not built}" "$work/root/ohal/"
+}
+mcpp build -p cpu-kvm --target aarch64-linux-musl
+take openhal-cpu-kvm
+mcpp test --no-run -p cpu-kvm --target aarch64-linux-musl
+take kvm_provider_test
 cat > "$work/root/init" <<'INIT'
 #!/bin/sh
 mount -t proc proc /proc
