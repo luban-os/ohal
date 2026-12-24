@@ -1,6 +1,6 @@
 // The KVM provider, started as a machine starts it: openhal's checks, and what it keeps of its rights.
-// Cases need an x86_64 Linux with /dev/kvm and are skipped, with the provider's reason, where it says
-// there is none.
+// Cases need a Linux with KVM, x86_64 or arm64, and are skipped, with the provider's reason, where it says
+// there is none. On x86_64 they run where /dev/kvm is, on arm64 in an emulated machine (tools/ci/arm64-kvm.sh).
 import std;
 import mcpplibs.mtest;
 import openhal.conformance;
@@ -80,10 +80,12 @@ UTest CpuKvm__TheOtherProcessorsAreStarted{"CpuKvm.TheOtherProcessorsAreStarted"
 UTest CpuKvm__ItKeepsOnlyWhatAMachineNeeds{"CpuKvm.ItKeepsOnlyWhatAMachineNeeds", tag{"cpu"}, clause{"HAL-CPU-CONFINED"}, [] {
     need_processors();
     Machine machine;
-    machine.receive();
+    const auto first = machine.receive();
+    const auto* hello = first ? std::get_if<cpu::Hello>(&*first) : nullptr;
+    expect(fatal(hello && !hello->modes.empty()));
     machine.memory((2u << 20) + cpu::kRegisterBytes);
     machine.send(cpu::Create{.processors = 2, .memory_bytes = 2u << 20,
-                             .start = {.mode = cpu::Mode::x86_32_protected, .instruction = 0x1000}});
+                             .start = {.mode = hello->modes.front(), .instruction = 0x1000}});
     expect(fatal(std::holds_alternative<cpu::Created>(machine.receive().value_or(cpu::Run{}))));
     auto status = status_of_child();
     expect(eq(status["NoNewPrivs"], std::string("1")));

@@ -12,7 +12,7 @@ C++23 modules, Linux, macOS and Windows.
 | `virtio` | `openhal.virtio`: a machine's devices as virtio over mmio: console, random source, control channel, shared directory (to a file service it is given) |
 | `cpu` | `openhal.cpu.provider`: what every processors' provider of a machine shares (openhal §9): the conversation, the processors' threads, the shared registers, events as pipes; `openhal.cpu.{ioapic,pit,arm64}`: what some hypervisors lack |
 | `cpu-harness` | the machine's side of a provider, for the tests of providers |
-| `cpu-kvm` | the processors of a machine on an x86_64 Linux (openhal §9): a library, and `openhal-cpu-kvm`, a provider that holds `/dev/kvm` and nothing else |
+| `cpu-kvm` | the processors of a machine on a Linux with KVM, x86_64 or arm64 (openhal §9): a library, and `openhal-cpu-kvm`, a provider that holds `/dev/kvm` and nothing else |
 | `cpu-whp` | the processors of a machine on an x86_64 Windows with the Windows Hypervisor Platform: a library, and `openhal-cpu-whp`, which starts no program and writes no file of the user's |
 | `terminal` | terminals that are left and joined again (openhal §10): a pseudo-terminal on Linux and macOS, a pseudo console on Windows (1809 and later); the library `openhal.terminal.pty`, and `openhal-terminal`, a program that gives one on openbus |
 
@@ -26,6 +26,10 @@ A provider is a program a machine starts with one end of a connection as its inp
 `DISM /Online /Enable-Feature /FeatureName:HypervisorPlatform /All`, then restart); without it it says
 `refused`. It can take from itself only what Windows lets a running program give up: it can still read
 what its user can read and reach the network.
+
+The cases of `openhal-cpu-kvm` for arm64 run on an emulated arm64 machine with KVM:
+`tools/ci/arm64-kvm.sh`, with `qemu-system-aarch64` (or `QEMU`), `cpio` and `curl`; it fetches Alpine's
+kernel and root files, whose digests it holds.
 
 ## A program on a terminal
 

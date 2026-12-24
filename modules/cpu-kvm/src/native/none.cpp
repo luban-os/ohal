@@ -7,7 +7,7 @@ import openhal.cpu.provider;
 namespace openhal::cpu::kvm::native {
 
 std::expected<std::unique_ptr<provider::Host>, std::string> open_host() {
-    return std::unexpected("this provider gives processors on an x86_64 Linux with KVM only");
+    return std::unexpected("this provider gives processors on a Linux with KVM, x86_64 or arm64, only");
 }
 
 }  // namespace openhal::cpu::kvm::native
