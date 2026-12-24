@@ -51,6 +51,14 @@ protected:
     // Serves every queue; under `guard_`.
     void serve_all();
 
+    // A request's readable or writable part is one run of bytes, however the guest cut it up. `gather`
+    // copies the readable part from `skip` on into `into`, `scatter` copies `from` into the writable part
+    // from `skip` on; each says how many bytes it copied.
+    static std::size_t length(std::span<const std::span<const std::byte>> parts);
+    static std::size_t length(std::span<const std::span<std::byte>> parts);
+    static std::size_t gather(const Chain& chain, std::size_t skip, std::span<std::byte> into);
+    static std::size_t scatter(const Chain& chain, std::size_t skip, std::span<const std::byte> from);
+
 private:
     static constexpr std::uint32_t kDriverOk = 4, kNeedsReset = 64;
 
@@ -134,11 +142,65 @@ private:
     bool                               open_ { false };
 };
 
+// A device whose requests are another's to answer (openhal 0.6 §9.14): each is copied out of the guest's
+// memory, submitted with no lock held, and finished when that is told, from any context. The one that
+// answers never touches the guest's memory, and what is answered after a reset, a detach, or the guest
+// taking the queue down is dropped. The requests not yet answered are bounded: a guest that offers more
+// waits.
+class Submitting : public Mmio {
+public:
+    ~Submitting() override;
+
+    std::size_t unanswered() const;
+
+protected:
+    // One request as the device keeps it until it is answered: its own memory, and what asks for the
+    // answer. It holds no device, since a submission may outlive one.
+    class Request {
+    public:
+        virtual ~Request() = default;
+        virtual std::size_t bytes() const = 0;    // what it keeps
+        // Asks for the answer, with no lock held; `done` is called once, from any context.
+        virtual void submit(std::function<void(std::size_t result)> done) = 0;
+        // Writes the answer into the guest's buffers, and says how many bytes; the device is there.
+        virtual std::uint32_t deliver(const Chain& chain, std::size_t result) = 0;
+
+    private:
+        friend class Submitting;
+        std::uint32_t queue_ { 0 };
+        Chain         chain_;
+        // Who is submitting it, while it is; an answer that comes from within leaves here what is next.
+        std::atomic<std::thread::id>          submitter_ {};
+        std::vector<std::shared_ptr<Request>> next_;
+    };
+
+    Submitting(std::string name, std::uint32_t kind, std::uint32_t queues, std::uint64_t features);
+
+    // The request of `chain`, taken from `queue`; nothing where it was answered at once, with `finish`.
+    virtual std::shared_ptr<Request> prepare(std::uint32_t queue, const Chain& chain) = 0;
+
+    // No completion reaches the device from here on. A kind of device calls it in its destructor, before
+    // what `prepare` uses goes.
+    void abandon();
+
+private:
+    struct Alive;    // what a completion finds the device by, while it is there
+    void serve(std::uint32_t queue) final;
+    void after() final;
+    bool room() const { return unanswered_ < 2 * kQueueSize && held_ < kHeldAtMost; }
+    // Finishes one request; what waited for its room is taken and returned.
+    std::vector<std::shared_ptr<Request>> answered(Request& request, std::size_t result);
+    static void dispatch(const std::shared_ptr<Alive>& alive, std::vector<std::shared_ptr<Request>> requests);
+
+    std::shared_ptr<Alive>                alive_;
+    std::vector<std::shared_ptr<Request>> taken_;    // and not yet submitted
+    std::size_t                           unanswered_ { 0 }, held_ { 0 };    // requests, and their bytes
+    bool                                  full_ { false };                   // requests wait for room
+    static constexpr std::size_t          kHeldAtMost = 32u << 20;
+};
+
 // A directory shared as virtio-fs: every request is a file service's to answer (openhal 0.6 §9.14).
-// A request is copied out of the guest's memory and submitted with room for the reply; the reply is
-// copied in when it is told of, from any context. The service never touches the guest's memory, and
-// what is answered after a reset or a detach is dropped.
-class Share final : public Mmio {
+class Share final : public Submitting {
 public:
     // `tag` is what the guest mounts it by, at most 36 bytes.
     Share(std::string_view tag, device::Submit submit);
@@ -147,27 +209,12 @@ public:
     Share(std::string_view tag, S& service)
         : Share(tag, device::Submit([&service](std::span<const device::Bytes> q, std::span<const device::MutableBytes> r,
                                                device::Done done) { done(service.answer(q, r)); })) {}
-    ~Share() override;
-
-    std::size_t unanswered() const;
+    ~Share() override { abandon(); }
 
 private:
-    struct Request;
-    struct Alive;    // what a completion finds the device by, while it is there
-    void serve(std::uint32_t queue) override;
-    void after() override;
-    bool room() const { return unanswered_ < 2 * kQueueSize && held_ < kHeldAtMost; }
-    // Finishes one request; what waited for its room is taken and returned.
-    std::vector<std::shared_ptr<Request>> answered(Request& request, std::size_t length);
-    static void dispatch(const std::shared_ptr<Alive>& alive, const device::Submit& submit,
-                         std::vector<std::shared_ptr<Request>> requests);
-    device::Submit                        submit_;
-    std::shared_ptr<Alive>                alive_;
-    std::vector<std::shared_ptr<Request>> taken_;    // and not yet submitted
-    std::size_t                           unanswered_ { 0 }, held_ { 0 };    // requests, and their bytes
-    bool                                  full_ { false };                   // requests wait for room
-    // The most bytes of requests not yet answered: a guest that offers more waits.
-    static constexpr std::size_t          kHeldAtMost = 32u << 20;
+    class Fuse;
+    std::shared_ptr<Request> prepare(std::uint32_t queue, const Chain& chain) override;
+    device::Submit submit_;
 };
 
 }  // namespace openhal::virtio
@@ -539,6 +586,125 @@ void Control::serve(std::uint32_t queue) {
     }
 }
 
+// ── a request's bytes ───────────────────────────────────────────────
+
+std::size_t Mmio::length(std::span<const std::span<const std::byte>> parts) {
+    std::size_t all = 0;
+    for (const auto part : parts) all += part.size();
+    return all;
+}
+
+std::size_t Mmio::length(std::span<const std::span<std::byte>> parts) {
+    std::size_t all = 0;
+    for (const auto part : parts) all += part.size();
+    return all;
+}
+
+std::size_t Mmio::gather(const Chain& chain, std::size_t skip, std::span<std::byte> into) {
+    std::size_t done = 0;
+    for (const auto part : chain.readable) {
+        const auto passed = std::min(skip, part.size());
+        skip -= passed;
+        const auto n = std::min(part.size() - passed, into.size() - done);
+        std::ranges::copy(part.subspan(passed, n), into.begin() + static_cast<std::ptrdiff_t>(done));
+        done += n;
+    }
+    return done;
+}
+
+std::size_t Mmio::scatter(const Chain& chain, std::size_t skip, std::span<const std::byte> from) {
+    std::size_t done = 0;
+    for (const auto part : chain.writable) {
+        const auto passed = std::min(skip, part.size());
+        skip -= passed;
+        const auto n = std::min(part.size() - passed, from.size() - done);
+        std::ranges::copy(from.subspan(done, n), part.begin() + static_cast<std::ptrdiff_t>(passed));
+        done += n;
+    }
+    return done;
+}
+
+// ── requests another answers ────────────────────────────────────────
+
+struct Submitting::Alive {
+    std::mutex  lock;
+    Submitting* device { nullptr };
+};
+
+Submitting::Submitting(std::string name, std::uint32_t kind, std::uint32_t queues, std::uint64_t features)
+    : Mmio(std::move(name), kind, queues, features), alive_(std::make_shared<Alive>()) {
+    alive_->device = this;
+}
+
+Submitting::~Submitting() { abandon(); }
+
+void Submitting::abandon() {
+    const std::scoped_lock held{alive_->lock};
+    alive_->device = nullptr;
+}
+
+std::size_t Submitting::unanswered() const {
+    const std::scoped_lock held{guard_};
+    return unanswered_;
+}
+
+void Submitting::serve(std::uint32_t queue) {
+    for (std::uint32_t served = 0;; ++served) {
+        if (!room()) { full_ = true; return; }
+        auto chain = take(queue);
+        if (!chain) return;
+        if (auto request = prepare(queue, *chain)) {
+            request->queue_ = queue;
+            request->chain_ = std::move(*chain);
+            ++unanswered_;
+            held_ += request->bytes();
+            taken_.push_back(std::move(request));
+        }
+        if (served >= 2 * kQueueSize) return;    // what was added meanwhile is notified again
+    }
+}
+
+void Submitting::after() {
+    std::vector<std::shared_ptr<Request>> taken;
+    {
+        const std::scoped_lock held{guard_};
+        taken.swap(taken_);
+    }
+    dispatch(alive_, std::move(taken));
+}
+
+// Holds no lock while it submits: a service may answer where it is asked. What such an answer made room
+// for is submitted after it and not within it, so that a guest cannot make the answers nest.
+void Submitting::dispatch(const std::shared_ptr<Alive>& alive, std::vector<std::shared_ptr<Request>> requests) {
+    while (!requests.empty()) {
+        std::vector<std::shared_ptr<Request>> more;
+        for (auto& request : requests) {
+            request->submitter_ = std::this_thread::get_id();
+            request->submit([alive, request](std::size_t result) {
+                std::vector<std::shared_ptr<Request>> next;
+                {
+                    const std::scoped_lock held{alive->lock};
+                    if (alive->device) next = alive->device->answered(*request, result);
+                }
+                if (request->submitter_.load() == std::this_thread::get_id()) request->next_ = std::move(next);
+                else dispatch(alive, std::move(next));
+            });
+            request->submitter_ = std::thread::id{};
+            more.append_range(std::exchange(request->next_, {}));
+        }
+        requests = std::move(more);
+    }
+}
+
+std::vector<std::shared_ptr<Submitting::Request>> Submitting::answered(Request& request, std::size_t result) {
+    const std::scoped_lock held{guard_};
+    --unanswered_;
+    held_ -= request.bytes();
+    if (current(request.queue_, request.chain_)) finish(request.queue_, request.chain_, request.deliver(request.chain_, result));
+    if (std::exchange(full_, false)) serve_all();
+    return std::exchange(taken_, {});
+}
+
 // ── share ───────────────────────────────────────────────────────────
 
 namespace {
@@ -546,110 +712,39 @@ namespace {
 constexpr std::size_t kLargest = (1u << 20) + 4096;
 }
 
-struct Share::Request {
-    std::uint32_t          queue { 0 };
-    Chain                  chain;
+// A FUSE request: what the guest asks, and room for the reply as large as the guest's.
+class Share::Fuse final : public Share::Request {
+public:
+    Fuse(device::Submit submit, std::size_t asked, std::size_t room) : submit_(std::move(submit)), asked(asked), reply(room) {}
+    std::size_t bytes() const override { return asked.size() + reply.size(); }
+    void submit(std::function<void(std::size_t)> done) override {
+        asked_part_ = asked;
+        reply_part_ = reply;
+        submit_({&asked_part_, 1}, {&reply_part_, 1}, std::move(done));
+    }
+    std::uint32_t deliver(const Chain& chain, std::size_t length) override {
+        return static_cast<std::uint32_t>(scatter(chain, 0, std::span(reply).first(std::min(length, reply.size()))));
+    }
+
+private:
+    device::Submit      submit_;
+    device::Bytes       asked_part_;    // the one piece each, as the service is given them
+    device::MutableBytes reply_part_;
+
+public:
     std::vector<std::byte> asked, reply;
-    device::Bytes          asked_part;    // the one piece each, as the service is given them
-    device::MutableBytes   reply_part;
-    // Who is submitting it, while it is; an answer that comes from within leaves here what is next.
-    std::atomic<std::thread::id>          submitter {};
-    std::vector<std::shared_ptr<Request>> next;
 };
 
-struct Share::Alive {
-    std::mutex lock;
-    Share*     share { nullptr };
-};
-
-Share::Share(std::string_view tag, device::Submit submit)
-    : Mmio("share", 26, 2, 0), submit_(std::move(submit)), alive_(std::make_shared<Alive>()) {
-    alive_->share = this;
+Share::Share(std::string_view tag, device::Submit submit) : Submitting("share", 26, 2, 0), submit_(std::move(submit)) {
     config_.resize(40);
     for (std::size_t i = 0; i < std::min<std::size_t>(tag.size(), 36); ++i) config_[i] = static_cast<std::byte>(tag[i]);
     config_[36] = std::byte{1};    // one queue of requests, beside the one for urgent ones
 }
 
-Share::~Share() {
-    const std::scoped_lock held{alive_->lock};
-    alive_->share = nullptr;
-}
-
-std::size_t Share::unanswered() const {
-    const std::scoped_lock held{guard_};
-    return unanswered_;
-}
-
-void Share::serve(std::uint32_t queue) {
-    for (;;) {
-        if (!room()) { full_ = true; return; }
-        auto chain = take(queue);
-        if (!chain) return;
-        auto request = std::make_shared<Request>();
-        std::size_t room = 0;
-        for (const auto part : chain->writable) room += part.size();
-        for (const auto part : chain->readable)
-            request->asked.append_range(part.first(std::min(part.size(), kLargest - request->asked.size())));
-        request->reply.resize(std::min(room, kLargest));
-        request->queue = queue;
-        request->chain = std::move(*chain);
-        request->asked_part = request->asked;
-        request->reply_part = request->reply;
-        ++unanswered_;
-        held_ += request->asked.size() + request->reply.size();
-        taken_.push_back(std::move(request));
-    }
-}
-
-void Share::after() {
-    std::vector<std::shared_ptr<Request>> taken;
-    {
-        const std::scoped_lock held{guard_};
-        taken.swap(taken_);
-    }
-    dispatch(alive_, submit_, std::move(taken));
-}
-
-// Holds no lock while it submits: a service may answer where it is asked. What such an answer made room
-// for is submitted after it and not within it, so that a guest cannot make the answers nest.
-void Share::dispatch(const std::shared_ptr<Alive>& alive, const device::Submit& submit,
-                     std::vector<std::shared_ptr<Request>> requests) {
-    while (!requests.empty()) {
-        std::vector<std::shared_ptr<Request>> more;
-        for (auto& request : requests) {
-            request->submitter = std::this_thread::get_id();
-            submit({&request->asked_part, 1}, {&request->reply_part, 1}, [alive, submit, request](std::size_t length) {
-                std::vector<std::shared_ptr<Request>> next;
-                {
-                    const std::scoped_lock held{alive->lock};
-                    if (alive->share) next = alive->share->answered(*request, length);
-                }
-                if (request->submitter.load() == std::this_thread::get_id()) request->next = std::move(next);
-                else dispatch(alive, submit, std::move(next));
-            });
-            request->submitter = std::thread::id{};
-            more.append_range(std::exchange(request->next, {}));
-        }
-        requests = std::move(more);
-    }
-}
-
-std::vector<std::shared_ptr<Share::Request>> Share::answered(Request& request, std::size_t length) {
-    const std::scoped_lock held{guard_};
-    --unanswered_;
-    held_ -= request.asked.size() + request.reply.size();
-    if (current(request.queue, request.chain)) {
-        std::size_t done = 0;
-        const auto filled = std::min(length, request.reply.size());
-        for (const auto part : request.chain.writable) {
-            const auto n = std::min(part.size(), filled - done);
-            std::ranges::copy(std::span(request.reply).subspan(done, n), part.begin());
-            done += n;
-        }
-        finish(request.queue, request.chain, static_cast<std::uint32_t>(done));
-    }
-    if (std::exchange(full_, false)) serve_all();
-    return std::exchange(taken_, {});
+std::shared_ptr<Share::Request> Share::prepare(std::uint32_t, const Chain& chain) {
+    auto request = std::make_shared<Fuse>(submit_, std::min(length(chain.readable), kLargest), std::min(length(chain.writable), kLargest));
+    gather(chain, 0, request->asked);
+    return request;
 }
 
 }  // namespace openhal::virtio
