@@ -16,7 +16,7 @@ main = "src/main.cpp"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "84e401103a648f8d9cac8759c829eb7ec5424b24" }   # 0.6.0, until it is indexed (D70)
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "ed82f44845f5e1417c70f2066e722ba3034ec18b" }   # 0.6.0, until it is indexed (D70)
 # The program's bus: openbus and base's node of it (luban.xbus), by commit of base (D84).
 openbus.openbus = { git = "https://github.com/luban-os/base.git", rev = "ee31a788542b31055561c7c5a67e8adfbc897a53" }
 luban.xbus      = { git = "https://github.com/luban-os/base.git", rev = "ee31a788542b31055561c7c5a67e8adfbc897a53" }

@@ -73,3 +73,7 @@ HAL-VIRTIO-INPUT
 # guest's pictures are shown to a function its owner gives with what changed of them, the pointer apart, and what
 # is held for a guest is bounded (openhal 0.6 §9.18)
 HAL-VIRTIO-GPU
+
+# a sound device is a virtio-snd device with one output and one input of openhal's samples: the guest's
+# buffers are held until the owner plays them or records into them, at the pace of its clock (openhal 0.6 §9.19)
+HAL-VIRTIO-SOUND
