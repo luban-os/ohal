@@ -1,0 +1,31 @@
+# openhal.cpu-provider: what every processors' provider of a machine shares (openhal 0.6 §8, §9): the
+# conversation with whoever runs the machine, the processors' threads, and the parts of a machine some
+# hypervisors lack. Portable: no system header, over openkal. A provider is its binding and a `main`.
+[package]
+namespace   = "openhal"
+name        = "cpu-provider"
+version     = "0.1.0"
+
+[targets.cpu-provider]
+kind = "lib"
+
+[dependencies]
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "6d2028789f0764d66e1e74a5f6ea358bd94aacc5" }   # 0.6.0, until it is indexed (D70)
+mcpplibs.openkal = ">=0.27.1, <0.28.0"
+
+[target.linux.dependencies]
+mcpplibs.openkal-linux = ">=0.28.6, <0.29.0"
+[target.macos.dependencies]
+mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
+[target.windows.dependencies]
+mcpplibs.openkal-windows = ">=0.24.3, <0.25.0"
+
+[build]
+sources = ["src/*.cppm"]
+
+[dev-dependencies]
+mcpplibs.mtest = "0.11.6"
+
+[test]
+programs = "directory"
+discover = ["tests/*.cpp"]

@@ -16,6 +16,7 @@ main = "src/main.cpp"
 kind = "lib"
 
 [dependencies]
+openhal.cpu-provider = { path = "../cpu" }
 openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "6d2028789f0764d66e1e74a5f6ea358bd94aacc5" }   # 0.6.0, until it is indexed (D70)
 mcpplibs.openkal = ">=0.27.1, <0.28.0"
 
@@ -27,7 +28,7 @@ mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
 mcpplibs.openkal-windows = ">=0.24.3, <0.25.0"
 
 [build]
-sources = ["src/*.cppm", "src/serve.cpp"]
+sources = ["src/*.cppm"]
 
 [target.'cfg(all(linux, arch = "x86_64"))'.build]
 sources = ["src/native/linux.cpp"]

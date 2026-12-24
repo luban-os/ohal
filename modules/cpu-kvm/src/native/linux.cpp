@@ -28,6 +28,7 @@ module openhal.cpu.kvm;
 
 import std;
 import openhal.cpu;
+import openhal.cpu.provider;
 
 namespace openhal::cpu::kvm::native {
 
@@ -87,22 +88,28 @@ bool give_up_calls() {
 
 // ── KVM ─────────────────────────────────────────────────────────────
 
-struct Processor {
-    int                          fd { -1 };
-    kvm_run*                     run { nullptr };
-    std::thread                  thread;
-    bool                         held { false };     // parked, asking, or gone: not running guest code
-    std::optional<std::uint64_t> answer;
+struct Vcpu {
+    int       fd { -1 };
+    kvm_run*  run { nullptr };
+    pthread_t thread {};
 };
 
-class Kvm final : public Host {
+class Kvm final : public provider::Host {
 public:
-    Kvm(int kvm, Hello hello, int run_bytes) : kvm_(kvm), hello_(std::move(hello)), run_bytes_(run_bytes) {}
+    Kvm(int kvm, Hello hello, int run_bytes)
+        : kvm_(kvm), hello_(std::move(hello)), run_bytes_(run_bytes),
+          // A processor in KVM_RUN is brought out of it by a signal, and one that is about to enter it by
+          // `immediate_exit`.
+          processors_({[this](std::uint32_t i) {
+                           vcpus_[i].run->immediate_exit = 1;
+                           ::pthread_kill(vcpus_[i].thread, SIGUSR1);
+                       },
+                       [this](std::uint32_t i) { vcpus_[i].run->immediate_exit = 0; }}) {}
     ~Kvm() override { stop(); }
 
     Hello describe() const override { return hello_; }
 
-    std::expected<void, std::vector<std::string>> create(const Create& create, std::span<std::byte> memory, Say say) override;
+    std::expected<void, std::vector<std::string>> create(const Create& create, std::span<std::byte> memory, provider::Say say) override;
 
     std::expected<std::uintptr_t, std::string> notify(const Notify& notify) override {
         const bool sized = notify.size == 1 || notify.size == 2 || notify.size == 4 || notify.size == 8;
@@ -135,99 +142,23 @@ public:
     }
 
     std::expected<void, std::string> share(const Register& shared) override {
-        if (shared.offset % 4 || shared.offset > kRegisterBytes - 4 || vm_ < 0 || running_)
-            return std::unexpected("a shared register is a word of the machine's registers, named before it runs");
-        registers_[shared.address] = {shared.kind, reinterpret_cast<std::uint32_t*>(registers_at_ + shared.offset)};
-        return {};
+        if (vm_ < 0 || processors_.ran()) return std::unexpected("a shared register is named after a machine and before it runs");
+        return registers_.share(shared);
     }
 
-    void run() override {
-        std::lock_guard lock(mutex_);
-        if (stopping_ || processors_.empty()) return;
-        running_ = true;
-        paused_ = false;
-        for (auto& p : processors_) p->run->immediate_exit = 0;
-        changed_.notify_all();
-    }
-
-    void pause() override {
-        std::unique_lock lock(mutex_);
-        paused_ = true;
-        interrupt_processors();
-        changed_.wait(lock, [&] { return stopping_ || std::ranges::all_of(processors_, [](const auto& p) { return p->held; }); });
-    }
-
-    void answer(const Answer& answer) override {
-        std::lock_guard lock(mutex_);
-        if (answer.processor < processors_.size()) processors_[answer.processor]->answer = answer.value;
-        changed_.notify_all();
-    }
-
-    bool stop() override {
-        bool first = false;
-        {
-            std::lock_guard lock(mutex_);
-            first = !std::exchange(ended_, true);
-            stopping_ = true;
-            interrupt_processors();
-            changed_.notify_all();
-        }
-        for (auto& p : processors_)
-            if (p->thread.joinable()) p->thread.join();
-        return first;
-    }
+    void run() override { processors_.run(); }
+    void pause() override { processors_.pause(); }
+    void answer(const Answer& answer) override { processors_.answer(answer); }
+    bool stop() override { return processors_.stop(); }
 
 private:
-    struct Shared { RegisterKind kind; std::uint32_t* word; };
-
-    void interrupt_processors() {
-        for (auto& p : processors_) {
-            p->run->immediate_exit = 1;
-            if (p->thread.joinable()) ::pthread_kill(p->thread.native_handle(), SIGUSR1);
-        }
-    }
-
-    void end(End how, std::string reason) {
-        std::lock_guard lock(mutex_);
-        stopping_ = true;
-        if (std::exchange(ended_, true)) return;
-        say_(Ended{how, std::move(reason)});
-        interrupt_processors();
-        changed_.notify_all();
-    }
-
-    // Parks while paused. False once the machine is ending.
-    bool may_run(Processor& p) {
-        std::unique_lock lock(mutex_);
-        while (paused_ && !stopping_) {
-            p.held = true;
-            changed_.notify_all();
-            changed_.wait(lock);
-        }
-        p.held = stopping_;
-        if (stopping_) changed_.notify_all();
-        return !stopping_;
-    }
-
-    std::uint64_t ask(std::uint32_t index, Access access) {
-        auto& p = *processors_[index];
-        access.processor = index;
-        say_(access);
-        std::unique_lock lock(mutex_);
-        p.held = true;
-        changed_.notify_all();
-        changed_.wait(lock, [&] { return p.answer.has_value() || stopping_; });
-        p.held = false;
-        return std::exchange(p.answer, std::nullopt).value_or(0);
-    }
-
     void port_access(std::uint32_t index, kvm_run& run) {
         auto* data = reinterpret_cast<std::uint8_t*>(&run) + run.io.data_offset;
         const bool write = run.io.direction == KVM_EXIT_IO_OUT;
         for (std::uint32_t i = 0; i < run.io.count; ++i, data += run.io.size) {
             std::uint64_t value = 0;
             if (write) std::memcpy(&value, data, run.io.size);
-            value = ask(index, {.space = Space::port, .address = run.io.port, .size = run.io.size, .write = write, .value = value});
+            value = processors_.ask(index, {.space = Space::port, .address = run.io.port, .size = run.io.size, .write = write, .value = value});
             if (!write) std::memcpy(data, &value, run.io.size);
         }
     }
@@ -237,60 +168,48 @@ private:
         const bool write = run.mmio.is_write != 0;
         std::uint64_t value = 0;
         if (write) std::memcpy(&value, run.mmio.data, size);
-        if (const auto at = registers_.find(run.mmio.phys_addr); at != registers_.end() && size == 4) {
-            const std::atomic_ref<std::uint32_t> word(*at->second.word);
-            if (at->second.kind == RegisterKind::read && !write) {
-                value = word.load();
-                std::memcpy(run.mmio.data, &value, size);
-                return;
-            }
-            if (at->second.kind == RegisterKind::write_clears && write) {
-                word.fetch_and(~static_cast<std::uint32_t>(value));
-                return;
-            }
+        if (registers_.answer(run.mmio.phys_addr, size, write, value)) {
+            if (!write) std::memcpy(run.mmio.data, &value, size);
+            return;
         }
-        value = ask(index, {.space = Space::memory, .address = run.mmio.phys_addr, .size = size, .write = write, .value = value});
+        value = processors_.ask(index, {.space = Space::memory, .address = run.mmio.phys_addr, .size = size, .write = write, .value = value});
         if (!write) std::memcpy(run.mmio.data, &value, size);
     }
 
     void execute(std::uint32_t index) {
-        auto& p = *processors_[index];
-        while (may_run(p)) {
+        const auto& p = vcpus_[index];
+        while (processors_.may_run(index)) {
             if (::ioctl(p.fd, KVM_RUN, 0) != 0) {
                 if (errno == EINTR || errno == EAGAIN) continue;
-                return end(End::fault, failed("KVM_RUN"));
+                return processors_.end(End::fault, failed("KVM_RUN"));
             }
             switch (p.run->exit_reason) {
                 case KVM_EXIT_IO:       port_access(index, *p.run); break;
                 case KVM_EXIT_MMIO:     memory_access(index, *p.run); break;
                 case KVM_EXIT_INTR:     break;
-                case KVM_EXIT_SHUTDOWN: return end(End::crashed, "a triple fault");
-                case KVM_EXIT_SYSTEM_EVENT:
-                    if (p.run->system_event.type == KVM_SYSTEM_EVENT_SHUTDOWN) return end(End::power_off, "");
-                    if (p.run->system_event.type == KVM_SYSTEM_EVENT_RESET) return end(End::reboot, "");
-                    return end(End::crashed, "the guest said so");
-                default: return end(End::fault, std::format("KVM left the guest for reason {}", p.run->exit_reason));
+                case KVM_EXIT_SHUTDOWN: return processors_.end(End::crashed, "a triple fault");
+                case KVM_EXIT_SYSTEM_EVENT: return system_event(p.run->system_event.type);
+                default: return processors_.end(End::fault, std::format("KVM left the guest for reason {}", p.run->exit_reason));
             }
         }
+    }
+
+    void system_event(std::uint32_t type) {
+        if (type == KVM_SYSTEM_EVENT_SHUTDOWN) return processors_.end(End::power_off, "");
+        if (type == KVM_SYSTEM_EVENT_RESET) return processors_.end(End::reboot, "");
+        processors_.end(End::crashed, "the guest said so");
     }
 
     std::expected<void, std::string> start_state(int fd, const Start& start);
     std::expected<void, std::string> identify(int fd, std::uint32_t index);
 
-    int                                         kvm_;
-    int                                         vm_ { -1 };
-    Hello                                       hello_;
-    int                                         run_bytes_;
-    Say                                         say_;
-    std::byte*                                  registers_at_ { nullptr };
-    std::map<std::uint64_t, Shared>             registers_;    // written before the processors run
-    std::vector<std::unique_ptr<Processor>>     processors_;
-    std::mutex                                  mutex_;
-    std::condition_variable                     changed_;
-    bool                                        paused_ { true };
-    bool                                        running_ { false };
-    bool                                        stopping_ { false };
-    bool                                        ended_ { false };
+    int                    kvm_;
+    int                    vm_ { -1 };
+    Hello                  hello_;
+    int                    run_bytes_;
+    provider::Registers    registers_;
+    std::vector<Vcpu>      vcpus_;          // made before their threads are
+    provider::Processors   processors_;
 };
 
 // The processor KVM offers, with this processor's number.
@@ -359,10 +278,10 @@ std::expected<void, std::string> Kvm::start_state(int fd, const Start& start) {
     return {};
 }
 
-std::expected<void, std::vector<std::string>> Kvm::create(const Create& create, std::span<std::byte> memory, Say say) {
+std::expected<void, std::vector<std::string>> Kvm::create(const Create& create, std::span<std::byte> memory, provider::Say say) {
     const auto why = [](std::string reason) { return std::unexpected(std::vector<std::string>{std::move(reason)}); };
-    say_ = std::move(say);
-    registers_at_ = memory.data() + create.memory_bytes;
+    processors_.say_to(std::move(say));
+    registers_.at(memory.subspan(create.memory_bytes));
     const int vm = static_cast<int>(::ioctl(kvm_, KVM_CREATE_VM, 0));
     if (vm < 0) return why(failed("KVM_CREATE_VM"));
     vm_ = vm;
@@ -380,30 +299,33 @@ std::expected<void, std::vector<std::string>> Kvm::create(const Create& create, 
         if (::ioctl(vm, KVM_SET_USER_MEMORY_REGION, &region) != 0) return why(failed("KVM_SET_USER_MEMORY_REGION"));
     }
     for (std::uint32_t i = 0; i < create.processors; ++i) {
-        auto p = std::make_unique<Processor>();
-        p->fd = static_cast<int>(::ioctl(vm, KVM_CREATE_VCPU, i));
-        if (p->fd < 0) return why(failed("KVM_CREATE_VCPU"));
-        void* run = ::mmap(nullptr, static_cast<std::size_t>(run_bytes_), PROT_READ | PROT_WRITE, MAP_SHARED, p->fd, 0);
+        Vcpu p;
+        p.fd = static_cast<int>(::ioctl(vm, KVM_CREATE_VCPU, i));
+        if (p.fd < 0) return why(failed("KVM_CREATE_VCPU"));
+        void* run = ::mmap(nullptr, static_cast<std::size_t>(run_bytes_), PROT_READ | PROT_WRITE, MAP_SHARED, p.fd, 0);
         if (run == MAP_FAILED) return why(failed("a processor's state"));
-        p->run = static_cast<kvm_run*>(run);
-        if (auto made = identify(p->fd, i); !made) return why(made.error());
+        p.run = static_cast<kvm_run*>(run);
+        if (auto made = identify(p.fd, i); !made) return why(made.error());
         if (i == 0)
-            if (auto made = start_state(p->fd, create.start); !made) return why(made.error());
-        processors_.push_back(std::move(p));
+            if (auto made = start_state(p.fd, create.start); !made) return why(made.error());
+        vcpus_.push_back(p);
     }
-    for (std::uint32_t i = 0; i < create.processors; ++i) processors_[i]->thread = std::thread([this, i] { execute(i); });
-    {
-        // A thread still setting itself up would be held to the filter before it is done.
-        std::unique_lock lock(mutex_);
-        changed_.wait(lock, [&] { return std::ranges::all_of(processors_, [](const auto& p) { return p->held; }); });
-    }
+    // Every thread is running before the filter holds: one still setting itself up would be held to it.
+    const auto started = processors_.start(
+        create.processors,
+        [this](std::uint32_t i) -> std::expected<void, std::string> {
+            vcpus_[i].thread = ::pthread_self();
+            return {};
+        },
+        [this](std::uint32_t i) { execute(i); });
+    if (!started) return why(started.error());
     if (!give_up_calls()) return why(failed("the system calls could not be given up"));
     return {};
 }
 
 }  // namespace
 
-std::expected<std::unique_ptr<Host>, std::string> open_host() {
+std::expected<std::unique_ptr<provider::Host>, std::string> open_host() {
     ::syscall(SYS_close_range, 3u, ~0u, 0);    // nothing inherited beyond the three streams
     const int kvm = ::open("/dev/kvm", O_RDWR | O_CLOEXEC);
     if (kvm < 0) return std::unexpected(failed("/dev/kvm"));
