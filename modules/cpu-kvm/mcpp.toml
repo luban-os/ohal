@@ -42,6 +42,7 @@ sources = ["src/native/none.cpp"]
 [dev-dependencies]
 mcpplibs.mtest      = "0.11.6"
 openhal.cpu-harness = { path = "../cpu-harness" }
+mcpplibs.os         = "0.4.22"
 
 [test]
 programs = "directory"

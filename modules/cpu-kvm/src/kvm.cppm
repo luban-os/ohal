@@ -13,9 +13,16 @@ export namespace openhal::cpu::kvm {
 // Serves one machine over the message connection `connection` (openkal.conn's handle) until the machine
 // has ended and the connection is closed. The provider program's exit status.
 //
-// The calling process keeps only what the machine needs: after the hypervisor is opened it can open no
-// file and reach no network, and after the processors are made it can make no other system call of weight.
+// The calling process keeps only what the machine needs, as `open` and the host's `create` say.
 int serve(std::uintptr_t connection);
+
+// What `serve` does first, for whoever runs a provider in a process of its own making: opens the hypervisor
+// and gives up the rights of the calling thread, and of the threads it starts, that no machine needs. From
+// here on it has no descriptor but the three streams and the hypervisor's, can open no file, start no
+// program and, from Linux 6.7, open no TCP connection; once the host's `create` returned, no thread of the
+// process can make a system call but those that run processors and carry messages: no socket, and no signal
+// to another process. The error says why no machine can be given here.
+std::expected<std::unique_ptr<provider::Host>, std::string> open();
 
 }  // namespace openhal::cpu::kvm
 
@@ -52,6 +59,8 @@ module :private;
 
 namespace openhal::cpu::kvm {
 
-int serve(std::uintptr_t connection) { return provider::serve(connection, &native::open_host); }
+int serve(std::uintptr_t connection) { return provider::serve(connection, &open); }
+
+std::expected<std::unique_ptr<provider::Host>, std::string> open() { return native::open_host(); }
 
 }  // namespace openhal::cpu::kvm
