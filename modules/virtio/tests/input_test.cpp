@@ -97,7 +97,7 @@ UTest Virtio__AnInputDeviceGivesAReportWholeOrNotAtAll{"Virtio.AnInputDeviceGive
     expect(event(guest, 0x80010) == std::array<std::uint64_t, 3>{3, 1, 200});
     expect(event(guest, 0x80020) == std::array<std::uint64_t, 3>{1, 0x110, 1});
     expect(event(guest, 0x80030) == std::array<std::uint64_t, 3>{0, 0, 0});    // the report's end
-    expect(input.give(std::vector<device::InputEvent>(virtio::Input::kLongest + 1)));    // too long for any guest
+    expect(input.give(std::vector<device::InputEvent>(kEntries)));    // too long for this guest's queue
     expect(guest.used(0).empty() && eq(room, 1));
     // What the guest says of its lights is taken and given back.
     guest.add(1, {{0x81000, 8, false}});
@@ -112,7 +112,7 @@ UTest Virtio__RandomInputOfAnInputDeviceNeitherFailsNorReachesOutside{"Virtio.Ra
     std::mt19937_64 random{20261227};
     virtio::Input input(Kind::touch);
     Guest guest(input);
-    const std::vector<device::InputEvent> report(virtio::Input::kLongest, device::InputEvent{3, 0x35, 7});
+    const std::vector<device::InputEvent> report(6, device::InputEvent{3, 0x35, 7});
     std::uint64_t given = 0, finished = 0;
     for (std::uint64_t round = 0; round < rounds; ++round) {
         if (input.broken() || round % 64 == 0) guest.start(2);

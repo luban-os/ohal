@@ -41,6 +41,8 @@ protected:
     // How many requests the queue holds not yet taken, the device being driven.
     std::uint32_t offered(std::uint32_t queue) const;
     bool offers(std::uint32_t queue) const { return offered(queue) != 0; }
+    // How many requests the queue can hold at all; nothing where it is not set up.
+    std::uint32_t capacity(std::uint32_t queue) const { return queue < queues_.size() && queues_[queue].ready ? queues_[queue].size : 0; }
     // Whether the queue is still as it was set up when the request was taken from it. It is not after a
     // reset, a detach, or the guest taking the queue down: what is answered then is dropped.
     bool current(std::uint32_t queue, const Chain& chain) const { return queues_[queue].setup == chain.setup; }

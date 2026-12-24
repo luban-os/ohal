@@ -13,14 +13,11 @@ class Input final : public Mmio {
 public:
     enum class Kind { keyboard, pointer, touch };
 
-    // The events one report may have, beside its synchronization: what every guest keeps room for.
-    static constexpr std::size_t kLongest = 63;
-
     // `room` is called when a guest that had no room for a report gives some.
     explicit Input(Kind kind, std::function<void()> room = {});
 
     // Gives the guest one report, ended for it; false when it has no room for the whole of it now. One
-    // longer than it may be is dropped.
+    // longer than its queue holds at all is dropped: there is no waiting for that.
     bool give(std::span<const device::InputEvent> report);
 
 private:
@@ -122,8 +119,8 @@ void Input::reset() {
 }
 
 bool Input::give(std::span<const device::InputEvent> report) {
-    if (report.size() > kLongest) return true;
     const std::scoped_lock held{guard_};
+    if (capacity(kEvents) && report.size() >= capacity(kEvents)) return true;
     const auto needed = static_cast<std::uint32_t>(report.size() + 1);
     if (offered(kEvents) < needed) {
         waiting_ = needed;
