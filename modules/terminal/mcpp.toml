@@ -18,8 +18,8 @@ kind = "lib"
 [dependencies]
 openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "ed82f44845f5e1417c70f2066e722ba3034ec18b" }   # 0.6.0, until it is indexed (D70)
 # The program's bus: openbus and base's node of it (luban.xbus), by commit of base (D84).
-openbus.openbus = { git = "https://github.com/luban-os/base.git", rev = "d2280367811cbc5999d827f6d8f5953248e19b8d" }
-luban.xbus      = { git = "https://github.com/luban-os/base.git", rev = "d2280367811cbc5999d827f6d8f5953248e19b8d" }
+openbus.openbus = { git = "https://github.com/luban-os/base.git", rev = "2ad8b2ba1fb936ed017a5ae544cc93c503692e82" }
+luban.xbus      = { git = "https://github.com/luban-os/base.git", rev = "2ad8b2ba1fb936ed017a5ae544cc93c503692e82" }
 nlohmann.json   = "3.12.0"
 
 [build]
