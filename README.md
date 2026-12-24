@@ -1,30 +1,25 @@
 # ohal
 
-The implementations of [openhal](https://github.com/openlifa/openhal) (`open*` is a standard, the short
-name its implementation; this repository was `luban-os/hal`): the devices a program of
-[Luban OS](https://github.com/luban-os/luban) and [xdesk](https://github.com/luban-os/xdesk) uses.
-C++23 modules, Linux, macOS and Windows.
+The implementations of [openhal](https://github.com/openlifa/openhal): the devices a program of
+[Luban OS](https://github.com/luban-os/luban) and [xdesk](https://github.com/luban-os/xdesk) uses, and what a
+virtual machine is made of. `open*` is a standard, the short name its implementation. C++23 modules, for
+Linux, macOS and Windows.
 
 | `modules/` | What |
 |---|---|
-| `host` | `openhal.host`: this machine's devices by kind, a virtual display and clipboard; one binding per system (`src/native`) |
-| `emu` | `openhal.emu`: a machine's emulated devices (a display whose frames are shared, which also shows a virtual machine's screen; input); `openhal.emu.evdev`: a window's input events as an input device's reports |
-| `virtio` | `openhal.virtio`: a machine's devices as virtio over mmio: console, random source, control channel, shared directory (to a file service it is given); `openhal.virtio.block`: a disk (to a disk it is given); `openhal.virtio.net`: a network card (frames to a function it is given); `openhal.virtio.input`: a keyboard, a pointer or a touch screen (events given to it by the report); `openhal.virtio.gpu`: a display of one screen (the screen, what of it changed and the pointer to functions it is given); `openhal.virtio.sound`: one stereo output and one input of signed 16-bit samples at 48000 frames a second (frames played and recorded at the pace of its owner's clock) |
-| `virtio-harness` | a guest, for the tests of devices |
-| `disk` | `openhal.disk`: a disk over a file as it is, and over a read-only one with a second file that keeps what is written |
-| `net` | `openhal.net.user`: a network for a guest without any right on the host (ARP, DHCP, DNS, ping of the gateway, UDP, TCP over openkal's connections); every name, and every connection with its name, address and port, is first put to a function its owner gives, or left to one of the owner's that opens the connections itself ([what is asked when](docs/net.md)), and the host's loopback is reached only where that is said. It pairs with `openhal.virtio.net`: `send` to `from_guest`, `room` to `room`, and its frames to `receive` |
-| `cpu` | `openhal.cpu.provider`: what every processors' provider of a machine shares (openhal §9): the conversation, the processors' threads, the shared registers, events as pipes; `openhal.cpu.{ioapic,pit,arm64}`: what some hypervisors lack |
-| `cpu-harness` | the machine's side of a provider, for the tests of providers |
-| `cpu-kvm` | the processors of a machine on a Linux with KVM, x86_64 or arm64 (openhal §9): a library, and `openhal-cpu-kvm`, a provider that holds `/dev/kvm` and nothing else |
-| `cpu-whp` | the processors of a machine on an x86_64 Windows with the Windows Hypervisor Platform: a library, and `openhal-cpu-whp`, which starts no program and writes no file of the user's |
-| `cpu-hvf` | the processors of a machine on a Mac with Apple silicon, macOS 15 or later, from Hypervisor.framework: a library, and `openhal-cpu-hvf`, which is signed for it (`tools/sign-macos.sh`) and enters a sandbox that allows nothing. An idle processor looks again each millisecond, since the framework's controller does not tell of an interrupt that waits; never tried on a Mac, as the hosted runners give no virtual machine |
-| `terminal` | terminals that are left and joined again (openhal §10): a pseudo-terminal on Linux and macOS, a pseudo console on Windows (1809 and later); the library `openhal.terminal.pty`, and `openhal-terminal`, a program that gives one on openbus |
+| `host` | `openhal.host`: this machine's devices by kind, a virtual display and clipboard; one binding per system |
+| `emu` | `openhal.emu`: a machine's emulated display and input; a window's events as an input device's reports |
+| `virtio` | `openhal.virtio`: a machine's devices as virtio over mmio: console, random source, control channel, shared directory, disk, network card, keyboard, pointer, touch screen, display, sound ([what each is given](docs/devices.md)) |
+| `disk` | `openhal.disk`: a file as a disk, or one that is only read under a second that keeps what is written |
+| `net` | `openhal.net`: a network for a guest without any right on the host, whose owner is asked for each name and connection ([when](docs/net.md)) |
+| `cpu-kvm`, `cpu-whp`, `cpu-hvf` | the processors of a machine, each a library and a provider: a program that holds the hypervisor and gives up what else it can. Linux on x86_64 and arm64, Windows on x86_64, macOS 15 on Apple silicon ([providers](docs/processors.md)) |
+| `cpu` | `openhal.cpu`: what the providers share, and the I/O APIC, 8254 and PSCI some hypervisors lack |
+| `terminal` | `openhal.terminal`: terminals that are left and joined again; `openhal-terminal` gives one on openbus ([how](docs/terminal.md)) |
+| `cpu-harness`, `virtio-harness` | the machine and the guest, for the tests |
 
-The specification is openlifa's (`openlifa.openhal`); what two or more repositories share comes from
-[base](https://github.com/luban-os/base) (`opensal`, `luban.testkit`).
-
-Documents: [the processors' providers](docs/processors.md), [a program on a terminal](docs/terminal.md),
-[the guest's network](docs/net.md).
+The provider for macOS has never started a machine, as hosted Macs give none; `tools/try-on-a-mac.sh` is for a
+person with one. The specification is openlifa's; what two or more repositories share comes from
+[base](https://github.com/luban-os/base).
 
 ## Build and test
 

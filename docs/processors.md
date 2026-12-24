@@ -1,18 +1,24 @@
 # The processors' providers
 
-A provider is a program a machine starts with one end of a connection as its input (openhal §9.9).
-`openhal-cpu-whp` needs the Windows feature HypervisorPlatform (as an administrator:
-`DISM /Online /Enable-Feature /FeatureName:HypervisorPlatform /All`, then restart); without it it says
-`refused`. It can take from itself only what Windows lets a running program give up: it can still read
-what its user can read and reach the network. It says in `hello` how often a second the guest's time
-stamp counter counts, as the platform says it or, where it does not, as measured: a Linux that cannot
-measure it here is told it on its command line.
+A provider is a program a machine starts with one end of a connection as its input (openhal §9.9). It holds the
+hypervisor, and gives up what else it can before the guest's first instruction. One that can give no machine where
+it runs says `refused` and why.
 
-`openhal-cpu-hvf` needs the entitlement `com.apple.security.hypervisor`: `tools/sign-macos.sh <program>`
-signs it ad hoc; without it the provider says `refused`. A Mac that is itself a virtual machine gives no
-virtual machine (GitHub's do not), so openhal's checks of it are run by a person: `tools/try-on-a-mac.sh`
-builds, signs and runs them, and prints what passed.
+| | Needs | Gives up |
+|---|---|---|
+| `openhal-cpu-kvm` | a Linux on x86_64 or arm64, `/dev/kvm` | every file, program and system call that running the processors does not take |
+| `openhal-cpu-whp` | Windows on x86_64 with the feature HypervisorPlatform | what Windows lets a running program drop: it starts no program and writes no file of its user's; it can still read what they can and reach the network |
+| `openhal-cpu-hvf` | macOS 15 or later on Apple silicon, the entitlement `com.apple.security.hypervisor` | all that a sandbox can refuse |
 
-The cases of `openhal-cpu-kvm` for arm64 run on an emulated arm64 machine with KVM:
-`tools/ci/arm64-kvm.sh`, with `qemu-system-aarch64` (or `QEMU`), `cpio` and `curl`; it fetches Alpine's
-kernel and root files, whose digests it holds.
+**Windows.** An administrator switches the feature on, then restarts:
+`DISM /Online /Enable-Feature /FeatureName:HypervisorPlatform /All`. The provider says in `hello` how often a second
+the guest's time stamp counter counts, as the platform says it or, where it does not, as measured: a Linux that cannot
+measure it there is told it on its command line.
+
+**macOS.** `tools/sign-macos.sh <program>` signs it ad hoc. An idle processor looks again each millisecond, since the
+framework's controller does not tell of an interrupt that waits. A Mac that is itself a virtual machine gives none
+(GitHub's do not), so the provider has never started one there: `tools/try-on-a-mac.sh` builds, signs and runs openhal's
+checks on a person's Mac, and prints what passed.
+
+**arm64 on Linux.** The cases run on an emulated arm64 machine with KVM: `tools/ci/arm64-kvm.sh`, with
+`qemu-system-aarch64` (or `QEMU`), `cpio` and `curl`; it fetches Alpine's kernel and root files, whose digests it holds.
