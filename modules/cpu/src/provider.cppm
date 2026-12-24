@@ -121,6 +121,33 @@ private:
     std::map<std::uint64_t, Notified> notified_;
 };
 
+// The events of a provider whose hypervisor takes none: a pipe each (openkal.process), whose far end is the
+// conversation's to send, and a thread each, so that no processor waits for the machine.
+class Events {
+public:
+    struct Notifier {
+        std::uintptr_t        stream { 0 };    // the machine reads eight bytes from it
+        std::function<void()> signal;          // from any thread, without waiting; signals gather
+    };
+
+    Events() = default;
+    Events(const Events&) = delete;
+    ~Events();    // after it, `arrived` is not called
+
+    std::expected<Notifier, std::string> notifier();
+    // The stream the machine writes eight bytes to; `arrived` is called from a thread of this object's for what
+    // had arrived, however many signals that was.
+    std::expected<std::uintptr_t, std::string> interrupt(std::function<void()> arrived);
+
+private:
+    struct Gate {
+        std::mutex mutex;
+        bool       open { true };
+    };
+    std::shared_ptr<Gate>              gate_ = std::make_shared<Gate>();
+    std::vector<std::function<void()>> quit_;    // what ends a notifier's thread
+};
+
 // What `create` of a machine asks beyond what `hello` offers, one reason each.
 std::vector<std::string> beyond(const Create& create, const Hello& hello);
 
@@ -131,6 +158,7 @@ module :private;
 import openkal.conn;
 import openkal.fs;
 import openkal.map;
+import openkal.process;
 import openkal.stream;
 import openkal.types;
 
@@ -430,6 +458,69 @@ bool Registers::answer(std::uint64_t address, std::uint32_t size, bool write, st
         return true;
     }
     return false;
+}
+
+namespace {
+
+// A pipe's two ends: the reading one, then the writing one.
+std::expected<std::pair<kal_stream, kal_stream>, std::string> pipe() {
+    kal_stream reading{}, writing{};
+    if (const int r = kal_process_pipe(&reading, &writing); r != kal_ok)
+        return std::unexpected(std::format("no pipe for an event (openkal condition {})", r));
+    return std::pair{reading, writing};
+}
+
+}  // namespace
+
+std::expected<Events::Notifier, std::string> Events::notifier() {
+    const auto ends = pipe();
+    if (!ends) return std::unexpected(ends.error());
+    struct Pending {
+        std::mutex              mutex;
+        std::condition_variable changed;
+        bool                    signalled { false }, quit { false };
+    };
+    auto pending = std::make_shared<Pending>();
+    std::thread([pending, out = ends->second] {
+        for (;;) {
+            {
+                std::unique_lock lock(pending->mutex);
+                pending->changed.wait(lock, [&] { return pending->signalled || pending->quit; });
+                if (pending->quit) break;
+                pending->signalled = false;
+            }
+            const std::uint64_t one = 1;
+            if (kal_stream_write(out, &one, sizeof one) != sizeof one) break;    // the machine has gone
+        }
+        kal_close(kal_handle{kal::kind::stream_owned, out.h});
+    }).detach();
+    const auto tell = [pending](bool quit) {
+        const std::lock_guard lock(pending->mutex);
+        (quit ? pending->quit : pending->signalled) = true;
+        pending->changed.notify_one();
+    };
+    quit_.push_back([tell] { tell(true); });
+    return Notifier{ends->first.h, [tell] { tell(false); }};
+}
+
+std::expected<std::uintptr_t, std::string> Events::interrupt(std::function<void()> arrived) {
+    const auto ends = pipe();
+    if (!ends) return std::unexpected(ends.error());
+    std::thread([gate = gate_, in = ends->first, arrived = std::move(arrived)] {
+        std::array<std::byte, 512> signals;
+        while (kal_stream_read(in, signals.data(), signals.size()) > 0) {
+            const std::lock_guard lock(gate->mutex);
+            if (gate->open) arrived();
+        }
+        kal_close(kal_handle{kal::kind::stream_owned, in.h});
+    }).detach();
+    return ends->second.h;
+}
+
+Events::~Events() {
+    for (const auto& quit : quit_) quit();
+    const std::lock_guard lock(gate_->mutex);
+    gate_->open = false;
 }
 
 }  // namespace openhal::cpu::provider
