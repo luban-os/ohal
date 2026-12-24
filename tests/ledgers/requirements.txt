@@ -59,3 +59,8 @@ HAL-TERMINAL-PROGRAM
 # input, as the hardware's documents say: the I/O APIC, the 8254 with port 0x61, PSCI 1.0 and an arm64 trap's
 # syndrome (openhal 0.6 §8.4, §9)
 HAL-CPU-PARTS
+
+# a guest's network needs no right on the host: it answers the guest's frames itself, opens ordinary
+# connections, puts every name and every address with its port to its owner first, reaches the host's loopback
+# only where that is said, and neither fails nor ends over whatever the guest sends
+HAL-NET-USER

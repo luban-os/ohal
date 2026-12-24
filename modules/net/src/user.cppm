@@ -1,0 +1,599 @@
+// openhal.net.user: a network for a guest without any right on the host. The guest's frames are answered
+// here: ARP, IPv4, ICMP echo of the gateway, DHCP, DNS, UDP and TCP; TCP is an end of its own, and what the
+// guest sends goes on ordinary connections of openkal's. Every name and every address with its port is first
+// put to the function its owner gives, and the host's own loopback is reached only where that was said.
+//
+// The network the guest sees is 10.0.2.0/24: itself at .15, the gateway at .2, names at .3.
+//
+// One thread does all of it, but for the two things openkal only waits for, opening a connection and
+// resolving a name, each on a thread of its own, at most 64 and 16 at a time. Everything held is bounded.
+// The frames given to the guest are not sent again: a card that says whether the guest had room loses none
+// (openhal 0.6 §9.16).
+export module openhal.net.user;
+
+import std;
+import openkal.conn;
+import openkal.datagram;
+import openkal.event;
+import openkal.stream;
+import openkal.timeout;
+import openkal.types;
+export import openhal.net.packet;    // the types the interface is written in
+
+export namespace openhal::net::user {
+
+using packet::Ip;
+
+// Whether the guest may look up `host` (port 0) or reach it at `port`: `host` is the name the guest resolved
+// the address from, or the address in text. Asked on the network's thread, which waits for the answer: an
+// owner that must ask a person says no now and yes when the guest tries again.
+using May = std::function<bool(std::string_view host, std::uint16_t port)>;
+// The addresses of a name. It may wait, and is called on threads of its own, which may end after the network.
+using Resolve = std::function<std::vector<Ip>(const std::string& name)>;
+// Gives the guest a frame; false when it has no room for one now, and `room` says when it has. Called on the
+// network's thread.
+using ToGuest = std::function<bool(packet::Bytes frame)>;
+
+struct Options {
+    May                       may;        // none: nothing may be reached
+    Resolve                   resolve;    // none: the host's own resolver
+    std::map<std::string, Ip> names;      // answered from here, asking neither the host nor `may`
+    bool                      loopback { false };    // the host's loopback is reached as the gateway's address
+    std::uint16_t             mtu { 1500 };
+};
+
+inline constexpr Ip          kGuest = packet::ip(10, 0, 2, 15), kGateway = packet::ip(10, 0, 2, 2), kNames = packet::ip(10, 0, 2, 3);
+inline constexpr packet::Mac kGatewayAddress {0x52, 0x54, 0x00, 0x12, 0x35, 0x02};
+
+class Network {
+public:
+    Network(Options options, ToGuest to_guest);
+    Network(const Network&) = delete;
+    ~Network();
+
+    // A frame the guest sent, from any context; dropped where too many wait already.
+    void from_guest(packet::Bytes frame);
+    // The guest, which had no room, has some again.
+    void room();
+
+private:
+    class Stack;
+    std::unique_ptr<Stack> stack_;
+};
+
+}  // namespace openhal::net::user
+
+// What one system's unit (src/native/) provides: its resolver.
+namespace openhal::net::user::native {
+
+std::vector<Ip> resolve(const std::string& name);
+
+}  // namespace openhal::net::user::native
+
+module :private;
+
+namespace openhal::net::user {
+
+namespace {
+
+constexpr std::size_t   kMostFrames = 1024;      // from the guest and for it, waiting
+constexpr std::size_t   kMostConnections = 256, kMostConnecting = 64, kMostFlows = 64, kMostResolving = 16, kMostNamed = 4096;
+constexpr std::size_t   kBuffer = 65535;         // what a connection holds for the host, and the window it offers
+constexpr std::size_t   kReadAhead = 64;         // frames waiting for the guest before the host is read no further
+constexpr std::uint64_t kMailTag = 0;            // a connection's tags begin at 256
+constexpr std::uint64_t kRead = 1, kWrite = 2;
+constexpr auto          kFlowIdle = std::chrono::seconds(60);
+// openkal has no datagram a queue waits for, so a flow is asked: at once after it was used, then ever rarer.
+constexpr auto          kPollSoonest = std::chrono::milliseconds(2), kPollRarest = std::chrono::milliseconds(64);
+
+using Clock = std::chrono::steady_clock;
+
+// What other threads hand the network's: run there, in order. It outlives the network, so that a thread that
+// ends late finds it closed.
+struct Mail {
+    std::mutex                        mutex;
+    bool                              open { true };
+    kal_event                         queue {};
+    std::deque<std::function<void()>> letters;
+    std::size_t                       frames { 0 };
+
+    void post(std::function<void()> letter, bool frame = false) {
+        const std::scoped_lock held{mutex};
+        if (!open || (frame && frames >= kMostFrames)) return;
+        frames += frame;
+        letters.push_back(std::move(letter));
+        if (letters.size() == 1) kal_event_post(queue, kMailTag);    // the reader takes them all
+    }
+};
+
+// A connection a thread opened, released unless the network took it.
+struct Opened {
+    kal_conn conn {};
+    int      condition { kal_err_closed };
+    bool     taken { false };
+    ~Opened() {
+        if (condition == kal_ok && !taken) kal::conn::close(conn);
+    }
+};
+
+kal_endpoint endpoint(Ip address, std::uint16_t port) {
+    kal_endpoint e{};
+    for (int i = 0; i < 4; ++i) e.addr[i] = static_cast<kal_u8>(address >> (24 - 8 * i));
+    e.addr_len = 4;
+    e.port = port;
+    return e;
+}
+
+struct Key {
+    std::uint16_t guest_port { 0 };
+    Ip            destination { 0 };
+    std::uint16_t port { 0 };
+    auto operator<=>(const Key&) const = default;
+};
+
+struct Connection {
+    std::uint64_t id { 0 };
+    Key           key;
+    kal_conn      conn {};
+    bool          connected { false }, dead { false };
+    std::uint32_t acknowledged { 0 }, next { 0 }, expected { 0 };    // ours acknowledged and sent; the guest's next
+    std::uint16_t window { 0 }, mss { 536 };
+    std::vector<std::byte> to_host, writing, from_host;
+    std::array<std::byte, 16384> received;
+    bool reading { false }, writing_now { false };
+    bool guest_closed { false }, shut { false }, host_ended { false }, closed { false };    // the last: our FIN sent
+
+    Connection() = default;
+    Connection(const Connection&) = delete;
+    ~Connection() {
+        if (connected) kal::conn::close(conn);
+    }
+    std::uint16_t offered() const { return static_cast<std::uint16_t>(kBuffer - std::min(kBuffer, to_host.size() + writing.size())); }
+    kal_stream stream() const { return kal::conn::stream_of(conn); }
+};
+
+struct Flow {
+    kal_datagram              socket {};
+    Ip                        reached { 0 };
+    Clock::time_point         used, due;
+    std::chrono::milliseconds interval { kPollSoonest };
+};
+
+}  // namespace
+
+class Network::Stack {
+public:
+    Stack(Options options, ToGuest to_guest) : options_(std::move(options)), to_guest_(std::move(to_guest)), mail_(std::make_shared<Mail>()) {
+        if (!options_.resolve) options_.resolve = native::resolve;
+        if (kal_event_open(&mail_->queue) != kal_ok) return;    // no queue: the guest's frames find nobody
+        thread_ = std::thread([this] { run(); });
+    }
+
+    ~Stack() {
+        mail_->post([this] { quit_ = true; });
+        if (thread_.joinable()) thread_.join();
+        std::deque<std::function<void()>> unread;
+        {
+            const std::scoped_lock held{mail_->mutex};
+            mail_->open = false;
+            unread.swap(mail_->letters);
+        }
+        if (mail_->queue.h) kal::event::close(mail_->queue);
+    }
+
+    void from_guest(packet::Bytes frame) {
+        if (frame.size() > static_cast<std::size_t>(options_.mtu) + 18) return;
+        mail_->post([this, copy = packet::Frame(frame.begin(), frame.end())] { frame_in(copy); }, true);
+    }
+    void room() {
+        mail_->post([] {});
+    }
+
+private:
+    // ── the thread ──────────────────────────────────────────────────
+
+    void run() {
+        while (!quit_) {
+            for (const auto& [id, connection] : connections_) pump(*connection);
+            const bool sent = send_out();    // what was sent leaves room to read more: go round again
+            reap();
+            wait(sent ? std::optional(std::chrono::milliseconds(0))
+                 : flows_.empty() ? std::nullopt : std::optional<std::chrono::milliseconds>(kPollSoonest));
+            poll_flows();
+        }
+        // Everything submitted is taken back before its memory goes.
+        for (const auto& [id, connection] : connections_) kill(*connection);
+        const auto until = Clock::now() + std::chrono::seconds(2);
+        while (!connections_.empty() && Clock::now() < until) {
+            reap();
+            wait(std::chrono::milliseconds(10));
+        }
+        for (const auto& [key, flow] : flows_) kal_close(kal_handle{kal::kind::datagram, flow.socket.h});
+        flows_.clear();
+    }
+
+    // Waits for what comes next, without a bound where none is given.
+    void wait(std::optional<std::chrono::milliseconds> at_most) {
+        std::array<kal_completion, 16> done;
+        done.fill(kal::event::blank());
+        const auto count = kal_event_wait(mail_->queue, done.data(), done.size(),
+                                          at_most ? static_cast<kal_u64>(std::chrono::nanoseconds(*at_most).count()) : kal::event::forever);
+        std::deque<std::function<void()>> letters;
+        {
+            const std::scoped_lock held{mail_->mutex};
+            letters.swap(mail_->letters);
+            mail_->frames = 0;
+        }
+        for (const auto& letter : letters) letter();
+        for (std::int64_t i = 0; i < count; ++i)
+            if (done[static_cast<std::size_t>(i)].tag != kMailTag) completed(done[static_cast<std::size_t>(i)]);
+    }
+
+    // ── frames ──────────────────────────────────────────────────────
+
+    void push(packet::Frame frame) {
+        if (out_.size() < kMostFrames) out_.push_back(std::move(frame));
+    }
+    bool send_out() {
+        bool sent = false;
+        for (; !out_.empty() && to_guest_(out_.front()); out_.pop_front()) sent = true;
+        return sent;
+    }
+    void reply(Ip from, std::uint8_t protocol, packet::Bytes body) {
+        push(packet::ip_frame(guest_, kGatewayAddress, from, kGuest, protocol, body));
+    }
+
+    void frame_in(const packet::Frame& frame) {
+        const auto ethernet = packet::ethernet(frame);
+        if (!ethernet || (ethernet->destination != kGatewayAddress && !(ethernet->destination[0] & 1))) return;
+        guest_ = ethernet->source;
+        if (ethernet->type == packet::kArp) {
+            const auto arp = packet::arp(ethernet->payload);
+            if (arp && arp->operation == 1 && (arp->target_ip == kGateway || arp->target_ip == kNames))
+                push(packet::arp_answer(*arp, kGatewayAddress));
+            return;
+        }
+        if (ethernet->type != packet::kIpv4) return;
+        const auto ip = packet::ipv4(ethernet->payload);
+        if (!ip) return;
+        if (ip->protocol == packet::kUdp) {
+            if (const auto datagram = packet::udp(*ip)) udp_in(*ip, *datagram);
+            return;
+        }
+        if (ip->source != kGuest) return;    // nobody else is on this network
+        if (ip->protocol == packet::kTcp) {
+            if (const auto segment = packet::tcp(*ip)) tcp_in(*ip, *segment);
+        } else if (ip->protocol == packet::kIcmp && (ip->destination == kGateway || ip->destination == kNames)
+                   && ip->payload.size() >= 8 && ip->payload[0] == std::byte{8}) {
+            reply(ip->destination, packet::kIcmp, packet::echo_reply(ip->payload));
+        }
+    }
+
+    // ── what may be reached ─────────────────────────────────────────
+
+    // The host's address a guest's destination stands for; nothing for what is no destination.
+    std::optional<Ip> reached(Ip destination) const {
+        if (destination == kGateway) return options_.loopback ? std::optional(packet::ip(127, 0, 0, 1)) : std::nullopt;
+        const auto first = destination >> 24;
+        const bool own = (destination & 0xffffff00u) == (kGateway & 0xffffff00u);
+        if (own || first == 0 || first == 127 || first >= 224) return std::nullopt;
+        return destination;
+    }
+
+    bool allowed(Ip destination, Ip host, std::uint16_t port) const {
+        if (!options_.may) return false;
+        const auto named = names_.find(destination);
+        if (named == names_.end()) return options_.may(packet::text(host), port);
+        return std::ranges::any_of(named->second, [&](const std::string& name) { return options_.may(name, port); });
+    }
+
+    // ── DHCP and DNS ────────────────────────────────────────────────
+
+    void udp_in(const packet::Ipv4& ip, const packet::Datagram& datagram) {
+        if (datagram.destination_port == 67) return dhcp_in(datagram.payload);
+        if (ip.source != kGuest) return;
+        if (ip.destination == kNames && datagram.destination_port == 53) return dns_in(datagram);
+        flow_out(ip, datagram);
+    }
+
+    void dhcp_in(packet::Bytes payload) {
+        const auto asked = packet::dhcp(payload);
+        if (!asked || (asked->type != 1 && asked->type != 3)) return;
+        const packet::Lease lease{.yours = kGuest, .server = kGateway, .mask = packet::ip(255, 255, 255, 0),
+                                  .router = kGateway, .dns = kNames, .mtu = options_.mtu};
+        const auto answer = packet::dhcp_answer(*asked, asked->type == 1 ? 2 : 5, lease);
+        const auto everyone = packet::ip(255, 255, 255, 255);
+        push(packet::ip_frame(asked->client, kGatewayAddress, kGateway, everyone, packet::kUdp,
+                              packet::datagram(kGateway, everyone, 67, 68, answer)));
+    }
+
+    void answer_dns(const packet::Query& query, std::uint16_t port, std::uint8_t code, std::span<const Ip> addresses) {
+        const auto answer = packet::dns_answer(query, code, addresses);
+        reply(kNames, packet::kUdp, packet::datagram(kNames, kGuest, 53, port, answer));
+    }
+
+    // The addresses the guest is told, and remembered as those of the name.
+    std::vector<Ip> told(const std::string& name, std::span<const Ip> found) {
+        std::vector<Ip> out;
+        for (auto address : found) {
+            if (address >> 24 == 127) {
+                if (!options_.loopback) continue;
+                address = kGateway;
+            }
+            if (address >> 24 == 0) continue;
+            out.push_back(address);
+            if (names_.size() >= kMostNamed && !names_.contains(address)) names_.erase(names_.begin());
+            auto& names = names_[address];
+            if (names.size() < 16) names.insert(name);
+        }
+        return out;
+    }
+
+    void dns_in(const packet::Datagram& datagram) {
+        const auto query = packet::dns(datagram.payload);
+        if (!query) return;
+        const auto port = datagram.source_port;
+        if (const auto given = options_.names.find(query->name); given != options_.names.end())
+            return answer_dns(*query, port, 0, told(query->name, {&given->second, 1}));
+        if (!options_.may || !options_.may(query->name, 0)) return answer_dns(*query, port, 5, {});    // refused
+        if (query->type != 1) return answer_dns(*query, port, 0, {});    // no address of any other kind here
+        if (resolving_ >= kMostResolving) return;    // the guest asks again
+        ++resolving_;
+        std::thread([this, mail = mail_, resolve = options_.resolve, query = *query, port] {
+            auto found = resolve(query.name);
+            mail->post([this, query, port, found = std::move(found)] {
+                --resolving_;
+                if (found.empty()) return answer_dns(query, port, 3, {});    // no such name
+                answer_dns(query, port, 0, told(query.name, found));
+            });
+        }).detach();
+    }
+
+    // ── UDP ─────────────────────────────────────────────────────────
+
+    void flow_out(const packet::Ipv4& ip, const packet::Datagram& datagram) {
+        const Key key{datagram.source_port, ip.destination, datagram.destination_port};
+        auto at = flows_.find(key);
+        if (at == flows_.end()) {
+            const auto host = reached(ip.destination);
+            if (!host || !allowed(ip.destination, *host, datagram.destination_port))
+                return reply(kGateway, packet::kIcmp, packet::unreachable(ip));
+            if (flows_.size() >= kMostFlows) close_flow(std::ranges::min_element(flows_, {}, [](const auto& f) { return f.second.used; }));
+            Flow flow{.reached = *host};
+            if (kal_datagram_open(nullptr, &flow.socket) != kal_ok) return;
+            at = flows_.emplace(key, flow).first;
+        }
+        at->second.used = at->second.due = Clock::now();
+        at->second.interval = kPollSoonest;
+        const auto to = endpoint(at->second.reached, datagram.destination_port);
+        kal_datagram_send_to(at->second.socket, datagram.payload.data(), datagram.payload.size(), &to);
+    }
+
+    void close_flow(std::map<Key, Flow>::iterator flow) {
+        kal_close(kal_handle{kal::kind::datagram, flow->second.socket.h});
+        flows_.erase(flow);
+    }
+
+    // What has arrived for a flow from where it was sent.
+    void receive_flow(const Key& key, Flow& flow) {
+        std::array<std::byte, 65535> bytes;
+        const auto expected = endpoint(flow.reached, key.port);
+        for (int i = 0; i < 16; ++i) {
+            kal_endpoint from{};
+            // The shortest bound there is: zero would be no bound at all.
+            const auto n = kal_timeout_recv_from(flow.socket, bytes.data(), bytes.size(), &from, 1);
+            if (n < 0) return;
+            if (from.addr_len != 4 || from.port != expected.port || !std::ranges::equal(std::span(from.addr, 4), std::span(expected.addr, 4)))
+                continue;
+            if (static_cast<std::size_t>(n) + 28 > options_.mtu) continue;    // the guest takes no fragments from here
+            flow.used = Clock::now();
+            flow.interval = kPollSoonest;
+            reply(key.destination, packet::kUdp,
+                  packet::datagram(key.destination, kGuest, key.port, key.guest_port, std::span(bytes).first(static_cast<std::size_t>(n))));
+        }
+    }
+
+    void poll_flows() {
+        const auto now = Clock::now();
+        for (auto at = flows_.begin(); at != flows_.end();) {
+            auto& flow = at->second;
+            if (now >= flow.due) {
+                receive_flow(at->first, flow);
+                flow.due = now + flow.interval;
+                flow.interval = std::min(flow.interval * 2, kPollRarest);
+            }
+            const auto next = std::next(at);
+            if (now - flow.used > kFlowIdle) close_flow(at);
+            at = next;
+        }
+    }
+
+    // ── TCP ─────────────────────────────────────────────────────────
+
+    void send_segment(const Key& key, std::uint32_t sequence, std::uint32_t acknowledged, std::uint8_t flags, std::uint16_t window,
+                      packet::Bytes payload = {}) {
+        packet::Segment header{.source_port = key.port, .destination_port = key.guest_port, .sequence = sequence,
+                               .acknowledged = acknowledged, .flags = flags, .window = window};
+        if (flags & packet::kSyn) header.mss = static_cast<std::uint16_t>(options_.mtu - 40);
+        reply(key.destination, packet::kTcp, packet::segment(key.destination, kGuest, header, payload));
+    }
+    void emit(Connection& c, std::uint8_t flags, packet::Bytes payload = {}) {
+        send_segment(c.key, c.next, c.expected, flags, c.offered(), payload);
+        c.next += static_cast<std::uint32_t>(payload.size()) + ((flags & (packet::kSyn | packet::kFin)) ? 1 : 0);
+    }
+
+    // A reset for a segment that has no connection here.
+    void refuse(const Key& key, const packet::Segment& s) {
+        if (s.flags & packet::kAck) return send_segment(key, s.acknowledged, 0, packet::kRst, 0);
+        const auto length = static_cast<std::uint32_t>(s.payload.size()) + ((s.flags & packet::kSyn) ? 1 : 0) + ((s.flags & packet::kFin) ? 1 : 0);
+        send_segment(key, 0, s.sequence + length, packet::kRst | packet::kAck, 0);
+    }
+
+    void kill(Connection& c) {
+        if (c.dead) return;
+        c.dead = true;
+        if (c.reading) kal_event_cancel(mail_->queue, c.id | kRead);
+        if (c.writing_now) kal_event_cancel(mail_->queue, c.id | kWrite);
+        keys_.erase(c.key);
+    }
+    void reset(Connection& c) {
+        emit(c, packet::kRst | packet::kAck);
+        kill(c);
+    }
+    void reap() {
+        std::erase_if(connections_, [](const auto& entry) {
+            const auto& c = *entry.second;
+            return c.dead && !c.reading && !c.writing_now;
+        });
+    }
+
+    void open(const Key& key, const packet::Segment& s) {
+        const auto host = reached(key.destination);
+        if (!host || connections_.size() >= kMostConnections || connecting_ >= kMostConnecting || !allowed(key.destination, *host, key.port))
+            return refuse(key, s);
+        auto connection = std::make_unique<Connection>();
+        connection->id = ++last_id_ << 8;
+        connection->key = key;
+        connection->expected = s.sequence + 1;
+        connection->next = connection->acknowledged = static_cast<std::uint32_t>(random_());
+        connection->window = s.window;
+        connection->mss = std::clamp<std::uint16_t>(s.mss.value_or(536), 64, static_cast<std::uint16_t>(options_.mtu - 40));
+        const auto id = connection->id;
+        keys_[key] = id;
+        connections_[id] = std::move(connection);
+        ++connecting_;
+        std::thread([this, mail = mail_, id, to = endpoint(*host, key.port)] {
+            auto opened = std::make_shared<Opened>();
+            const kal_place at = kal::conn::at(to);
+            opened->condition = kal_conn_open(kal::conn::stream.bits, &at, &opened->conn);
+            mail->post([this, id, opened] { connected(id, *opened); });
+        }).detach();
+    }
+
+    void connected(std::uint64_t id, Opened& opened) {
+        --connecting_;
+        const auto at = connections_.find(id);
+        if (at == connections_.end() || at->second->dead) return;
+        auto& c = *at->second;
+        if (opened.condition != kal_ok) {    // refused, as the host was
+            send_segment(c.key, 0, c.expected, packet::kRst | packet::kAck, 0);
+            return kill(c);
+        }
+        c.conn = opened.conn;
+        opened.taken = c.connected = true;
+        emit(c, packet::kSyn | packet::kAck);
+    }
+
+    void tcp_in(const packet::Ipv4& ip, const packet::Segment& s) {
+        const Key key{s.source_port, ip.destination, s.destination_port};
+        const auto at = keys_.find(key);
+        if (at == keys_.end()) {
+            if (s.flags & packet::kRst) return;
+            if ((s.flags & (packet::kSyn | packet::kAck)) != packet::kSyn) return refuse(key, s);
+            return open(key, s);
+        }
+        auto& c = *connections_.at(at->second);
+        if (s.flags & packet::kRst) return kill(c);
+        if (s.flags & packet::kSyn) {    // sent again: our answer to it was not taken
+            if (c.connected && c.next - c.acknowledged == 1 && !c.closed)
+                send_segment(c.key, c.acknowledged, c.expected, packet::kSyn | packet::kAck, c.offered());
+            return;
+        }
+        if (!c.connected || !(s.flags & packet::kAck)) return;
+        if (s.acknowledged - c.acknowledged <= c.next - c.acknowledged) c.acknowledged = s.acknowledged;
+        c.window = s.window;
+        bool answer = !s.payload.empty() || (s.flags & packet::kFin);
+        // What of the payload is new: from the byte expected on, where the segment reaches it.
+        const std::uint32_t seen = c.expected - s.sequence;
+        if (seen < s.payload.size() && !c.guest_closed) {
+            const auto fresh = s.payload.subspan(seen);
+            const auto n = std::min<std::size_t>(fresh.size(), c.offered());
+            c.to_host.insert(c.to_host.end(), fresh.begin(), fresh.begin() + static_cast<std::ptrdiff_t>(n));
+            c.expected += static_cast<std::uint32_t>(n);
+        }
+        if ((s.flags & packet::kFin) && !c.guest_closed && s.sequence + static_cast<std::uint32_t>(s.payload.size()) == c.expected) {
+            c.guest_closed = true;
+            ++c.expected;
+        }
+        if (answer) emit(c, packet::kAck);
+    }
+
+    // Moves what can be moved, both ways.
+    void pump(Connection& c) {
+        if (c.dead || !c.connected) return;
+        if (!c.writing_now && !c.to_host.empty()) {
+            c.writing.swap(c.to_host);
+            c.to_host.clear();
+            if (kal_event_write(mail_->queue, c.stream(), c.writing.data(), c.writing.size(), c.id | kWrite) != kal_ok) return reset(c);
+            c.writing_now = true;
+        }
+        if (c.guest_closed && !c.shut && !c.writing_now && c.to_host.empty()) {
+            kal::conn::shutdown(c.conn, kal::conn::shut::write);
+            c.shut = true;
+        }
+        send_data(c);
+        if (!c.reading && !c.host_ended && c.from_host.empty() && out_.size() < kReadAhead) {
+            if (kal_event_read(mail_->queue, c.stream(), c.received.data(), c.received.size(), c.id | kRead) != kal_ok) return reset(c);
+            c.reading = true;
+        }
+        if (c.host_ended && c.from_host.empty() && !c.closed && out_.size() < kMostFrames) {
+            emit(c, packet::kFin | packet::kAck);
+            c.closed = true;
+        }
+        if (c.closed && c.shut && c.acknowledged == c.next) kill(c);
+    }
+
+    // The host's bytes, as far as the guest's window takes them.
+    void send_data(Connection& c) {
+        std::size_t sent = 0;
+        while (sent < c.from_host.size() && out_.size() < kMostFrames) {
+            const std::uint32_t outstanding = c.next - c.acknowledged;
+            if (outstanding >= c.window) break;
+            const auto n = std::min<std::size_t>({c.from_host.size() - sent, c.mss, c.window - outstanding});
+            emit(c, packet::kAck | packet::kPsh, std::span(c.from_host).subspan(sent, n));
+            sent += n;
+        }
+        c.from_host.erase(c.from_host.begin(), c.from_host.begin() + static_cast<std::ptrdiff_t>(sent));
+    }
+
+    void completed(const kal_completion& done) {
+        const auto at = connections_.find(done.tag & ~std::uint64_t{0xff});
+        if (at == connections_.end()) return;
+        auto& c = *at->second;
+        const bool read = (done.tag & 0xff) == kRead;
+        (read ? c.reading : c.writing_now) = false;
+        if (c.dead) return;
+        if (done.result < 0) return reset(c);
+        if (!read) {
+            const bool was_full = c.offered() < c.mss;
+            c.writing.clear();
+            if (was_full) emit(c, packet::kAck);    // the window opened
+        } else if (done.result == 0) {
+            c.host_ended = true;
+        } else {
+            c.from_host.insert(c.from_host.end(), c.received.begin(), c.received.begin() + static_cast<std::ptrdiff_t>(done.result));
+        }
+    }
+
+    Options                                              options_;
+    ToGuest                                              to_guest_;
+    std::shared_ptr<Mail>                                mail_;
+    std::thread                                          thread_;
+    bool                                                 quit_ { false };
+    packet::Mac                                          guest_ {};
+    std::deque<packet::Frame>                            out_;
+    std::map<std::uint64_t, std::unique_ptr<Connection>> connections_;
+    std::map<Key, std::uint64_t>                         keys_;    // of those not dead
+    std::map<Key, Flow>                                  flows_;
+    std::map<Ip, std::set<std::string>>                  names_;    // what each address was resolved from
+    std::size_t                                          connecting_ { 0 }, resolving_ { 0 };
+    std::uint64_t                                        last_id_ { 0 };
+    std::mt19937                                         random_ { std::random_device{}() };
+};
+
+Network::Network(Options options, ToGuest to_guest) : stack_(std::make_unique<Stack>(std::move(options), std::move(to_guest))) {}
+Network::~Network() = default;
+void Network::from_guest(packet::Bytes frame) { stack_->from_guest(frame); }
+void Network::room() { stack_->room(); }
+
+}  // namespace openhal::net::user
