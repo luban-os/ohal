@@ -33,6 +33,13 @@ std::string failed(std::string_view what, hv_return_t result) {
     return std::format("{}: Hypervisor.framework answers {:#x}", what, static_cast<std::uint32_t>(result));
 }
 
+// Why no virtual machine can be had, for the person who asked: the framework's common answer said as what it
+// means.
+std::string none(hv_return_t result) {
+    if (result != HV_UNSUPPORTED) return failed("this Mac gives no virtual machine", result);
+    return "this Mac gives no virtual machine: neither it, nor the virtual machine it is, has one to give (HV_UNSUPPORTED)";
+}
+
 // Nothing allowed: no file, no network, no program. What is open stays open.
 std::expected<void, std::string> confine() {
     char* error = nullptr;
@@ -297,14 +304,14 @@ std::expected<std::unique_ptr<provider::Host>, std::string> open_host() {
         return std::unexpected("this system has no interrupt controller for a virtual machine: macOS 15 or later is needed");
     }
     std::uint32_t bits = 0, processors = 0;
-    if (const auto r = ::hv_vm_config_get_max_ipa_size(&bits); r != HV_SUCCESS) return std::unexpected(failed("no virtual machine here", r));
+    if (const auto r = ::hv_vm_config_get_max_ipa_size(&bits); r != HV_SUCCESS) return std::unexpected(none(r));
     const auto config = ::hv_vm_config_create();
     ::hv_vm_config_set_ipa_size(config, bits);
     const auto made = ::hv_vm_create(config);
     ::os_release(config);
     if (made == HV_DENIED)
         return std::unexpected(failed("the program is not signed with com.apple.security.hypervisor (tools/sign-macos.sh)", made));
-    if (made != HV_SUCCESS) return std::unexpected(failed("this Mac gives no virtual machine", made));
+    if (made != HV_SUCCESS) return std::unexpected(none(made));
     if (const auto r = ::hv_vm_get_max_vcpu_count(&processors); r != HV_SUCCESS) return std::unexpected(failed("hv_vm_get_max_vcpu_count", r));
     std::uint64_t memory = 0;
     std::size_t length = sizeof memory;
