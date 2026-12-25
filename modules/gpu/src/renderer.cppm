@@ -130,15 +130,16 @@ constexpr const char* kImport = "VK_EXT_external_memory_host";    // how a drive
 constexpr auto        kHost   = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
 constexpr VkMemoryPropertyFlags kSeen = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 
-// Fills the functions `get` knows, by any of a command's names.
+// Fills the functions of a level `get` knows, by any of a command's names.
 template <class Get>
-void fill(venus::Functions& vk, Get get) {
+void fill(venus::Functions& vk, Get get, std::initializer_list<venus::Level> levels) {
     static const auto names = [] {
         std::unordered_multimap<std::int32_t, const char*> by_number;
         for (const auto& n : venus::kNames) by_number.emplace(n.number, n.name);
         return by_number;
     }();
     vk.each([&](std::int32_t number, auto& function) {
+        if (!std::ranges::contains(levels, venus::kLevel<std::remove_reference_t<decltype(function)>>)) return;
         const auto [begin, end] = names.equal_range(number);
         for (auto at = begin; at != end && !function; ++at)
             function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(get(at->second));
@@ -186,7 +187,7 @@ template <class C> constexpr bool starts(std::string_view with) {
 
 std::expected<std::shared_ptr<Renderer>, std::string> Renderer::open(Get get, Say say) {
     std::shared_ptr<Renderer> made(new Renderer(get, std::move(say)));
-    fill(made->first_, [&](const char* name) { return get(nullptr, name); });
+    fill(made->first_, [&](const char* name) { return get(nullptr, name); }, {venus::Level::none});
     if (made->first_.vkEnumerateInstanceVersion) made->first_.vkEnumerateInstanceVersion(&made->version_);
     if (!made->first_.vkCreateInstance || made->version_ < VK_API_VERSION_1_1)
         return std::unexpected("this system has no Vulkan 1.1");
@@ -482,8 +483,12 @@ std::shared_ptr<Side> Renderer::side_of(VkInstance instance, VkPhysicalDevice ca
     auto side      = std::make_shared<Side>();
     side->instance = instance;
     side->card     = card;
-    const auto get_device = device ? reinterpret_cast<PFN_vkGetDeviceProcAddr>(get_(instance, "vkGetDeviceProcAddr")) : nullptr;
-    fill(side->vk, [&](const char* name) { return get_device ? get_device(device, name) : get_(instance, name); });
+    const auto of_instance = [&](const char* name) { return get_(instance, name); };
+    if (device) {
+        const auto get = reinterpret_cast<PFN_vkGetDeviceProcAddr>(get_(instance, "vkGetDeviceProcAddr"));
+        fill(side->vk, [&](const char* name) { return get(device, name); }, {venus::Level::device});
+    }
+    else fill(side->vk, of_instance, {venus::Level::instance});
     return side;
 }
 
@@ -518,7 +523,7 @@ std::optional<Types> Renderer::types_of(const Side& side, VkPhysicalDevice card)
     const auto takes      = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(get_device(device, "vkGetMemoryHostPointerPropertiesEXT"));
     VkMemoryHostPointerPropertiesEXT pointer{.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
     if (takes && takes(device, kHost, page, &pointer) != VK_SUCCESS) pointer.memoryTypeBits = 0;
-    side.vk.vkDestroyDevice(device, nullptr);
+    reinterpret_cast<PFN_vkDestroyDevice>(get_device(device, "vkDestroyDevice"))(device, nullptr);
 
     VkPhysicalDeviceMemoryProperties real{};
     side.vk.vkGetPhysicalDeviceMemoryProperties(card, &real);

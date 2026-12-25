@@ -1,6 +1,4 @@
 // openhal.gpu.provider: the conversation of openhal §11 with the program that uses the cards.
-module;
-#include <vulkan/vulkan_core.h>
 export module openhal.gpu.provider;
 
 import std;
@@ -19,6 +17,7 @@ int program();
 module :private;
 
 import openhal.gpu;
+import openhal.gpu.loader;
 import openhal.gpu.memory;
 import openhal.gpu.renderer;
 import openkal.conn;
@@ -67,7 +66,7 @@ int serve(std::uintptr_t handle) {
         kal_conn_send(connection, &out, &sent);    // a program that has gone is found out at the next receive
         if (std::holds_alternative<Ended>(message)) kal_conn_shutdown(connection, static_cast<int>(kal::conn::shut::read));    // which this ends
     };
-    const auto renderer = Renderer::open(vkGetInstanceProcAddr, say);
+    const auto renderer = loader().and_then([&](auto get) { return Renderer::open(get, say); });
     if (!renderer) {
         say(Refused{{renderer.error()}});
         return 1;
