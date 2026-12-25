@@ -1,0 +1,18 @@
+# openhal.client: a program's side of the providers of openhal (§5, §6): displays drawn upon, sound played and recorded. Over
+# openkal alone, so also part of an image.
+[package]
+namespace   = "openhal"
+name        = "client"
+version     = "0.1.0"
+description = "A program's side of openhal's providers: displays and their pictures, sound that is played and recorded"
+license     = "Apache-2.0"
+
+[targets.client]
+kind = "lib"
+
+[dependencies]
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "21cf4cd24ef107c0f5acaf4a0f12dadcc9ceb737" }
+openhal.link     = { path = "../link" }
+
+[build]
+sources = ["src/*.cppm"]

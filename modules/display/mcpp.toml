@@ -1,0 +1,53 @@
+# openhal.display: displays, windows and input, given over a connection (openhal 0.7 §6). The library is the conversation and
+# the displays in memory, over openkal alone; the program `openhal-display` has the system's: windows, or a screen of its own.
+[package]
+namespace   = "openhal"
+name        = "display"
+version     = "0.1.0"
+description = "Displays and input for programs that reach no window system and no screen: windows of the system, its screens, or memory"
+license     = "Apache-2.0"
+
+[targets.display]
+kind = "lib"
+
+[targets.openhal-display]
+kind = "bin"
+main = "src/main.cpp"
+required_features = ["program"]
+
+# The system's own displays: windows by SDL, and a machine's monitors on Linux. A program that only talks to a provider, or
+# has displays in memory, takes neither (`default-features = false`); one for a machine takes `monitors` alone.
+[features]
+default  = ["windows", "monitors"]
+program  = { sources = ["src/system.cppm", "src/native/program.cpp"] }
+windows  = { implies = ["program"], sources = ["src/native/sdl.cpp"], defines = ["OPENHAL_DISPLAY_WINDOWS"] }
+monitors = { implies = ["program"], sources = ["src/native/evdev.cppm", "src/native/evdev.cpp", "src/native/drm.cpp"], defines = ["OPENHAL_DISPLAY_MONITORS"] }
+
+[feature-deps.windows]
+compat.sdl3 = "3.4.18"
+mcpplibs.os = "0.4.24"
+
+[dependencies]
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "21cf4cd24ef107c0f5acaf4a0f12dadcc9ceb737" }
+openhal.link     = { path = "../link" }
+mcpplibs.openkal = ">=0.27.1, <0.28.0"
+
+[target.linux.dependencies]
+mcpplibs.openkal-linux = ">=0.28.6, <0.29.0"
+[target.macos.dependencies]
+mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
+[target.windows.dependencies]
+mcpplibs.openkal-windows = ">=0.24.3, <0.25.0"
+
+[build]
+sources = ["src/provider.cppm", "src/headless.cppm"]
+
+[dev-dependencies]
+openlifa.openhal-conformance = { git = "https://github.com/openlifa/openhal.git", rev = "21cf4cd24ef107c0f5acaf4a0f12dadcc9ceb737" }
+mcpplibs.mtest = "0.11.6"
+openhal.client = { path = "../client" }
+compat.sdl3    = "3.4.18"
+
+[test]
+programs = "directory"
+discover = ["tests/**/*.cpp"]

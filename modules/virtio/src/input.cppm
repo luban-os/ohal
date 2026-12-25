@@ -4,7 +4,7 @@
 export module openhal.virtio.input;
 
 import std;
-import openhal.device;
+import openhal.machine;
 import openhal.virtio;
 
 export namespace openhal::virtio {
@@ -18,7 +18,7 @@ public:
 
     // Gives the guest one report, ended for it; false when it has no room for the whole of it now. One
     // longer than its queue holds at all is dropped: there is no waiting for that.
-    bool give(std::span<const device::InputEvent> report);
+    bool give(std::span<const machine::InputEvent> report);
 
 private:
     void configure(std::uint64_t offset, std::span<const std::byte> from) override;
@@ -102,7 +102,7 @@ void Input::answer() {
         }
     } else if (select == kAxis && std::ranges::contains(codes(kind_, kAbsolute), std::uint16_t{which})) {
         size = 20;    // least, most, fuzz, flat, resolution
-        put32(into.subspan(4), static_cast<std::uint32_t>(which == kSlot ? kContacts - 1 : which == kContact ? 0xffff : device::kAxisMost));
+        put32(into.subspan(4), static_cast<std::uint32_t>(which == kSlot ? kContacts - 1 : which == kContact ? 0xffff : machine::kAxisMost));
     }
     config_[2] = static_cast<std::byte>(size);
 }
@@ -118,7 +118,7 @@ void Input::reset() {
     given_room_ = false;
 }
 
-bool Input::give(std::span<const device::InputEvent> report) {
+bool Input::give(std::span<const machine::InputEvent> report) {
     const std::scoped_lock held{guard_};
     if (capacity(kEvents) && report.size() >= capacity(kEvents)) return true;
     const auto needed = static_cast<std::uint32_t>(report.size() + 1);
@@ -129,7 +129,7 @@ bool Input::give(std::span<const device::InputEvent> report) {
     for (std::size_t i = 0; i < needed; ++i) {
         const auto chain = take(kEvents);
         if (!chain) break;    // the queue cannot be followed: the device has stopped
-        const auto event = i < report.size() ? report[i] : device::InputEvent{kSync, 0, 0};
+        const auto event = i < report.size() ? report[i] : machine::InputEvent{kSync, 0, 0};
         std::array<std::byte, 8> bytes;
         put16(bytes, event.type);
         put16(std::span(bytes).subspan(2), event.code);

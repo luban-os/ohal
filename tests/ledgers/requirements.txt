@@ -10,17 +10,29 @@ HAL-GRANT-WHOLE
 # source passes the conformance check
 HAL-DEVICES
 
-# a desktop runs on a virtual display (luban enter <n> --display virtual[=WxH@S]): an opensal
-# provider nobody sees that keeps the picture, paces the frames, takes the desktop's size, role
-# and clipboard, hands the picture out as PNG and gives input steps as the events a window gives
-# (openhal 0.3 §6; design 2026-10-24 §4.2)
-LUBAN-DISPLAY-VIRTUAL
+# a provider and its user are the two ends of one connection: a message arrives whole with its handles, memory is mapped by
+# both, a provider is started or met, and one that is missing or silent is said to be (openhal 0.7 §3.5 to §3.12)
+HAL-LINK
 
-# a desktop's frames go by reference through memory both sides map -- a machine's ivshmem device
-# (its BAR mapped in the guest through sysfs, the file behind it on the host), a desktop's frames
-# file bound into its sandbox -- only the rectangle and the offset crossing the channel (opensal
-# 0.7 Region); without it, frames go on the channel as before (design 2026-10-24 §5.4, J57)
-LUBAN-MACHINE-SHARED-FRAMES
+# displays and input are given over a connection to a program that reaches none: every way to have them passes openhal's
+# check, a part that was not given is not there, and what does not fit ends the conversation with its reason (openhal 0.7 §6, §7)
+HAL-DISPLAY
+
+# `openhal-display` gives windows of the system on Linux, macOS and Windows: their size, keys, text, clipboard and files are a
+# person's, and a user is told where there are none (openhal 0.7 §6)
+HAL-DISPLAY-WINDOWS
+
+# sound is played and recorded for a program over a connection and through a ring both map: in the order it was put, as loud as
+# it was asked, with what was lacked counted, on endpoints that come and go (openhal 0.7 §5)
+HAL-AUDIO
+
+# `openhal-audio` has the system's sound: several streams of any form at once, on its default endpoint or a named one, and
+# recording at the pace it is recorded at; a system without sound is said to be one (openhal 0.7 §5)
+HAL-AUDIO-SYSTEM
+
+# where a system does not share its sound device out, streams of any rate, any channels and both kinds of sample are heard
+# together on it: a tone stays as loud as it was with everything else 60 dB beneath, and a sum stays within what there is
+HAL-AUDIO-MIX
 
 # openhal's devices as virtio: console, random source, control channel as a named port, over one checked queue
 HAL-VIRTIO-DEVICES
@@ -37,9 +49,19 @@ HAL-VIRTIO-BLOCK
 # guest are given by a call that says whether there was room (openhal 0.6 §9.16)
 HAL-VIRTIO-NET
 
-# a block device's disk is a file as it is, or a file only read with what is written kept in a second one,
-# which a later opening finds again
+# a machine's disk lies in a file as it is, or in the room of what was written to it and upon others: both ways pass openhal's
+# check, hold the same after the same, and know the disk beneath by its identity (openhal 0.7 §9.15)
 HAL-DISK
+
+# what a flush answered with success is there after the power was lost at any later write; what cannot be written is said
+HAL-DISK-DURABLE
+
+# a disk in a file may come from anybody: a header or a table that lies is refused, and reaches nothing outside of the file
+HAL-DISK-UNTRUSTED
+
+# the format is a part of qcow2 version 3: other tools read what is made here, and what they make in that part is read here
+# (docs/disk-format.md; needs qemu-img)
+HAL-DISK-FORMAT
 
 # what the guest writes is untrusted: a queue that cannot be followed stops the device until it is reset, and
 # random input neither fails nor reaches outside the guest's memory

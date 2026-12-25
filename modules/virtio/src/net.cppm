@@ -4,7 +4,7 @@
 export module openhal.virtio.net;
 
 import std;
-import openhal.device;
+import openhal.machine;
 import openhal.virtio;
 
 export namespace openhal::virtio {
@@ -15,7 +15,7 @@ public:
 
     // `send` takes each frame the guest sends; `room` is called when a guest that had no room for a frame
     // gives some.
-    Net(const Address& address, device::SendFrame send, std::function<void()> room = {}, std::uint16_t mtu = 1500);
+    Net(const Address& address, machine::SendFrame send, std::function<void()> room = {}, std::uint16_t mtu = 1500);
 
     // Gives the guest a frame; false when it has no room for one now. One longer than it can be is dropped.
     bool receive(std::span<const std::byte> frame);
@@ -24,7 +24,7 @@ private:
     void serve(std::uint32_t queue) override;
     void after() override;
 
-    device::SendFrame                   send_;
+    machine::SendFrame                   send_;
     std::function<void()>               room_;
     std::size_t                         longest_;    // of a frame: the MTU, its header and a VLAN tag
     std::vector<std::vector<std::byte>> sent_;       // taken from the guest and not yet given
@@ -46,7 +46,7 @@ constexpr std::uint64_t kMtu = 1ull << 3, kMac = 1ull << 5, kStatus = 1ull << 16
 
 }  // namespace
 
-Net::Net(const Address& address, device::SendFrame send, std::function<void()> room, std::uint16_t mtu)
+Net::Net(const Address& address, machine::SendFrame send, std::function<void()> room, std::uint16_t mtu)
     : Mmio("network", 1, 2, kMtu | kMac | kStatus), send_(std::move(send)), room_(std::move(room)), longest_(mtu + kEthernet + kTag) {
     config_.resize(12);
     std::ranges::transform(address, config_.begin(), [](std::uint8_t b) { return static_cast<std::byte>(b); });

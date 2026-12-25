@@ -4,7 +4,8 @@
 export module openhal.virtio.block;
 
 import std;
-import openhal.device;
+import openhal.disk;
+import openhal.machine;
 import openhal.virtio;
 
 export namespace openhal::virtio {
@@ -13,17 +14,17 @@ class Block final : public Submitting {
 public:
     // A disk of `bytes` bytes (its whole sectors), asked through `move`; the guest reads `name`, at most
     // 20 bytes, as its identity.
-    Block(std::uint64_t bytes, bool read_only, device::Move move, std::string_view name = "ohal");
+    Block(std::uint64_t bytes, bool read_only, machine::Move move, std::string_view name = "ohal");
     // A disk that answers where it is asked.
-    template <device::Disk D>
+    template <disk::Disk D>
     Block(D& disk, bool read_only, std::string_view name = "ohal") : Block(disk.size(), read_only, asking(disk), name) {}
     ~Block() override { abandon(); }
 
     // A disk that answers where it is asked, as a `Move`: for an owner that asks it on a context of its own.
-    template <device::Disk D>
-    static device::Move asking(D& disk) {
-        return [&disk](const device::Transfer& t, device::Moved moved) {
-            using Kind = device::Transfer::Kind;
+    template <disk::Disk D>
+    static machine::Move asking(D& disk) {
+        return [&disk](const machine::Transfer& t, machine::Moved moved) {
+            using Kind = machine::Transfer::Kind;
             switch (t.kind) {
                 case Kind::read:    return moved(disk.read(t.offset, t.data));
                 case Kind::write:   return moved(disk.write(t.offset, t.data));
@@ -43,7 +44,7 @@ private:
 
     std::uint64_t sectors_;
     bool          read_only_;
-    device::Move  move_;
+    machine::Move  move_;
     std::string   name_;
 };
 
@@ -84,18 +85,18 @@ std::uint64_t features(bool read_only) {
 // A transfer the disk has, with the bytes of it.
 class Block::Sectors final : public Block::Request {
 public:
-    Sectors(device::Move move, device::Transfer::Kind kind, std::uint64_t offset, std::uint64_t length, std::size_t held)
+    Sectors(machine::Move move, machine::Transfer::Kind kind, std::uint64_t offset, std::uint64_t length, std::size_t held)
         : data(held), move_(std::move(move)), kind_(kind), offset_(offset), length_(length) {}
     std::size_t bytes() const override { return data.size(); }
     void submit(std::function<void(std::size_t)> done) override {
-        const bool moves = kind_ == device::Transfer::Kind::read || kind_ == device::Transfer::Kind::write;
+        const bool moves = kind_ == machine::Transfer::Kind::read || kind_ == machine::Transfer::Kind::write;
         move_({kind_, offset_, length_, moves ? std::span(data) : std::span<std::byte>{}},
               [done = std::move(done)](bool ok) { done(ok); });
     }
     std::uint32_t deliver(const Chain& chain, std::size_t ok) override {
         const std::size_t room = length(chain.writable) - 1;    // the status is the last byte
         std::size_t written = 0;
-        if (ok && kind_ == device::Transfer::Kind::read) written = scatter(chain, 0, std::span(data).first(std::min(room, data.size())));
+        if (ok && kind_ == machine::Transfer::Kind::read) written = scatter(chain, 0, std::span(data).first(std::min(room, data.size())));
         const std::array<std::byte, 1> status{static_cast<std::byte>(ok ? kOk : kIoError)};
         scatter(chain, room, status);
         return static_cast<std::uint32_t>(written + 1);
@@ -104,12 +105,12 @@ public:
     std::vector<std::byte> data;
 
 private:
-    device::Move           move_;
-    device::Transfer::Kind kind_;
+    machine::Move           move_;
+    machine::Transfer::Kind kind_;
     std::uint64_t          offset_, length_;
 };
 
-Block::Block(std::uint64_t bytes, bool read_only, device::Move move, std::string_view name)
+Block::Block(std::uint64_t bytes, bool read_only, machine::Move move, std::string_view name)
     : Submitting("block", 2, 1, features(read_only)), sectors_(bytes / kSector), read_only_(read_only), move_(std::move(move)),
       name_(name.substr(0, 20)) {
     config_.resize(60);
@@ -144,7 +145,7 @@ std::shared_ptr<Block::Request> Block::prepare(std::uint32_t queue, const Chain&
     }
     const auto type = static_cast<std::uint32_t>(little(std::span(header).first(4)));
     const std::uint64_t sector = little(std::span(header).subspan(8, 8));
-    using Kind = device::Transfer::Kind;
+    using Kind = machine::Transfer::Kind;
 
     // Whether `count` sectors from `from` lie in the disk.
     const auto inside = [this](std::uint64_t from, std::uint64_t count) { return from <= sectors_ && count <= sectors_ - from; };

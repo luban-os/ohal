@@ -3,8 +3,9 @@
 import std;
 import mcpplibs.mtest;
 import openhal.conformance;
-import openhal.conformance.device;
-import openhal.device;
+import openhal.conformance.machine;
+import openhal.disk;
+import openhal.machine;
 import openhal.virtio;
 import openhal.virtio.block;
 import openhal.virtio.harness;
@@ -27,12 +28,12 @@ struct Held {
         for (std::size_t i = 0; i < size; ++i) bytes[i] = static_cast<std::byte>(i / 512 + 1);
     }
     std::uint64_t size() const { return bytes.size(); }
-    bool read(std::uint64_t at, device::MutableBytes into) {
+    bool read(std::uint64_t at, machine::MutableBytes into) {
         ++calls;
         std::ranges::copy_n(bytes.begin() + static_cast<std::ptrdiff_t>(at), static_cast<std::ptrdiff_t>(into.size()), into.begin());
         return true;
     }
-    bool write(std::uint64_t at, device::Bytes from) {
+    bool write(std::uint64_t at, machine::Bytes from) {
         ++calls;
         std::ranges::copy(from, bytes.begin() + static_cast<std::ptrdiff_t>(at));
         return true;
@@ -40,7 +41,7 @@ struct Held {
     bool flush() { ++calls; ++flushes; return true; }
     bool discard(std::uint64_t at, std::uint64_t length) { ++calls; discarded.emplace_back(at, length); return true; }
 };
-static_assert(device::Disk<Held>);
+static_assert(disk::Disk<Held>);
 
 void header(Guest& guest, std::uint32_t type, std::uint64_t sector) {
     guest.put(kHeader, type, 4);
@@ -160,9 +161,9 @@ UTest Virtio__ABlockDeviceAsksItsDiskOnlyWhatItHas{"Virtio.ABlockDeviceAsksItsDi
 }};
 
 UTest Virtio__ABlockRequestIsAnsweredFromAnyContext{"Virtio.ABlockRequestIsAnsweredFromAnyContext", tag{"virtio"}, clause{"HAL-VIRTIO-BLOCK"}, [] {
-    struct Asked { device::Transfer transfer; device::Moved moved; };
+    struct Asked { machine::Transfer transfer; machine::Moved moved; };
     std::vector<Asked> asked;
-    auto block = std::make_unique<virtio::Block>(64 * 512, false, device::Move([&](const device::Transfer& t, device::Moved m) {
+    auto block = std::make_unique<virtio::Block>(64 * 512, false, machine::Move([&](const machine::Transfer& t, machine::Moved m) {
         asked.push_back({t, std::move(m)});
     }));
     Guest guest(*block);
@@ -212,7 +213,7 @@ UTest Virtio__RandomInputOfABlockDeviceNeitherFailsNorReachesOutside{"Virtio.Ran
     Held disk(256 * 512);
     std::uint64_t beyond = 0;
     std::vector<std::function<void()>> later;
-    virtio::Block block(disk.size(), false, device::Move([&](const device::Transfer& t, device::Moved moved) {
+    virtio::Block block(disk.size(), false, machine::Move([&](const machine::Transfer& t, machine::Moved moved) {
         beyond += t.offset > disk.size() || t.length > disk.size() - t.offset;
         const bool ok = random() % 8 != 0;
         if (random() % 2) moved(ok);
@@ -268,8 +269,8 @@ UTest Virtio__ABlockRequestMovesSixteenMebibytesAtMost{"Virtio.ABlockRequestMove
     }
     // Zeroes are written from memory of the device's own, so they have the same bound; letting go moves
     // nothing, and its bound is the one the device says.
-    std::vector<std::pair<device::Transfer::Kind, std::uint64_t>> asked;
-    virtio::Block large(std::uint64_t{4} << 30, false, device::Move([&](const device::Transfer& t, device::Moved moved) {
+    std::vector<std::pair<machine::Transfer::Kind, std::uint64_t>> asked;
+    virtio::Block large(std::uint64_t{4} << 30, false, machine::Move([&](const machine::Transfer& t, machine::Moved moved) {
         asked.emplace_back(t.kind, t.length);
         moved(true);
     }));

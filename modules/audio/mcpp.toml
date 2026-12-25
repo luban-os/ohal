@@ -1,0 +1,50 @@
+# openhal.audio: sound, played and recorded for a program over a connection (openhal 0.7 §5). The library is the conversation,
+# and sound nobody hears, over openkal alone; the program `openhal-audio` has the system's.
+[package]
+namespace   = "openhal"
+name        = "audio"
+version     = "0.1.0"
+description = "Sound for programs that reach no sound system: played and recorded by the system's own, or by nobody"
+license     = "Apache-2.0"
+
+[targets.audio]
+kind = "lib"
+
+[targets.openhal-audio]
+kind = "bin"
+main = "src/main.cpp"
+required_features = ["program"]
+
+# The system's own sound: a sound server's and the kernel's devices, and Core Audio and WASAPI by SDL. A program that only talks to a
+# provider, or has sound in memory, takes neither (`default-features = false`); one for a machine takes `program` alone.
+[features]
+default = ["program", "sdl"]
+program = { sources = ["src/system.cppm", "src/native/native.cppm", "src/native/alsa.cpp", "src/native/program.cpp"] }
+sdl     = { implies = ["program"], sources = ["src/native/sdl.cpp"], defines = ["OPENHAL_AUDIO_SDL"] }
+
+[feature-deps.sdl]
+compat.sdl3 = "3.4.18"
+
+[dependencies]
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "21cf4cd24ef107c0f5acaf4a0f12dadcc9ceb737" }
+openhal.link     = { path = "../link" }
+mcpplibs.openkal = ">=0.27.1, <0.28.0"
+
+[target.linux.dependencies]
+mcpplibs.openkal-linux = ">=0.28.6, <0.29.0"
+[target.macos.dependencies]
+mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
+[target.windows.dependencies]
+mcpplibs.openkal-windows = ">=0.24.3, <0.25.0"
+
+[build]
+sources = ["src/provider.cppm", "src/headless.cppm", "src/mix.cppm", "src/server.cppm"]
+
+[dev-dependencies]
+openlifa.openhal-conformance = { git = "https://github.com/openlifa/openhal.git", rev = "21cf4cd24ef107c0f5acaf4a0f12dadcc9ceb737" }
+mcpplibs.mtest = "0.11.6"
+openhal.client = { path = "../client" }
+
+[test]
+programs = "directory"
+discover = ["tests/*.cpp"]

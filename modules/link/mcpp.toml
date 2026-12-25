@@ -1,0 +1,34 @@
+# openhal.link: the connection a provider and its user have (openhal §3), for both sides of it: messages with handles, memory
+# both map, a provider started or met, and what a conversation is for every class of devices. Over openkal alone, so also
+# part of an image.
+[package]
+namespace   = "openhal"
+name        = "link"
+version     = "0.1.0"
+description = "The connection between a device's provider and its user: messages with handles, shared memory, starting or meeting a provider"
+license     = "Apache-2.0"
+
+[targets.link]
+kind = "lib"
+
+[dependencies]
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "21cf4cd24ef107c0f5acaf4a0f12dadcc9ceb737" }
+mcpplibs.openkal = ">=0.27.1, <0.28.0"
+mcpplibs.os      = "0.4.24"
+
+[target.linux.dependencies]
+mcpplibs.openkal-linux = ">=0.28.6, <0.29.0"
+[target.macos.dependencies]
+mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
+[target.windows.dependencies]
+mcpplibs.openkal-windows = ">=0.24.3, <0.25.0"
+
+[build]
+sources = ["src/*.cppm"]
+
+[dev-dependencies]
+mcpplibs.mtest = "0.11.6"
+
+[test]
+programs = "directory"
+discover = ["tests/*.cpp"]

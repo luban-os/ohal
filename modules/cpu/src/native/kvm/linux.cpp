@@ -79,7 +79,7 @@ bool give_up_files() {
 // of signals, those to this process's own threads. Everything else answers "not permitted". For every thread.
 bool give_up_calls(std::uint32_t audit) {
     static constexpr std::array kAllowed{
-        SYS_read, SYS_write, SYS_readv, SYS_writev, SYS_close, SYS_sendmsg, SYS_recvmsg, SYS_mmap, SYS_munmap,
+        SYS_read, SYS_write, SYS_readv, SYS_writev, SYS_close, SYS_sendmsg, SYS_recvmsg, SYS_mmap, SYS_munmap, SYS_fstat,
         SYS_mprotect, SYS_mremap, SYS_madvise, SYS_brk, SYS_futex, SYS_rt_sigreturn, SYS_rt_sigprocmask,
         SYS_rt_sigaction, SYS_gettid, SYS_getpid, SYS_exit, SYS_exit_group, SYS_eventfd2,
         SYS_sched_yield, SYS_clock_gettime, SYS_clock_nanosleep, SYS_nanosleep, SYS_restart_syscall, SYS_getsockopt};
@@ -172,12 +172,33 @@ public:
         return registers_.share(shared);
     }
 
+    std::expected<void, std::string> place(std::uint64_t address, std::span<std::byte> memory) override {
+        std::uint32_t slot = kFirstPlaced;
+        while (std::ranges::contains(placed_ | std::views::values, slot)) ++slot;
+        if (const auto r = region(slot, address, memory, memory.size()); !r) return r;
+        placed_.emplace(address, slot);
+        return {};
+    }
+    std::expected<void, std::string> withdraw(std::uint64_t address, std::span<std::byte> memory) override {
+        const auto gone = region(placed_.at(address), address, memory, 0);
+        if (gone) placed_.erase(address);
+        return gone;
+    }
+
     void run() override { processors_.run(); }
     void pause() override { processors_.pause(); }
     void answer(const Answer& answer) override { processors_.answer(answer); }
     bool stop() override { return processors_.stop(); }
 
 private:
+    // The memory of the slots a machine begins with, and those after them.
+    static constexpr std::uint32_t kFirstPlaced = 2;
+    std::expected<void, std::string> region(std::uint32_t slot, std::uint64_t address, std::span<std::byte> memory, std::uint64_t bytes) const {
+        kvm_userspace_memory_region r{slot, 0, address, bytes, reinterpret_cast<std::uint64_t>(memory.data())};
+        if (::ioctl(vm_, KVM_SET_USER_MEMORY_REGION, &r) != 0) return std::unexpected(failed("KVM_SET_USER_MEMORY_REGION"));
+        return {};
+    }
+
     void port_access(std::uint32_t index, kvm_run& run) {
         auto* data = reinterpret_cast<std::uint8_t*>(&run) + run.io.data_offset;
         const bool write = run.io.direction == KVM_EXIT_IO_OUT;
@@ -232,6 +253,7 @@ private:
     int                    run_bytes_;
     arch::Machine          architecture_;
     provider::Registers    registers_;
+    std::map<std::uint64_t, std::uint32_t> placed_;    // the slot of what lies at an address
     std::vector<Vcpu>      vcpus_;          // made before their threads are
     provider::Processors   processors_;
 };
@@ -250,8 +272,7 @@ std::expected<void, std::vector<std::string>> Kvm::create(const Create& create, 
     for (std::uint32_t slot = 0; slot < regions.size(); ++slot) {
         const auto [guest, bytes, offset] = regions[slot];
         if (bytes == 0) continue;
-        kvm_userspace_memory_region region{slot, 0, guest, bytes, reinterpret_cast<std::uint64_t>(memory.data() + offset)};
-        if (::ioctl(vm, KVM_SET_USER_MEMORY_REGION, &region) != 0) return why(failed("KVM_SET_USER_MEMORY_REGION"));
+        if (const auto r = region(slot, guest, memory.subspan(offset), bytes); !r) return why(r.error());
     }
     for (std::uint32_t i = 0; i < create.processors; ++i) {
         Vcpu p;

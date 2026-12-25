@@ -1,0 +1,327 @@
+// openhal.link: the connection a provider and its user have (openhal §3.5, §3.9, §3.11), for both sides of it.
+//
+// A message is bytes and handles, delivered whole. What is large lies in memory both sides map. Neither side believes the
+// other: a message of the wrong size, a handle of another kind and a file shorter than was said are answers and no faults.
+export module openhal.link;
+
+import std;
+import openhal.wire;
+export import openkal.types;
+
+export namespace openhal::link {
+
+// An openkal handle this one owns.
+class Held {
+public:
+    Held() = default;
+    explicit Held(kal_handle handle) : handle_{handle} {}
+    Held(Held&& other) noexcept : handle_{std::exchange(other.handle_, {})} {}
+    Held& operator=(Held&& other) noexcept {
+        std::swap(handle_, other.handle_);
+        return *this;
+    }
+    ~Held();
+
+    explicit operator bool() const { return handle_.h != 0; }
+    kal_handle get() const { return handle_; }
+    kal_handle release() { return std::exchange(handle_, {}); }
+    // openkal's number of the file or the directory it is, or 0.
+    std::uintptr_t file() const;
+    std::uintptr_t directory() const;
+
+private:
+    kal_handle handle_ {};
+};
+
+// Memory two programs map: a file with no name. What the other side writes there it may change at any time.
+class Shared {
+public:
+    // What such a memory's length is a multiple of here.
+    static std::uint64_t unit();
+    static std::expected<std::shared_ptr<Shared>, std::string> make(std::uint64_t bytes);
+    // The file is not kept. `writes` is false for a side that only looks.
+    static std::expected<std::shared_ptr<Shared>, std::string> map(const Held& file, std::uint64_t bytes, bool writes = true);
+    ~Shared();
+    Shared(const Shared&) = delete;
+    Shared& operator=(const Shared&) = delete;
+
+    std::span<std::byte> bytes() const { return bytes_; }
+    // The file of one that was made here, to be sent; it stays this one's.
+    const Held& file() const { return file_; }
+
+private:
+    Shared(std::span<std::byte> bytes, Held file) : bytes_{bytes}, file_{std::move(file)} {}
+    std::span<std::byte> bytes_;
+    Held                 file_;
+};
+
+struct Received {
+    std::vector<std::byte> bytes;
+    std::vector<Held>      handles;
+};
+
+// One end of a connection. Any thread sends; one receives.
+class End {
+public:
+    static constexpr std::size_t kMostBytes = wire::kMaxMessage, kMostHandles = wire::kMostHandles;
+
+    explicit End(std::uintptr_t connection) : connection_{connection} {}
+    ~End();
+    End(const End&) = delete;
+    End& operator=(const End&) = delete;
+
+    // The two ends of a new one.
+    static std::expected<std::pair<std::shared_ptr<End>, std::shared_ptr<End>>, std::string> pair();
+    // The one this program was started with as its input, or none.
+    static std::shared_ptr<End> given();
+
+    // False when the other side is gone. The handles stay the caller's.
+    bool send(std::span<const std::byte> bytes, std::span<const Held> handles = {});
+    // Waits for the next; none when the other side is gone, or `shut` was called.
+    std::optional<Received> receive();
+    // Whoever receives is let go, and nothing more is received.
+    void shut();
+    std::uintptr_t handle() const { return connection_; }
+
+private:
+    std::uintptr_t connection_;
+    std::mutex     sending_;
+};
+
+// What a connection says, and that it has ended, gathered on a thread of its own, so that one who waits for several things
+// waits for all of them. `woken` is called after each, from that thread.
+class Inbox {
+public:
+    Inbox(std::shared_ptr<End> end, std::function<void()> woken = {});
+    ~Inbox();    // lets the connection go
+    Inbox(const Inbox&) = delete;
+    Inbox& operator=(const Inbox&) = delete;
+
+    // The next that has come; none when there is none now.
+    std::optional<Received> next();
+    // Waits for one, at most so long; none when the time has passed or the other side is gone.
+    std::optional<Received> wait(std::chrono::nanoseconds most);
+    // Nothing is left and nothing more comes.
+    bool over() const;
+
+private:
+    // What one side may have waiting that nobody has taken: a side that says more is read no further until some is.
+    static constexpr std::size_t kMost = 4096;
+
+    std::shared_ptr<End>        end_;
+    std::function<void()>       woken_;
+    mutable std::mutex          mutex_;
+    std::condition_variable     changed_;
+    std::deque<Received>        come_;
+    bool                        over_ { false }, leaving_ { false };
+    std::jthread                reads_;
+};
+
+// A provider that was started ends with whoever holds this.
+struct Provider {
+    std::shared_ptr<End>  end;
+    std::shared_ptr<void> program;
+};
+
+// The provider the variable names, or the program `name` beside this one or on PATH, started with a connection as its input
+// and `words`; or, where the variable says `local:<path>`, whoever listens there (openhal §3.5).
+std::expected<Provider, std::string> reach(std::string_view variable, std::string_view name, std::span<const std::string> words = {});
+// One of a connection's ends at the path `at`; the error says that nobody is there.
+std::expected<std::shared_ptr<End>, std::string> meet(std::string_view at);
+// The same of bytes that flow, for whoever listens there with words of another kind: a connection of openkal's, the caller's.
+std::expected<Held, std::string> dial(std::string_view at);
+
+}  // namespace openhal::link
+
+module :private;
+
+import mcpplibs.os.channel;
+import mcpplibs.os.env;
+import mcpplibs.os.process;
+import openkal.conn;
+import openkal.fs;
+import openkal.map;
+import openkal.memory;
+import openkal.stream;
+
+namespace openhal::link {
+
+namespace os = mcpplibs::os;
+
+Held::~Held() { if (handle_.h) kal_close(handle_); }
+std::uintptr_t Held::file() const { return handle_.kind == kal::kind::file ? handle_.h : 0; }
+std::uintptr_t Held::directory() const { return handle_.kind == kal::kind::dir ? handle_.h : 0; }
+
+std::uint64_t Shared::unit() { return std::max<std::uint64_t>(kal_memory_granularity(), 4096); }
+
+std::expected<std::shared_ptr<Shared>, std::string> Shared::map(const Held& held, std::uint64_t bytes, bool writes) {
+    kal_node_info info{};
+    info.self_size = sizeof info;
+    void* region = nullptr;
+    const kal_file file{held.file()};
+    if (!file.h || bytes == 0 || kal_fs_file_info(file, kal::fs::field::size, &info) != kal_ok || info.size < bytes)
+        return std::unexpected("the memory file is shorter than was said");
+    const auto how = writes ? kal::map::write | kal::map::shared : kal::map::shared;
+    if (kal_map_file(file, 0, static_cast<kal_uintptr>(bytes), how.bits, &region) != kal_ok) return std::unexpected("the memory file cannot be mapped");
+    return std::shared_ptr<Shared>(new Shared({static_cast<std::byte*>(region), static_cast<std::size_t>(bytes)}, {}));
+}
+
+std::expected<std::shared_ptr<Shared>, std::string> Shared::make(std::uint64_t bytes) {
+    kal_file   file{};
+    const auto how = (kal::fs::open::anonymous | kal::fs::open::read | kal::fs::open::write).bits;
+    if (kal_fs_open(kal_dir{}, nullptr, 0, how, &file) != kal_ok) return std::unexpected("no memory file can be made");
+    Held held{kal_handle{kal::kind::file, file.h}};
+    if (kal_fs_truncate(file, bytes) != kal_ok) return std::unexpected("the memory file cannot be so long");
+    auto mapped = map(held, bytes);
+    if (mapped) (*mapped)->file_ = std::move(held);
+    return mapped;
+}
+
+Shared::~Shared() { kal_map_release(bytes_.data(), bytes_.size()); }
+
+End::~End() { kal_close(kal_handle{kal::kind::conn, connection_}); }
+
+std::expected<std::pair<std::shared_ptr<End>, std::shared_ptr<End>>, std::string> End::pair() {
+    kal_conn a{}, b{};
+    if (kal_conn_pair(kal::conn::messages_with_handles.bits, &a, &b) != kal_ok) return std::unexpected("no connection can be made");
+    return std::pair{std::make_shared<End>(a.h), std::make_shared<End>(b.h)};
+}
+
+std::shared_ptr<End> End::given() {
+    kal_conn made{};
+    return kal_conn_adopt(kal_stdin(), kal::conn::messages_with_handles.bits, &made) == kal_ok ? std::make_shared<End>(made.h) : nullptr;
+}
+
+bool End::send(std::span<const std::byte> bytes, std::span<const Held> handles) {
+    std::array<kal_handle, kMostHandles> plain;
+    if (handles.size() > plain.size()) return false;
+    std::ranges::transform(handles, plain.begin(), &Held::get);
+    const kal_message out{sizeof(kal_message), const_cast<std::byte*>(bytes.data()), bytes.size(), plain.data(), handles.size()};
+    kal_uintptr       sent = 0;
+    const std::lock_guard held(sending_);
+    return kal_conn_send(kal_conn{connection_}, &out, &sent) == kal_ok;
+}
+
+std::optional<Received> End::receive() {
+    std::array<std::byte, kMostBytes>    bytes;
+    std::array<kal_handle, kMostHandles> handles{};
+    kal_message in{sizeof(kal_message), bytes.data(), bytes.size(), handles.data(), handles.size()};
+    if (kal_conn_recv(kal_conn{connection_}, &in) != kal_ok || (in.len == 0 && in.count == 0)) return std::nullopt;
+    Received r{{bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(in.len)}, {}};
+    for (std::size_t i = 0; i < in.count; ++i) r.handles.emplace_back(handles[i]);
+    return r;
+}
+
+void End::shut() { kal_conn_shutdown(kal_conn{connection_}, static_cast<int>(kal::conn::shut::both)); }
+
+Inbox::Inbox(std::shared_ptr<End> end, std::function<void()> woken) : end_{std::move(end)}, woken_{std::move(woken)} {
+    reads_ = std::jthread{[this] {
+        for (;;) {
+            auto received = end_->receive();
+            {
+                std::unique_lock held{mutex_};
+                changed_.wait(held, [&] { return come_.size() < kMost || leaving_; });
+                if (received && !leaving_) come_.push_back(std::move(*received));
+                else over_ = true;
+            }
+            changed_.notify_all();
+            if (woken_) woken_();
+            const std::lock_guard held{mutex_};
+            if (over_) return;
+        }
+    }};
+}
+
+Inbox::~Inbox() {
+    {
+        const std::lock_guard held{mutex_};
+        leaving_ = true;
+    }
+    changed_.notify_all();
+    end_->shut();
+}
+
+std::optional<Received> Inbox::next() { return wait(std::chrono::nanoseconds{0}); }
+
+std::optional<Received> Inbox::wait(std::chrono::nanoseconds most) {
+    std::optional<Received> first;
+    {
+        std::unique_lock held{mutex_};
+        const auto any = [&] { return !come_.empty() || over_; };
+        if (most.count() > 0) changed_.wait_for(held, most, any);
+        if (come_.empty()) return std::nullopt;
+        first = std::move(come_.front());
+        come_.pop_front();
+    }
+    changed_.notify_all();
+    return first;
+}
+
+bool Inbox::over() const {
+    const std::lock_guard held{mutex_};
+    return over_ && come_.empty();
+}
+
+namespace {
+
+std::expected<kal_conn, std::string> connects(std::string_view path, std::uint32_t how) {
+    const auto nobody = [&] { return std::unexpected(std::format("nobody listens at `{}`", path)); };
+    const auto cut = path.find_last_of("/\\");
+    if (cut == path.npos) return nobody();
+    const auto name = path.substr(cut + 1);
+    const auto at   = kal::fs::locate(path.data(), cut + 1);
+    const auto rest = at.rest > cut ? std::string_view{"."} : path.substr(at.rest, cut - at.rest);
+    kal_dir    in{};
+    if (at.base.h == 0 || kal_fs_open_dir(at.base, rest.data(), rest.size(), &in) != kal_ok) return nobody();
+    const auto place = kal::conn::at(in, name.data(), name.size());
+    kal_conn   made{};
+    const int  met = kal_conn_open(how, &place, &made);
+    kal::fs::close(in);
+    if (met != kal_ok) return nobody();
+    return made;
+}
+
+}  // namespace
+
+std::expected<std::shared_ptr<End>, std::string> meet(std::string_view path) {
+    return connects(path, kal::conn::messages_with_handles.bits).transform([](kal_conn c) { return std::make_shared<End>(c.h); });
+}
+
+std::expected<Held, std::string> dial(std::string_view path) {
+    return connects(path, 0).transform([](kal_conn c) { return Held{kal_handle{kal::kind::conn, c.h}}; });
+}
+
+std::expected<Provider, std::string> reach(std::string_view variable, std::string_view name, std::span<const std::string> words) {
+    constexpr std::string_view kAtAName = "local:";
+    std::filesystem::path program;
+    if (const auto* named = std::getenv(std::string(variable).c_str()); named && *named) {
+        if (std::string_view{named}.starts_with(kAtAName))
+            return meet(std::string_view{named}.substr(kAtAName.size())).transform([](auto end) { return Provider{std::move(end), nullptr}; });
+        program = named;
+    }
+    const std::array<std::string, 2> names{std::string(name), std::format("{}.exe", name)};
+    std::error_code ignored;
+    if (const auto image = os::env::image(); image && program.empty())
+        for (const auto& one : names)
+            if (auto beside = image->parent_path() / one; program.empty() && std::filesystem::exists(beside, ignored)) program = std::move(beside);
+    for (const auto& one : names)
+        if (const auto found = program.empty() ? os::env::find_executable(one) : std::nullopt) program = *found;
+    if (program.empty()) return std::unexpected(std::format("{} is neither beside this program nor on PATH", name));
+    kal_conn mine{}, theirs{};
+    if (kal_conn_pair(kal::conn::messages_with_handles.bits, &mine, &theirs) != kal_ok) return std::unexpected("no connection can be made");
+    auto end   = std::make_shared<End>(mine.h);
+    auto given = os::channel::endpoint::adopt(theirs.h);
+    os::process::spawn_options options;
+    options.program        = program;
+    options.args.assign(words.begin(), words.end());
+    options.input_channel  = &given;
+    options.out            = os::process::stdio::null;
+    options.err            = os::process::stdio::inherit;
+    options.bound_lifetime = true;
+    auto started = os::process::process::spawn(options);
+    given.close();
+    if (!started) return std::unexpected(std::format("`{}` cannot be started: {}", program.string(), started.error().message()));
+    return Provider{std::move(end), std::make_shared<os::process::process>(std::move(*started))};
+}
+
+}  // namespace openhal::link

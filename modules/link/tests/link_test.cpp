@@ -1,0 +1,83 @@
+// openhal.link: messages with handles, shared memory, and the two ways to a provider.
+import std;
+import mcpplibs.mtest;
+import openhal.link;
+
+using namespace mcpplibs::mtest;
+using namespace openhal::link;
+using namespace std::chrono_literals;
+
+namespace {
+std::vector<std::byte> bytes(std::string_view s) {
+    const auto b = std::as_bytes(std::span(s));
+    return {b.begin(), b.end()};
+}
+std::string text(std::span<const std::byte> b) { return {reinterpret_cast<const char*>(b.data()), b.size()}; }
+}  // namespace
+
+UTest Link__AMessageArrivesWholeWithMemoryBothSee{"Link.AMessageArrivesWholeWithMemoryBothSee", tag{"link"}, clause{"HAL-LINK"}, [] {
+    auto ends = End::pair();
+    expect(fatal(ends.has_value()));
+    auto [mine, theirs] = *std::move(ends);
+    auto made = Shared::make(Shared::unit() * 2);
+    expect(fatal(made.has_value()));
+    expect(mine->send(bytes("one"), std::span(&(*made)->file(), 1)));
+    expect(mine->send(bytes("two")));
+    auto first = theirs->receive();
+    expect(fatal((first && first->handles.size() == 1)));
+    expect(text(first->bytes) == "one");
+    auto seen = Shared::map(first->handles[0], Shared::unit() * 2);
+    expect(fatal(seen.has_value()));
+    (*made)->bytes()[Shared::unit()] = std::byte{7};
+    expect(std::to_integer<int>((*seen)->bytes()[Shared::unit()]) == 7);
+    expect(!Shared::map(first->handles[0], Shared::unit() * 3).has_value());    // less than was said
+    expect(!Shared::map(Held{}, 4096).has_value());
+    const auto second = theirs->receive();
+    expect((second && text(second->bytes) == "two" && second->handles.empty()));
+    mine.reset();
+    expect(!theirs->receive().has_value());
+}};
+
+UTest Link__AnInboxGathersWhatComes{"Link.AnInboxGathersWhatComes", tag{"link"}, clause{"HAL-LINK"}, [] {
+    auto ends = End::pair();
+    expect(fatal(ends.has_value()));
+    auto [mine, theirs] = *std::move(ends);
+    std::atomic<int> woken{0};
+    Inbox inbox{theirs, [&] { ++woken; }};
+    expect(!inbox.next().has_value());
+    expect(!inbox.wait(20ms).has_value());
+    for (int i = 0; i < 100; ++i) mine->send(bytes(std::to_string(i)));
+    for (int i = 0; i < 100; ++i) {
+        const auto got = inbox.wait(10s);
+        expect(fatal(got.has_value()));
+        expect(text(got->bytes) == std::to_string(i));
+    }
+    expect(!inbox.over());
+    mine.reset();
+    expect(!inbox.wait(10s).has_value());
+    expect(inbox.over());
+    expect(woken >= 101);
+}};
+
+UTest Link__AnInboxNobodyHearsEnds{"Link.AnInboxNobodyHearsEnds", tag{"link"}, clause{"HAL-LINK"}, [] {
+    auto ends = End::pair();
+    expect(fatal(ends.has_value()));
+    auto [mine, theirs] = *std::move(ends);
+    std::jthread speaks{[end = mine](std::stop_token stop) { while (!stop.stop_requested() && end->send(bytes("again"))) {} }};
+    {
+        Inbox inbox{theirs};
+        expect(inbox.wait(10s).has_value());
+    }
+    theirs.reset();
+    speaks.request_stop();
+}};
+
+UTest Link__AProviderThatIsMissingIsSaidToBe{"Link.AProviderThatIsMissingIsSaidToBe", tag{"link"}, clause{"HAL-LINK"}, [] {
+    expect(!meet("no-directory-in-this").has_value());
+    const auto met = meet((std::filesystem::temp_directory_path() / "openhal-link-nobody" / "at").string());
+    expect(fatal(!met.has_value()));
+    expect(met.error().contains("nobody listens"));
+    const auto none = reach("OPENHAL_LINK_TEST", "openhal-no-such-provider");
+    expect(fatal(!none.has_value()));
+    expect(none.error().contains("openhal-no-such-provider"));
+}};

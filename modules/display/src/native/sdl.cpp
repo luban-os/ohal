@@ -1,0 +1,979 @@
+// Displays that are windows of this system, by SDL: Win32, Cocoa and X11 from one source.
+//
+// SDL is one for a program and its windows are of the thread that started it, so one of these lives at a time and all is done on
+// the conversation's thread. While a person sizes a window some systems keep that thread; SDL then calls a watch, and the
+// conversation goes on from there.
+module;
+#define SDL_MAIN_HANDLED 1
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include "keys.h"
+
+module openhal.display.system;
+
+import std;
+import openhal.link.talk;
+import mcpplibs.os.env;
+
+namespace openhal::display {
+
+namespace {
+
+using input::Capabilities, input::Event;
+using link::now;
+using provider::Gone;
+namespace ev = input::ev;
+
+constexpr std::uint32_t    kKeyboard = 1, kPointer = 2, kTouch = 3, kPen = 4, kFirstGamepad = 5;    // devices
+constexpr std::string_view kUriList = "text/uri-list", kText = "text/plain;charset=utf-8";
+constexpr std::int32_t     kPressure = 4096, kFingers = 10;
+
+struct Freed { void operator()(void* p) const { SDL_free(p); } };
+struct Ended_with {
+    void operator()(SDL_Cursor* c) const { SDL_DestroyCursor(c); }
+    void operator()(SDL_Texture* t) const { SDL_DestroyTexture(t); }
+    void operator()(SDL_Renderer* r) const { SDL_DestroyRenderer(r); }
+    void operator()(SDL_Window* w) const { SDL_DestroyWindow(w); }
+    void operator()(SDL_Surface* s) const { SDL_DestroySurface(s); }
+};
+template <class T> using Owned = std::unique_ptr<T, Ended_with>;
+
+std::string why() {
+    const std::string_view said = SDL_GetError();
+    return said.empty() ? "SDL says no reason" : std::string(said);
+}
+
+// A key in the system's words: SDL's scancodes are the usages of a USB keyboard, and a few of its own.
+std::uint16_t evdev_of(SDL_Scancode key) {
+    if (key < std::size(kEvdevOfUsage)) return kEvdevOfUsage[key];
+    switch (key) {
+        case SDL_SCANCODE_MODE: return 100;
+        case SDL_SCANCODE_SLEEP: return 142;
+        case SDL_SCANCODE_WAKE: return 143;
+        case SDL_SCANCODE_MEDIA_PLAY: return 207;
+        case SDL_SCANCODE_MEDIA_PAUSE: return 201;
+        case SDL_SCANCODE_MEDIA_RECORD: return 167;
+        case SDL_SCANCODE_MEDIA_FAST_FORWARD: return 208;
+        case SDL_SCANCODE_MEDIA_REWIND: return 168;
+        case SDL_SCANCODE_MEDIA_NEXT_TRACK: return 163;
+        case SDL_SCANCODE_MEDIA_PREVIOUS_TRACK: return 165;
+        case SDL_SCANCODE_MEDIA_STOP: return 166;
+        case SDL_SCANCODE_MEDIA_EJECT: return 161;
+        case SDL_SCANCODE_MEDIA_PLAY_PAUSE: return 164;
+        case SDL_SCANCODE_MEDIA_SELECT: return 226;
+        case SDL_SCANCODE_AC_NEW: return 181;
+        case SDL_SCANCODE_AC_OPEN: return 134;
+        case SDL_SCANCODE_AC_CLOSE: return 206;
+        case SDL_SCANCODE_AC_EXIT: return 174;
+        case SDL_SCANCODE_AC_SAVE: return 234;
+        case SDL_SCANCODE_AC_PRINT: return 210;
+        case SDL_SCANCODE_AC_SEARCH: return 217;
+        case SDL_SCANCODE_AC_HOME: return 172;
+        case SDL_SCANCODE_AC_BACK: return 158;
+        case SDL_SCANCODE_AC_FORWARD: return 159;
+        case SDL_SCANCODE_AC_STOP: return 128;
+        case SDL_SCANCODE_AC_REFRESH: return 173;
+        case SDL_SCANCODE_AC_BOOKMARKS: return 156;
+        default: return 0;
+    }
+}
+
+constexpr std::array<std::uint16_t, SDL_GAMEPAD_BUTTON_COUNT> kGamepadButtons = [] {
+    std::array<std::uint16_t, SDL_GAMEPAD_BUTTON_COUNT> b{};
+    b[SDL_GAMEPAD_BUTTON_SOUTH] = 0x130, b[SDL_GAMEPAD_BUTTON_EAST] = 0x131, b[SDL_GAMEPAD_BUTTON_NORTH] = 0x133, b[SDL_GAMEPAD_BUTTON_WEST] = 0x134;
+    b[SDL_GAMEPAD_BUTTON_LEFT_SHOULDER] = 0x136, b[SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER] = 0x137, b[SDL_GAMEPAD_BUTTON_BACK] = 0x13a, b[SDL_GAMEPAD_BUTTON_START] = 0x13b;
+    b[SDL_GAMEPAD_BUTTON_GUIDE] = 0x13c, b[SDL_GAMEPAD_BUTTON_LEFT_STICK] = 0x13d, b[SDL_GAMEPAD_BUTTON_RIGHT_STICK] = 0x13e;
+    b[SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1] = 0x2c5, b[SDL_GAMEPAD_BUTTON_LEFT_PADDLE1] = 0x2c4, b[SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2] = 0x2c7, b[SDL_GAMEPAD_BUTTON_LEFT_PADDLE2] = 0x2c6;
+    return b;    // the cross is an axis (Linux's gamepad document), and what is left has no place in it
+}();
+
+// CSS's names.
+constexpr std::pair<std::string_view, SDL_SystemCursor> kCursors[] = {
+    {"default", SDL_SYSTEM_CURSOR_DEFAULT}, {"text", SDL_SYSTEM_CURSOR_TEXT}, {"vertical-text", SDL_SYSTEM_CURSOR_TEXT}, {"wait", SDL_SYSTEM_CURSOR_WAIT},
+    {"progress", SDL_SYSTEM_CURSOR_PROGRESS}, {"crosshair", SDL_SYSTEM_CURSOR_CROSSHAIR}, {"cell", SDL_SYSTEM_CURSOR_CROSSHAIR}, {"pointer", SDL_SYSTEM_CURSOR_POINTER},
+    {"move", SDL_SYSTEM_CURSOR_MOVE}, {"all-scroll", SDL_SYSTEM_CURSOR_MOVE}, {"grab", SDL_SYSTEM_CURSOR_MOVE}, {"grabbing", SDL_SYSTEM_CURSOR_MOVE},
+    {"not-allowed", SDL_SYSTEM_CURSOR_NOT_ALLOWED}, {"no-drop", SDL_SYSTEM_CURSOR_NOT_ALLOWED}, {"nwse-resize", SDL_SYSTEM_CURSOR_NWSE_RESIZE},
+    {"nesw-resize", SDL_SYSTEM_CURSOR_NESW_RESIZE}, {"ew-resize", SDL_SYSTEM_CURSOR_EW_RESIZE}, {"col-resize", SDL_SYSTEM_CURSOR_EW_RESIZE},
+    {"ns-resize", SDL_SYSTEM_CURSOR_NS_RESIZE}, {"row-resize", SDL_SYSTEM_CURSOR_NS_RESIZE}, {"nw-resize", SDL_SYSTEM_CURSOR_NW_RESIZE},
+    {"n-resize", SDL_SYSTEM_CURSOR_N_RESIZE}, {"ne-resize", SDL_SYSTEM_CURSOR_NE_RESIZE}, {"e-resize", SDL_SYSTEM_CURSOR_E_RESIZE},
+    {"se-resize", SDL_SYSTEM_CURSOR_SE_RESIZE}, {"s-resize", SDL_SYSTEM_CURSOR_S_RESIZE}, {"sw-resize", SDL_SYSTEM_CURSOR_SW_RESIZE}, {"w-resize", SDL_SYSTEM_CURSOR_W_RESIZE}};
+
+// Where the byte of a number of characters is, in UTF-8.
+std::uint32_t byte_of(std::string_view text, int characters) {
+    std::size_t at = 0;
+    for (; at < text.size() && characters > 0; --characters)
+        do ++at; while (at < text.size() && (static_cast<unsigned char>(text[at]) & 0xc0) == 0x80);
+    return static_cast<std::uint32_t>(at);
+}
+
+// The files a list of addresses names (RFC 2483); what is no file here is left out.
+std::vector<std::filesystem::path> files_of(std::string_view list) {
+    std::vector<std::filesystem::path> out;
+    for (const auto line : list | std::views::split('\n')) {
+        std::string_view uri{line.begin(), line.end()};
+        if (uri.ends_with('\r')) uri.remove_suffix(1);
+        constexpr std::string_view kFile = "file://";
+        if (!uri.starts_with(kFile)) continue;
+        uri.remove_prefix(kFile.size());
+        uri.remove_prefix(std::min(uri.find('/'), uri.size()));    // of this machine, or one that says so
+        std::string path;
+        for (std::size_t i = 0; i < uri.size(); ++i) {
+            unsigned value = 0;
+            if (uri[i] == '%' && i + 2 < uri.size() + 0 && std::from_chars(uri.data() + i + 1, uri.data() + i + 3, value, 16).ptr == uri.data() + i + 3) path += static_cast<char>(value), i += 2;
+            else path += uri[i];
+        }
+        if (path.size() > 2 && path[0] == '/' && path[2] == ':') path.erase(0, 1);    // `/C:/...`
+        if (!path.empty()) out.emplace_back(std::u8string(path.begin(), path.end()));
+    }
+    return out;
+}
+
+class Windows final : public Backend {
+public:
+    static Had open() {
+        if (there_) return std::unexpected("the windows are another conversation's");
+        SDL_SetMainReady();
+        // Touches and pens are told as what they are; a closed window is no end of ours.
+        for (const auto* hint : {SDL_HINT_TOUCH_MOUSE_EVENTS, SDL_HINT_PEN_MOUSE_EVENTS, SDL_HINT_PEN_TOUCH_EVENTS, SDL_HINT_MOUSE_TOUCH_EVENTS, SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE})
+            SDL_SetHint(hint, "0");
+        SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+        SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0");
+        // What SDL finds wrong with itself is written, and nobody's screen has a question about it.
+        SDL_SetAssertionHandler([](const SDL_AssertData* d, void*) {
+            std::println(std::cerr, "openhal-display: SDL does not hold `{}` in {}", d->condition, d->function);
+            return SDL_ASSERTION_ALWAYS_IGNORE;
+        }, nullptr);
+        if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return std::unexpected(std::format("no windows: {}", why()));
+        std::unique_ptr<Windows> made{new Windows};
+        // Without what tells of gamepads there are none.
+        made->gamepads_there_ = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+        made->woken_event_    = SDL_RegisterEvents(1);
+        if (made->woken_event_ == 0) return std::unexpected("SDL has no event for us");
+        return made;
+    }
+    ~Windows() override {
+        SDL_RemoveEventWatch(&Windows::watched, this);
+        SDL_ClearClipboardData();
+        windows_.clear(), dead_.clear(), gamepads_.clear(), cursors_.clear();
+        SDL_QuitSubSystem(SDL_INIT_VIDEO | (gamepads_there_ ? SDL_INIT_GAMEPAD : 0));
+        there_ = false;
+    }
+
+    std::vector<std::string> parts() const override {
+        std::vector<std::string> out;
+        for (const auto part : {part::hosted, part::pointers, part::text, part::exchange, part::drop, input::part::input, input::part::gamepad, input::part::layout}) out.emplace_back(part);
+        if (!gamepads_there_) std::erase(out, std::string(input::part::gamepad));
+        if (chooses()) out.emplace_back(part::pick);
+        return out;
+    }
+
+    void begin(Talk& talk) override {
+        talk_ = &talk;
+        const auto device = [](std::string_view id, std::string_view name) { return openhal::Device{.kind = openhal::Kind::Input, .id = std::string(id), .name = std::string(name)}; };
+        const std::vector<std::uint32_t> across{ev::abs_x, 0, input::kAxisMost, ev::abs_y, 0, input::kAxisMost};
+        talk.there(kKeyboard, device("keyboard", "the keyboards of this system"), Capabilities{.device = kKeyboard, .kinds = input::kind::keyboard});
+        talk.there(kPointer, device("pointer", "the pointer of this system"), Capabilities{.device = kPointer, .kinds = input::kind::pointer, .axes = across});
+        layout();
+        looks();
+        if (gamepads_there_) {
+            int count = 0;
+            const std::unique_ptr<SDL_JoystickID, Freed> all{SDL_GetGamepads(&count)};
+            for (int i = 0; i < count; ++i) gamepad_comes(all.get()[i]);
+        }
+        clipboard();
+        SDL_AddEventWatch(&Windows::watched, this);
+    }
+
+    void frame(std::uint32_t display, std::uint64_t number, Picture picture, std::vector<Rect> changed) override {
+        auto& w = windows_.at(display);
+        w.waits = number;
+        const auto width = static_cast<int>(picture.width), height = static_cast<int>(picture.height);
+        if (!w.texture || w.texture->w != width || w.texture->h != height) {
+            w.texture.reset(SDL_CreateTexture(w.renderer.get(), SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height));
+            if (!w.texture) return goes(display, std::format("a picture of {}x{} cannot be shown: {}", width, height, why()));
+            SDL_SetTextureScaleMode(w.texture.get(), SDL_SCALEMODE_NEAREST);
+            SDL_SetTextureBlendMode(w.texture.get(), w.framed ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+            changed = {{0, 0, width, height}};
+        }
+        for (const auto& r : changed) {
+            const SDL_Rect where{r.x, r.y, r.width, r.height};
+            SDL_UpdateTexture(w.texture.get(), &where, picture.at(r.x, r.y), static_cast<int>(picture.stride));
+        }
+        w.last = std::move(picture);
+        if (std::exchange(w.fresh, false)) SDL_ShowWindow(w.window.get());    // with something to be seen
+        draw(w);
+    }
+
+    void pointer(const Pointer& p, std::optional<Picture> picture) override {
+        auto& w = windows_.at(p.display);
+        w.cursor = nullptr, w.own_cursor.reset();
+        if (picture) {
+            // A system takes colours that are not multiplied by their opacity.
+            const Owned<SDL_Surface> surface{SDL_CreateSurface(static_cast<int>(p.width), static_cast<int>(p.height), SDL_PIXELFORMAT_ARGB8888)};
+            if (surface) {
+                for (std::uint32_t y = 0; y < p.height; ++y) {
+                    auto* const row = reinterpret_cast<std::uint32_t*>(static_cast<std::byte*>(surface->pixels) + static_cast<std::ptrdiff_t>(y) * surface->pitch);
+                    std::memcpy(row, picture->at(0, static_cast<std::int32_t>(y)), std::size_t{p.width} * 4);
+                    for (std::uint32_t x = 0; x < p.width; ++x) {
+                        const auto alpha = row[x] >> 24;
+                        if (alpha == 0 || alpha == 255) continue;
+                        const auto whole = [&](int shift) { return std::min(255u, ((row[x] >> shift & 255u) * 255u + alpha / 2) / alpha) << shift; };
+                        row[x] = alpha << 24 | whole(16) | whole(8) | whole(0);
+                    }
+                }
+                w.own_cursor.reset(SDL_CreateColorCursor(surface.get(), static_cast<int>(p.hot_x), static_cast<int>(p.hot_y)));
+                w.cursor = w.own_cursor.get();
+            }
+        } else if (!p.name.empty()) {
+            const auto at   = std::ranges::find(kCursors, p.name, &std::pair<std::string_view, SDL_SystemCursor>::first);
+            const auto kind = at == std::end(kCursors) ? SDL_SYSTEM_CURSOR_DEFAULT : at->second;
+            auto&      one  = cursors_[kind];
+            if (!one) one.reset(SDL_CreateSystemCursor(kind));
+            w.cursor = one.get();
+        }
+        if (under_ == p.display) show_pointer(w);
+    }
+
+    void set(const Set& s, std::optional<Picture> icon) override {
+        auto& w      = windows_.at(s.display);
+        auto* window = w.window.get();
+        const auto density = SDL_GetWindowPixelDensity(window);
+        const auto units   = [&](std::uint32_t pixels) { return static_cast<int>(std::lround(static_cast<float>(pixels) / (density > 0 ? density : 1.f))); };
+        SDL_SetWindowTitle(window, s.title.c_str());
+        SDL_SetWindowMinimumSize(window, units(s.least_width), units(s.least_height));
+        SDL_SetWindowMaximumSize(window, units(s.most_width), units(s.most_height));
+        if (icon) {
+            const Owned<SDL_Surface> surface{SDL_CreateSurfaceFrom(static_cast<int>(icon->width), static_cast<int>(icon->height), SDL_PIXELFORMAT_ARGB8888,
+                                                                   const_cast<std::byte*>(icon->at(0, 0)), static_cast<int>(icon->stride))};
+            if (surface) SDL_SetWindowIcon(window, surface.get());
+        }
+        const auto differs = [&](std::uint32_t flag) { return ((w.flags ^ s.flags) & flag) != 0; };
+        if (differs(is::whole_screen)) SDL_SetWindowFullscreen(window, (s.flags & is::whole_screen) != 0);
+        if (differs(is::put_away)) (s.flags & is::put_away) ? SDL_MinimizeWindow(window) : SDL_RestoreWindow(window);
+        if (differs(is::maximised)) (s.flags & is::maximised) ? SDL_MaximizeWindow(window) : SDL_RestoreWindow(window);
+        if (s.width != 0 && s.height != 0 && !(s.flags & (is::maximised | is::whole_screen))) SDL_SetWindowSize(window, units(s.width), units(s.height));
+        if (s.flags & is::before_others) SDL_RaiseWindow(window);
+        stands(w);
+    }
+
+    void told(const Message& message) override {
+        std::visit([this]<class M>(const M& m) { if constexpr (requires { does(m); }) does(m); }, message);
+    }
+
+    void wait() override {
+        dead_.clear();
+        const auto until = [&] {
+            std::optional<std::uint64_t> first;
+            for (const auto& [id, w] : windows_)
+                if (w.presented) first = std::min(first.value_or(w.presented->second), w.presented->second);
+            return first;
+        }();
+        const auto  at = now();
+        const Sint32 most = !until ? -1 : *until <= at ? 0 : static_cast<Sint32>((*until - at + 999'999) / 1'000'000);
+        SDL_Event e;
+        if (SDL_WaitEventTimeout(&e, most))
+            do happens(e); while (SDL_PollEvent(&e));
+        chosen();
+        for (auto& [id, w] : windows_)
+            if (w.presented && w.presented->second <= now()) {
+                const auto [number, when] = *std::exchange(w.presented, std::nullopt);
+                talk_->say(Shown{id, number, when});
+            }
+        // Typing was led out of all of our windows: what lies over their edge goes with it.
+        if (std::exchange(left_, false) && !SDL_GetKeyboardFocus()) dismiss({}, "another window is typed to");
+    }
+
+    void wake() override {
+        if (woken_.exchange(true)) return;
+        SDL_Event e{};
+        e.type = woken_event_;
+        if (!SDL_PushEvent(&e)) woken_ = false;
+    }
+
+private:
+    struct Window {
+        std::uint32_t                                        id { 0 }, beside { 0 }, flags { 0 };
+        bool                                                 framed { true }, fresh { true };
+        Owned<SDL_Window>                                    window;      // goes after what belongs to it
+        Owned<SDL_Renderer>                                  renderer;
+        Owned<SDL_Texture>                                   texture;
+        Display                                              is;
+        std::optional<Picture>                               last;        // what the texture holds, for when it is lost
+        std::optional<std::uint64_t>                         waits;       // a frame that nobody saw yet
+        std::optional<std::pair<std::uint64_t, std::uint64_t>> presented; // one that is seen, and from when
+        std::uint64_t                                        before { 0 };// when the last one was
+        std::vector<std::uint32_t>                           areas;
+        SDL_Cursor*                                          cursor { SDL_GetDefaultCursor() };
+        Owned<SDL_Cursor>                                    own_cursor;
+        float                                                rest_x { 0 }, rest_y { 0 };    // motion of less than a whole
+    };
+    struct Gamepad {
+        SDL_JoystickID which;
+        SDL_Gamepad*   pad;
+        std::uint32_t  id;
+        std::int32_t   cross_x { 0 }, cross_y { 0 };
+        Gamepad(SDL_JoystickID w, SDL_Gamepad* p, std::uint32_t i) : which{w}, pad{p}, id{i} {}
+        Gamepad(Gamepad&& o) noexcept : which{o.which}, pad{std::exchange(o.pad, nullptr)}, id{o.id}, cross_x{o.cross_x}, cross_y{o.cross_y} {}
+        Gamepad& operator=(Gamepad&& o) noexcept { return std::swap(which, o.which), std::swap(pad, o.pad), std::swap(id, o.id), std::swap(cross_x, o.cross_x), std::swap(cross_y, o.cross_y), *this; }
+        ~Gamepad() { if (pad) SDL_CloseGamepad(pad); }
+    };
+
+    Windows() { there_ = true; }
+
+    // ── a window ────────────────────────────────────────────────────
+
+    void does(const Open& o) {
+        const auto properties = SDL_CreateProperties();
+        const auto flag       = [&](const char* name, bool is) { SDL_SetBooleanProperty(properties, name, is); };
+        const auto number     = [&](const char* name, Sint64 v) { SDL_SetNumberProperty(properties, name, v); };
+        Window w{.id = o.display, .beside = o.beside, .framed = o.framed};
+        SDL_SetStringProperty(properties, SDL_PROP_WINDOW_CREATE_TITLE_STRING, o.title.c_str());
+        flag(SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
+        flag(SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
+        flag(SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, o.beside == 0);
+        flag(SDL_PROP_WINDOW_CREATE_BORDERLESS_BOOLEAN, !o.framed);
+        flag(SDL_PROP_WINDOW_CREATE_TRANSPARENT_BOOLEAN, !o.framed);
+        float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
+        if (const auto upon = windows_.find(o.beside); upon != windows_.end()) {
+            auto* const parent  = upon->second.window.get();
+            const auto  density = SDL_GetWindowPixelDensity(parent);
+            scale = SDL_GetWindowDisplayScale(parent) / density;
+            SDL_SetPointerProperty(properties, SDL_PROP_WINDOW_CREATE_PARENT_POINTER, parent);
+            flag(SDL_PROP_WINDOW_CREATE_MENU_BOOLEAN, true);
+            number(SDL_PROP_WINDOW_CREATE_X_NUMBER, std::lround(static_cast<float>(static_cast<std::int32_t>(o.x)) / density));
+            number(SDL_PROP_WINDOW_CREATE_Y_NUMBER, std::lround(static_cast<float>(static_cast<std::int32_t>(o.y)) / density));
+        }
+        if (!(scale > 0)) scale = 1;
+        number(SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, std::max(1l, std::lround(static_cast<float>(o.width) * scale)));
+        number(SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, std::max(1l, std::lround(static_cast<float>(o.height) * scale)));
+        w.window.reset(SDL_CreateWindowWithProperties(properties));
+        if (!w.window && !o.framed) {    // a system that shows nothing through a window
+            flag(SDL_PROP_WINDOW_CREATE_TRANSPARENT_BOOLEAN, false);
+            w.window.reset(SDL_CreateWindowWithProperties(properties));
+        }
+        if (!w.window && o.beside != 0) {        // or that has no menus: a window by itself, where the menu would be
+            int x = 0, y = 0;
+            if (const auto upon = windows_.find(o.beside); upon != windows_.end()) SDL_GetWindowPosition(upon->second.window.get(), &x, &y);
+            number(SDL_PROP_WINDOW_CREATE_X_NUMBER, x + SDL_GetNumberProperty(properties, SDL_PROP_WINDOW_CREATE_X_NUMBER, 0));
+            number(SDL_PROP_WINDOW_CREATE_Y_NUMBER, y + SDL_GetNumberProperty(properties, SDL_PROP_WINDOW_CREATE_Y_NUMBER, 0));
+            SDL_ClearProperty(properties, SDL_PROP_WINDOW_CREATE_PARENT_POINTER);
+            flag(SDL_PROP_WINDOW_CREATE_MENU_BOOLEAN, false);
+            w.window.reset(SDL_CreateWindowWithProperties(properties));
+        }
+        SDL_DestroyProperties(properties);
+        if (w.window) w.renderer.reset(SDL_CreateRenderer(w.window.get(), nullptr));
+        if (!w.renderer) return talk_->say(Gone{o.display, std::format("no window can be made: {}", why())});
+        SDL_SetNumberProperty(SDL_GetWindowProperties(w.window.get()), "openhal.display", o.display);
+        auto& there = windows_.emplace(o.display, std::move(w)).first->second;
+        there.is = {.display = o.display, .origin = Origin::hosted};
+        measured(there);
+        const auto* monitor = SDL_GetDisplayName(SDL_GetDisplayForWindow(there.window.get()));
+        talk_->there(o.display, {.kind = openhal::Kind::Display, .id = std::format("hosted-{}", o.display - kAskedFor), .name = monitor && *monitor ? monitor : "a window"}, there.is);
+        stands(there);
+    }
+
+    void does(const Shut& s) { goes(s.display, "it was shut"); }
+
+    // One goes, and what lies beside it before it. The window itself goes when nothing of SDL's is at work upon it.
+    void goes(std::uint32_t id, std::string_view reason) {
+        std::vector<std::uint32_t> upon;
+        for (const auto& [other, w] : windows_)
+            if (w.beside == id) upon.push_back(other);
+        for (const auto other : upon) goes(other, reason);
+        auto node = windows_.extract(id);
+        if (!node) return;
+        SDL_HideWindow(node.mapped().window.get());
+        if (under_ == id) {
+            talk_->let_go(kPointer, now());
+            talk_->over(kPointer, 0, now());
+            under_ = 0;
+        }
+        dead_.push_back(std::move(node.mapped()));
+        talk_->say(Gone{id, std::string(reason)});
+    }
+    // All that lies beside another goes, but for `stays` and what those lie upon.
+    void dismiss(std::set<std::uint32_t> stays, std::string_view reason) {
+        std::vector<std::uint32_t> go;
+        for (const auto& [id, w] : windows_)
+            if (w.beside != 0 && !stays.contains(id)) go.push_back(id);
+        for (const auto id : go) goes(id, reason);
+    }
+
+    // Its size in pixels, its density, and how often the monitor it is on shows a picture; whether that is other than it was.
+    bool measured(Window& w) {
+        auto* const window = w.window.get();
+        int         width = 0, height = 0;
+        SDL_GetWindowSizeInPixels(window, &width, &height);
+        const auto* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+        auto        is   = w.is;
+        is.density = static_cast<std::uint32_t>(std::clamp(std::lround(SDL_GetWindowDisplayScale(window) * float(kDensity)), 60l, 600l));
+        is.mode    = Mode{static_cast<std::uint32_t>(std::max(width, 1)), static_cast<std::uint32_t>(std::max(height, 1)),
+                          mode && mode->refresh_rate > 0 ? static_cast<std::uint32_t>(std::lround(mode->refresh_rate * 1000)) : 60000u}.packed();
+        is.modes   = {is.mode};
+        const bool other = is.mode != w.is.mode || is.density != w.is.density;
+        w.is = std::move(is);
+        return other;
+    }
+    void sized(Window& w) {
+        if (measured(w)) talk_->say(w.is);
+    }
+
+    void stands(Window& w) {
+        const auto     f = SDL_GetWindowFlags(w.window.get());
+        std::uint32_t flags = 0;
+        if (f & SDL_WINDOW_INPUT_FOCUS) flags |= is::typed_to;
+        if (f & SDL_WINDOW_MAXIMIZED) flags |= is::maximised;
+        if (f & SDL_WINDOW_FULLSCREEN) flags |= is::whole_screen;
+        if (f & SDL_WINDOW_MINIMIZED) flags |= is::put_away;
+        if (w.fresh || !(f & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED))) flags |= is::seen;
+        if (std::exchange(w.flags, flags) == flags) return;
+        talk_->say(display::State{w.id, flags});
+        if (w.waits && flags & is::seen) draw(w);
+    }
+
+    void draw(Window& w) {
+        if (!(w.flags & is::seen) || w.fresh) return;
+        auto* const r = w.renderer.get();
+        SDL_SetRenderDrawColor(r, 0, 0, 0, w.framed ? 255 : 0);
+        SDL_RenderClear(r);
+        if (w.texture) {
+            const SDL_FRect where{0, 0, static_cast<float>(w.texture->w), static_cast<float>(w.texture->h)};
+            SDL_RenderTexture(r, w.texture.get(), nullptr, &where);
+        }
+        SDL_RenderPresent(r);
+        if (!w.waits) return;
+        // It is told when the monitor shows its next picture, so that nobody draws faster than can be seen.
+        const auto period = 1'000'000'000'000ull / std::max(Mode::of(w.is.mode).refresh, 1000u);
+        w.before    = std::max<std::uint64_t>(now(), w.before + period);
+        w.presented = {*std::exchange(w.waits, std::nullopt), w.before};
+    }
+
+    void does(const Areas& a) {
+        auto& w = windows_.at(a.display);
+        w.areas = a.areas;
+        SDL_SetWindowHitTest(w.window.get(), w.areas.empty() ? nullptr : &Windows::touched, &w);
+    }
+    static SDL_HitTestResult SDLCALL touched(SDL_Window* window, const SDL_Point* at, void* of) {
+        const auto& w       = *static_cast<const Window*>(of);
+        const auto  density = SDL_GetWindowPixelDensity(window);
+        const auto  x = static_cast<std::int32_t>(static_cast<float>(at->x) * density), y = static_cast<std::int32_t>(static_cast<float>(at->y) * density);
+        for (std::size_t i = 0; i + 5 <= w.areas.size(); i += 5) {
+            const auto in = rects_of(std::span(w.areas).subspan(i + 1, 4)).front();
+            if (x < in.x || y < in.y || x >= in.x + in.width || y >= in.y + in.height) continue;
+            const auto what = w.areas[i];
+            // Its own buttons a user presses itself.
+            return what == area::move ? SDL_HITTEST_DRAGGABLE : what <= area::left ? static_cast<SDL_HitTestResult>(SDL_HITTEST_RESIZE_TOPLEFT + (what - area::top_left)) : SDL_HITTEST_NORMAL;
+        }
+        return SDL_HITTEST_NORMAL;
+    }
+    void does(const Menu& m) {
+        auto* const window  = windows_.at(m.display).window.get();
+        const auto  density = SDL_GetWindowPixelDensity(window);
+        SDL_ShowWindowSystemMenu(window, static_cast<int>(static_cast<float>(m.x) / density), static_cast<int>(static_cast<float>(m.y) / density));
+    }
+    void does(const Hold& h) {
+        auto* const window = windows_.at(h.display).window.get();
+        SDL_SetWindowRelativeMouseMode(window, h.pointer);
+        SDL_SetWindowKeyboardGrab(window, h.keys);
+    }
+
+    // ── what passes between the two systems ─────────────────────────
+
+    void does(const Typing& t) {
+        auto* const window = windows_.at(t.display).window.get();
+        if (!t.wanted) return void(SDL_StopTextInput(window));
+        const auto density = SDL_GetWindowPixelDensity(window);
+        const auto units   = [&](std::uint32_t v) { return static_cast<int>(static_cast<float>(static_cast<std::int32_t>(v)) / density); };
+        const SDL_Rect where{units(t.x), units(t.y), std::max(units(t.width), 1), std::max(units(t.height), 1)};
+        SDL_SetTextInputArea(window, &where, 0);
+        if (SDL_TextInputActive(window)) return;
+        const auto properties = SDL_CreateProperties();
+        const auto type = t.purpose == Purpose::secret ? SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_HIDDEN
+                        : t.purpose == Purpose::number ? SDL_TEXTINPUT_TYPE_NUMBER
+                        : t.purpose == Purpose::address ? SDL_TEXTINPUT_TYPE_TEXT_EMAIL : SDL_TEXTINPUT_TYPE_TEXT;
+        SDL_SetNumberProperty(properties, SDL_PROP_TEXTINPUT_TYPE_NUMBER, type);
+        SDL_SetBooleanProperty(properties, SDL_PROP_TEXTINPUT_MULTILINE_BOOLEAN, t.purpose == Purpose::lines);
+        SDL_StartTextInputWithProperties(window, properties);
+        SDL_DestroyProperties(properties);
+    }
+
+    // What the system's clipboard holds, where that is not our user's.
+    void clipboard() {
+        std::size_t count = 0;
+        const std::unique_ptr<char*, Freed> types{SDL_GetClipboardMimeTypes(&count)};
+        Offer offer{.place = Place::clipboard, .number = clipboard_ = ++numbers_};
+        for (std::size_t i = 0; types && i < count; ++i) offer.types.emplace_back(types.get()[i]);
+        if (offer.types.empty() && SDL_HasClipboardText()) offer.types.emplace_back(kText);
+        talk_->say(offer);
+    }
+    void does(const Offer& o) {
+        users_ = o.number;
+        std::vector<const char*> types;
+        for (const auto& t : o.types) types.push_back(t.c_str());
+        if (types.empty()) return void(SDL_ClearClipboardData());
+        SDL_SetClipboardData(&Windows::pasted, nullptr, this, types.data(), types.size());
+    }
+    // Another program wants what our user has: it is asked for, and waited for.
+    static const void* SDLCALL pasted(void* of, const char* type, std::size_t* size) {
+        auto& self = *static_cast<Windows*>(of);
+        *size = 0;
+        if (!type) return nullptr;
+        self.given_ = self.talk_->ask(self.users_, type, std::chrono::seconds{3}).value_or(std::vector<std::byte>{});
+        *size = self.given_.size();
+        return self.given_.data();
+    }
+    void does(const Ask& a) {
+        if (const auto at = dropped_.find(a.number); at != dropped_.end()) {
+            if (a.type == kUriList) return say_files(*talk_, a.number, at->second.files);
+            return say_bytes(*talk_, a.number, a.type, a.type == kText ? std::optional(std::as_bytes(std::span(at->second.text))) : std::nullopt);
+        }
+        std::size_t size = 0;
+        const std::unique_ptr<void, Freed> held{a.number == clipboard_ ? SDL_GetClipboardData(a.type.c_str(), &size) : nullptr};
+        const auto bytes = std::span(static_cast<const std::byte*>(held.get()), held ? size : 0);
+        if (a.type == kUriList) return say_files(*talk_, a.number, files_of({reinterpret_cast<const char*>(bytes.data()), bytes.size()}));
+        say_bytes(*talk_, a.number, a.type, held ? std::optional(bytes) : std::nullopt);
+    }
+
+    struct Dropped { std::vector<std::filesystem::path> files; std::string text; };
+    void drops(const SDL_DropEvent& e) {
+        auto* const w = window_of(e.windowID);
+        if (!w) return;
+        const auto [x, y] = place(*w, e.x, e.y);
+        Offer offer{.place = Place::over, .number = dropping_, .display = w->id, .x = x, .y = y};
+        switch (e.type) {
+            case SDL_EVENT_DROP_BEGIN:
+                dropped_.clear();    // the one before is no longer good
+                dropping_ = ++numbers_;
+                dropped_[dropping_];
+                return;
+            case SDL_EVENT_DROP_POSITION:
+                offer.types = {std::string(kUriList), std::string(kText)};    // which of them is not told before it is dropped
+                return talk_->say(offer);
+            case SDL_EVENT_DROP_FILE:
+                if (e.data) dropped_[dropping_].files.emplace_back(std::u8string(reinterpret_cast<const char8_t*>(e.data)));
+                return;
+            case SDL_EVENT_DROP_TEXT:
+                if (e.data) dropped_[dropping_].text += e.data;
+                return;
+            default: {
+                const auto& all = dropped_[dropping_];
+                if (!all.files.empty()) offer.types.emplace_back(kUriList);
+                if (!all.text.empty()) offer.types.emplace_back(kText);
+                offer.dropped = !offer.types.empty();
+                talk_->say(offer);
+            }
+        }
+    }
+
+    // Linux's chooser is a program, which may not be there.
+    static bool chooses() {
+        const auto* const driver = SDL_GetPlatform();
+        return std::string_view(driver) != "Linux" || mcpplibs::os::env::find_executable("zenity").has_value();
+    }
+    struct Choice {
+        Windows*                                                  self;
+        std::uint64_t                                             number;
+        What                                                      what;
+        std::vector<std::pair<std::string, std::string>>          endings;
+        std::vector<SDL_DialogFileFilter>                         filters;
+        std::string                                               title, name;
+        std::vector<std::filesystem::path>                        files;
+    };
+    void does(const Pick& p) {
+        auto choice = std::make_unique<Choice>(Choice{.self = this, .number = p.number, .what = p.what, .title = p.title, .name = p.name});
+        for (const auto& e : p.endings) {
+            auto ending = e.starts_with('.') ? e.substr(1) : e;
+            if (std::ranges::all_of(ending, [](unsigned char c) { return std::isalnum(c) || c == '-' || c == '_' || c == '.'; }) && !ending.empty()) choice->endings.emplace_back(std::format("*.{}", ending), ending);
+        }
+        for (const auto& [name, pattern] : choice->endings) choice->filters.push_back({name.c_str(), pattern.c_str()});
+        const auto properties = SDL_CreateProperties();
+        if (const auto w = windows_.find(p.display); w != windows_.end()) SDL_SetPointerProperty(properties, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, w->second.window.get());
+        if (!choice->filters.empty()) {
+            SDL_SetPointerProperty(properties, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, choice->filters.data());
+            SDL_SetNumberProperty(properties, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, static_cast<Sint64>(choice->filters.size()));
+        }
+        if (!choice->title.empty()) SDL_SetStringProperty(properties, SDL_PROP_FILE_DIALOG_TITLE_STRING, choice->title.c_str());
+        // A name without a place: the chooser begins where it would.
+        if (p.what == What::save && !p.name.empty()) SDL_SetStringProperty(properties, SDL_PROP_FILE_DIALOG_LOCATION_STRING, choice->name.c_str());
+        SDL_SetBooleanProperty(properties, SDL_PROP_FILE_DIALOG_MANY_BOOLEAN, p.what == What::files);
+        const auto type = p.what == What::save ? SDL_FILEDIALOG_SAVEFILE : p.what == What::directory ? SDL_FILEDIALOG_OPENFOLDER : SDL_FILEDIALOG_OPENFILE;
+        choosing_.push_back(std::move(choice));
+        SDL_ShowFileDialogWithProperties(type, &Windows::chose, choosing_.back().get(), properties);
+        SDL_DestroyProperties(properties);
+    }
+    // From any thread.
+    static void SDLCALL chose(void* of, const char* const* files, int) {
+        auto& choice = *static_cast<Choice*>(of);
+        for (; files && *files; ++files) choice.files.emplace_back(std::u8string(reinterpret_cast<const char8_t*>(*files)));
+        auto& self = *choice.self;
+        {
+            const std::lock_guard held{self.chosen_mutex_};
+            self.chosen_.push_back(&choice);
+        }
+        self.wake();
+    }
+    void chosen() {
+        std::vector<Choice*> done;
+        {
+            const std::lock_guard held{chosen_mutex_};
+            done.swap(chosen_);
+        }
+        for (const auto* choice : done) {
+            say_files(*talk_, choice->number, choice->files, choice->what == What::save);
+            std::erase_if(choosing_, [&](const auto& c) { return c.get() == choice; });
+        }
+    }
+
+    void looks() {
+        const auto theme = SDL_GetSystemTheme();
+        talk_->say(Looks{.dark = theme == SDL_SYSTEM_THEME_DARK ? Known::yes : theme == SDL_SYSTEM_THEME_LIGHT ? Known::no : Known::unknown});
+    }
+
+    // ── what happens ────────────────────────────────────────────────
+
+    // Called while SDL holds the thread, for as long as a person sizes or moves a window: the size is told and frames are shown.
+    static bool SDLCALL watched(void* of, SDL_Event* e) {
+        auto& self = *static_cast<Windows*>(of);
+        if (e->type < SDL_EVENT_WINDOW_FIRST || e->type > SDL_EVENT_WINDOW_LAST || !SDL_IsMainThread()) return true;
+        if (e->type != SDL_EVENT_WINDOW_EXPOSED && e->type != SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) return true;
+        if (auto* const w = self.window_of(e->window.windowID)) {
+            self.sized(*w);
+            self.talk_->serve();
+        }
+        return true;
+    }
+
+    Window* window_of(SDL_WindowID id) {
+        auto* const window = SDL_GetWindowFromID(id);
+        const auto  at     = window ? windows_.find(static_cast<std::uint32_t>(SDL_GetNumberProperty(SDL_GetWindowProperties(window), "openhal.display", 0))) : windows_.end();
+        return at == windows_.end() ? nullptr : &at->second;
+    }
+    static std::uint64_t when(Uint64 ticks) { return now() - std::min<std::uint64_t>(SDL_GetTicksNS() - ticks, 1'000'000'000); }
+
+    // A place in a window's units, across it from 0 to 32767.
+    static std::pair<std::uint32_t, std::uint32_t> place(const Window& w, float x, float y) {
+        int width = 1, height = 1;
+        SDL_GetWindowSize(w.window.get(), &width, &height);
+        const auto across = [](float v, int size) { return static_cast<std::uint32_t>(std::clamp(std::lround(v * float(input::kAxisMost) / static_cast<float>(std::max(size - 1, 1))), 0l, long{input::kAxisMost})); };
+        return {across(x, width), across(y, height)};
+    }
+    static std::vector<Event> at(std::pair<std::uint32_t, std::uint32_t> where) {
+        return {{ev::abs, ev::abs_x, static_cast<std::int32_t>(where.first)}, {ev::abs, ev::abs_y, static_cast<std::int32_t>(where.second)}};
+    }
+
+    void show_pointer(const Window& w) {
+        if (!w.cursor) return void(SDL_HideCursor());
+        SDL_SetCursor(w.cursor);
+        SDL_ShowCursor();
+    }
+    Window* comes_over(SDL_WindowID id, std::uint64_t at) {
+        auto* const w = window_of(id);
+        if (w && under_ != w->id) {
+            talk_->over(kPointer, under_ = w->id, at);
+            show_pointer(*w);
+        }
+        return w;
+    }
+
+    void happens(const SDL_Event& e) {
+        if (e.type == woken_event_) return void(woken_ = false);
+        const auto time = when(e.common.timestamp);
+        if (e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST) return window(e.window, time);
+        switch (e.type) {
+            case SDL_EVENT_QUIT:    // a system that ends a program, and not one of its windows
+                for (const auto& [id, w] : windows_)
+                    if (w.beside == 0) talk_->say(Asked{id});
+                break;
+            case SDL_EVENT_KEY_DOWN:
+            case SDL_EVENT_KEY_UP:
+                if (const auto code = evdev_of(e.key.scancode)) talk_->report(kKeyboard, time, std::array{Event{ev::key, code, e.key.repeat ? 2 : e.key.down ? 1 : 0}});
+                break;
+            case SDL_EVENT_TEXT_INPUT:
+                if (const auto* w = window_of(e.text.windowID)) types(w->id, e.text.text);
+                break;
+            case SDL_EVENT_TEXT_EDITING:
+                if (const auto* w = window_of(e.edit.windowID)) {
+                    const std::string_view text = e.edit.text;
+                    const auto             begin = byte_of(text, std::max(e.edit.start, 0));
+                    if (text.size() < 3500) talk_->say(Text{w->id, false, std::string(text), begin, begin + byte_of(text.substr(begin), std::max(e.edit.length, 0))});
+                }
+                break;
+            case SDL_EVENT_KEYMAP_CHANGED: layout(); break;
+            case SDL_EVENT_SYSTEM_THEME_CHANGED: looks(); break;
+            case SDL_EVENT_CLIPBOARD_UPDATE:
+                if (!e.clipboard.owner) clipboard();
+                break;
+            case SDL_EVENT_DROP_BEGIN:
+            case SDL_EVENT_DROP_FILE:
+            case SDL_EVENT_DROP_TEXT:
+            case SDL_EVENT_DROP_POSITION:
+            case SDL_EVENT_DROP_COMPLETE: drops(e.drop); break;
+            case SDL_EVENT_MOUSE_MOTION:
+                if (auto* const w = comes_over(e.motion.windowID, time)) {
+                    if (!SDL_GetWindowRelativeMouseMode(w->window.get())) return talk_->report(kPointer, time, at(place(*w, e.motion.x, e.motion.y)));
+                    w->rest_x += e.motion.xrel, w->rest_y += e.motion.yrel;
+                    std::vector<Event> events;
+                    for (auto [rest, code] : {std::pair{&w->rest_x, ev::rel_x}, std::pair{&w->rest_y, ev::rel_y}})
+                        if (const auto whole = static_cast<std::int32_t>(*rest)) events.push_back({ev::rel, code, whole}), *rest -= static_cast<float>(whole);
+                    talk_->report(kPointer, time, events);
+                }
+                break;
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            case SDL_EVENT_MOUSE_BUTTON_UP:
+                if (auto* const w = comes_over(e.button.windowID, time)) {
+                    constexpr std::array<std::uint16_t, 6> kButtons{0, ev::left, ev::middle, ev::right, ev::side, ev::extra};
+                    const auto code = e.button.button < kButtons.size() ? kButtons[e.button.button] : 0;
+                    if (e.button.down) presses(*w);
+                    auto events = SDL_GetWindowRelativeMouseMode(w->window.get()) ? std::vector<Event>{} : at(place(*w, e.button.x, e.button.y));
+                    if (code) events.push_back({ev::key, code, e.button.down ? 1 : 0});
+                    talk_->report(kPointer, time, events);
+                }
+                break;
+            case SDL_EVENT_MOUSE_WHEEL:
+                if (comes_over(e.wheel.windowID, time)) {
+                    const auto turns = [&](float v) { return static_cast<std::int32_t>(std::lround(v * 120)); };
+                    std::vector<Event> events;
+                    if (e.wheel.y != 0) events.push_back({ev::rel, ev::rel_wheel_hi, turns(e.wheel.y)});
+                    if (e.wheel.x != 0) events.push_back({ev::rel, ev::rel_hwheel_hi, turns(e.wheel.x)});
+                    talk_->report(kPointer, time, events);
+                }
+                break;
+            case SDL_EVENT_FINGER_DOWN:
+            case SDL_EVENT_FINGER_MOTION:
+            case SDL_EVENT_FINGER_UP:
+            case SDL_EVENT_FINGER_CANCELED: touches(e.tfinger, time); break;
+            case SDL_EVENT_PEN_PROXIMITY_IN:
+            case SDL_EVENT_PEN_PROXIMITY_OUT:
+            case SDL_EVENT_PEN_DOWN:
+            case SDL_EVENT_PEN_UP:
+            case SDL_EVENT_PEN_MOTION:
+            case SDL_EVENT_PEN_BUTTON_DOWN:
+            case SDL_EVENT_PEN_BUTTON_UP:
+            case SDL_EVENT_PEN_AXIS: pen(e, time); break;
+            case SDL_EVENT_GAMEPAD_ADDED: gamepad_comes(e.gdevice.which); break;
+            case SDL_EVENT_GAMEPAD_REMOVED: gamepad_goes(e.gdevice.which); break;
+            case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+            case SDL_EVENT_GAMEPAD_BUTTON_UP: gamepad_button(e.gbutton, time); break;
+            case SDL_EVENT_GAMEPAD_AXIS_MOTION: gamepad_axis(e.gaxis, time); break;
+            case SDL_EVENT_RENDER_TARGETS_RESET:
+            case SDL_EVENT_RENDER_DEVICE_RESET:    // what the card held is lost
+                for (auto& [id, w] : windows_) redraw(w);
+                break;
+            default: break;
+        }
+    }
+
+    void window(const SDL_WindowEvent& e, std::uint64_t time) {
+        auto* const w = window_of(e.windowID);
+        if (!w) return;
+        switch (e.type) {
+            case SDL_EVENT_WINDOW_CLOSE_REQUESTED: return talk_->say(Asked{w->id});
+            case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+            case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+            case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+                sized(*w);
+                return draw(*w);
+            case SDL_EVENT_WINDOW_EXPOSED:
+                stands(*w);
+                return draw(*w);
+            case SDL_EVENT_WINDOW_MOUSE_ENTER: return void(comes_over(e.windowID, time));
+            case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+                if (under_ == w->id) talk_->over(kPointer, under_ = 0, time);
+                return;
+            case SDL_EVENT_WINDOW_FOCUS_LOST:
+                talk_->let_go(kKeyboard, time);
+                left_ = true;
+                [[fallthrough]];
+            default: return stands(*w);
+        }
+    }
+
+    void presses(const Window& w) {
+        std::set<std::uint32_t> stays;
+        for (auto id = w.id; id != 0;) {
+            stays.insert(id);
+            const auto at = windows_.find(id);
+            id = at == windows_.end() ? 0 : at->second.beside;
+        }
+        dismiss(std::move(stays), "a person pressed elsewhere");
+    }
+
+    void redraw(Window& w) {
+        if (!w.last) return;
+        auto       picture = *w.last;
+        const auto waits   = w.waits;
+        w.texture.reset();
+        const Rect all{0, 0, static_cast<std::int32_t>(picture.width), static_cast<std::int32_t>(picture.height)};
+        frame(w.id, waits.value_or(0), std::move(picture), {all});
+        if (!waits) w.presented.reset();
+    }
+
+    // Text of any length, in messages; cut between characters.
+    void types(std::uint32_t display, std::string_view text) {
+        while (!text.empty()) {
+            auto part = std::min<std::size_t>(text.size(), 3500);
+            while (part < text.size() && (static_cast<unsigned char>(text[part]) & 0xc0) == 0x80) --part;
+            talk_->say(Text{display, true, std::string(text.substr(0, part)), 0, 0});
+            text.remove_prefix(part);
+        }
+    }
+
+    // What is printed on the keys, in the four levels of §6.12.
+    void layout() {
+        input::Layout all{.name = "this system's"};
+        const SDL_Keymod levels[] = {SDL_KMOD_NONE, SDL_KMOD_SHIFT, SDL_KMOD_MODE, SDL_KMOD_SHIFT | SDL_KMOD_MODE};
+        for (int s = SDL_SCANCODE_A; s <= SDL_SCANCODE_KP_PERIOD + 1; ++s) {
+            const auto code = evdev_of(static_cast<SDL_Scancode>(s));
+            SDL_Keycode plain = 0;
+            for (std::uint16_t level = 0; code != 0 && level < std::size(levels); ++level) {
+                const auto key = SDL_GetKeyFromScancode(static_cast<SDL_Scancode>(s), levels[level], false);
+                if (level == 0) plain = key;
+                // A key that is no character; a level that is as the plain one, where the system has no other there.
+                if (key < 0x20 || key == 0x7f || key >= SDLK_EXTENDED_MASK || (level >= 2 && key == plain)) continue;
+                all.keys.push_back(Event{code, level, static_cast<std::int32_t>(key)}.packed());
+            }
+        }
+        for (const auto part : all.keys | std::views::chunk(400)) {
+            talk_->say(input::Layout{all.name, all.first, {part.begin(), part.end()}});
+            all.first = false;
+        }
+    }
+
+    // ── touches, pens and gamepads ──────────────────────────────────
+
+    void touches(const SDL_TouchFingerEvent& f, std::uint64_t time) {
+        auto* const w = window_of(f.windowID);
+        if (!w || SDL_GetTouchDeviceType(f.touchID) != SDL_TOUCH_DEVICE_DIRECT) return;    // a touch pad is a pointer
+        if (!std::exchange(touch_there_, true))
+            talk_->there(kTouch, {.kind = openhal::Kind::Input, .id = "touch", .name = "the touch screen of this system"},
+                         Capabilities{.device = kTouch, .kinds = input::kind::touch,
+                                      .axes = {ev::abs_slot, 0, kFingers - 1, ev::abs_touch_x, 0, input::kAxisMost, ev::abs_touch_y, 0, input::kAxisMost, ev::abs_tracking, 0, 65535,
+                                               ev::abs_touch_pressure, 0, kPressure}});
+        const auto down  = f.type == SDL_EVENT_FINGER_DOWN, up = f.type == SDL_EVENT_FINGER_UP || f.type == SDL_EVENT_FINGER_CANCELED;
+        const auto none  = std::ranges::none_of(fingers_, [](const auto& finger) { return finger.has_value(); });
+        auto       slot  = std::ranges::find(fingers_, std::optional(f.fingerID));
+        if (slot == fingers_.end() && down) slot = std::ranges::find(fingers_, std::optional<SDL_FingerID>{});
+        if (slot == fingers_.end()) return;
+        if (none) talk_->over(kTouch, w->id, time);
+        if (down) presses(*w);
+        const auto across = [](float v) { return static_cast<std::int32_t>(std::clamp(v, 0.f, 1.f) * float(input::kAxisMost)); };
+        std::vector<Event> events{{ev::abs, ev::abs_slot, static_cast<std::int32_t>(slot - fingers_.begin())}};
+        if (down) *slot = f.fingerID, events.push_back({ev::abs, ev::abs_tracking, tracked_ = (tracked_ + 1) & 0xffff});
+        if (up) slot->reset(), events.push_back({ev::abs, ev::abs_tracking, -1});
+        else {
+            events.append_range(std::array{Event{ev::abs, ev::abs_touch_x, across(f.x)}, Event{ev::abs, ev::abs_touch_y, across(f.y)},
+                                           Event{ev::abs, ev::abs_touch_pressure, static_cast<std::int32_t>(std::clamp(f.pressure, 0.f, 1.f) * float(kPressure))}});
+        }
+        if (down && none) events.push_back({ev::key, ev::touch, 1});
+        if (up && std::ranges::none_of(fingers_, [](const auto& finger) { return finger.has_value(); })) events.push_back({ev::key, ev::touch, 0});
+        talk_->report(kTouch, time, events);
+    }
+
+    void pen(const SDL_Event& e, std::uint64_t time) {
+        auto* const w = window_of(e.pproximity.windowID);    // where each event of a pen has it
+        if (!std::exchange(pen_there_, true))
+            talk_->there(kPen, {.kind = openhal::Kind::Input, .id = "pen", .name = "the pen of this system"},
+                         Capabilities{.device = kPen, .kinds = input::kind::pen,
+                                      .axes = {ev::abs_x, 0, input::kAxisMost, ev::abs_y, 0, input::kAxisMost, ev::abs_pressure, 0, kPressure, ev::abs_tilt_x, ~std::uint32_t{89}, 90, ev::abs_tilt_y, ~std::uint32_t{89}, 90}});
+        if (e.type == SDL_EVENT_PEN_PROXIMITY_OUT) {
+            talk_->let_go(kPen, time);
+            return talk_->over(kPen, 0, time);
+        }
+        if (!w) return;
+        talk_->over(kPen, w->id, time);
+        std::vector<Event> events;
+        const auto         tool = [&](bool eraser, bool is) { events.push_back({ev::key, eraser ? ev::eraser : ev::pen, is}); };
+        switch (e.type) {
+            case SDL_EVENT_PEN_DOWN:
+                presses(*w);
+                tool(e.ptouch.eraser, true);
+                events.append_range(at(place(*w, e.ptouch.x, e.ptouch.y)));
+                events.push_back({ev::key, ev::touch, 1});
+                break;
+            case SDL_EVENT_PEN_UP: events = {{ev::key, ev::touch, 0}}; break;
+            case SDL_EVENT_PEN_MOTION: events = at(place(*w, e.pmotion.x, e.pmotion.y)); break;
+            case SDL_EVENT_PEN_BUTTON_DOWN:
+            case SDL_EVENT_PEN_BUTTON_UP:
+                if (e.pbutton.button <= 2) events = {{ev::key, e.pbutton.button == 1 ? ev::stylus : ev::stylus2, e.pbutton.down ? 1 : 0}};
+                break;
+            case SDL_EVENT_PEN_AXIS:
+                if (e.paxis.axis == SDL_PEN_AXIS_PRESSURE) events = {{ev::abs, ev::abs_pressure, static_cast<std::int32_t>(e.paxis.value * float(kPressure))}};
+                if (e.paxis.axis == SDL_PEN_AXIS_XTILT) events = {{ev::abs, ev::abs_tilt_x, static_cast<std::int32_t>(e.paxis.value)}};
+                if (e.paxis.axis == SDL_PEN_AXIS_YTILT) events = {{ev::abs, ev::abs_tilt_y, static_cast<std::int32_t>(e.paxis.value)}};
+                break;
+            default: tool(false, true);
+        }
+        talk_->report(kPen, time, events);
+    }
+
+    void gamepad_comes(SDL_JoystickID which) {
+        if (std::ranges::contains(gamepads_, which, &Gamepad::which)) return;
+        auto* const pad = SDL_OpenGamepad(which);
+        if (!pad) return;
+        const auto  id   = next_gamepad_++;
+        const auto* name = SDL_GetGamepadName(pad);
+        const auto* path = SDL_GetGamepadPath(pad);
+        gamepads_.emplace_back(which, pad, id);
+        constexpr std::uint32_t kLeast = ~std::uint32_t{32767}, kMost = 32767;
+        talk_->there(id, {.kind = openhal::Kind::Input, .id = std::format("gamepad-{}", path && *path ? path : std::to_string(which)), .name = name && *name ? name : "a gamepad"},
+                     Capabilities{.device = id, .kinds = input::kind::gamepad,
+                                  .axes = {ev::abs_x, kLeast, kMost, ev::abs_y, kLeast, kMost, ev::abs_rx, kLeast, kMost, ev::abs_ry, kLeast, kMost, ev::abs_z, 0, kMost, ev::abs_rz, 0, kMost,
+                                           ev::abs_hat_x, ~std::uint32_t{0}, 1, ev::abs_hat_y, ~std::uint32_t{0}, 1}});
+    }
+    void gamepad_goes(SDL_JoystickID which) {
+        const auto at = std::ranges::find(gamepads_, which, &Gamepad::which);
+        if (at == gamepads_.end()) return;
+        talk_->let_go(at->id, now());
+        talk_->say(Gone{at->id, "it was taken away"});
+        gamepads_.erase(at);
+    }
+    void gamepad_button(const SDL_GamepadButtonEvent& e, std::uint64_t time) {
+        const auto at = std::ranges::find(gamepads_, e.which, &Gamepad::which);
+        if (at == gamepads_.end() || e.button >= kGamepadButtons.size()) return;
+        const auto held = [&](SDL_GamepadButton b) { return SDL_GetGamepadButton(at->pad, b) ? 1 : 0; };
+        std::vector<Event> events;
+        if (const auto code = kGamepadButtons[e.button]) events.push_back({ev::key, code, e.down ? 1 : 0});
+        else if (e.button >= SDL_GAMEPAD_BUTTON_DPAD_UP && e.button <= SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
+            const auto x = held(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) - held(SDL_GAMEPAD_BUTTON_DPAD_LEFT), y = held(SDL_GAMEPAD_BUTTON_DPAD_DOWN) - held(SDL_GAMEPAD_BUTTON_DPAD_UP);
+            if (std::exchange(at->cross_x, x) != x) events.push_back({ev::abs, ev::abs_hat_x, x});
+            if (std::exchange(at->cross_y, y) != y) events.push_back({ev::abs, ev::abs_hat_y, y});
+        }
+        talk_->report(at->id, time, events);
+    }
+    void gamepad_axis(const SDL_GamepadAxisEvent& e, std::uint64_t time) {
+        constexpr std::array<std::uint16_t, SDL_GAMEPAD_AXIS_COUNT> kAxes{ev::abs_x, ev::abs_y, ev::abs_rx, ev::abs_ry, ev::abs_z, ev::abs_rz};
+        const auto at = std::ranges::find(gamepads_, e.which, &Gamepad::which);
+        if (at != gamepads_.end() && e.axis < kAxes.size()) talk_->report(at->id, time, std::array{Event{ev::abs, kAxes[e.axis], e.value}});
+    }
+    void does(const input::Effect& e) {
+        const auto at = std::ranges::find(gamepads_, e.device, &Gamepad::id);
+        if (at != gamepads_.end()) SDL_RumbleGamepad(at->pad, static_cast<Uint16>(std::min(e.strong, 65535u)), static_cast<Uint16>(std::min(e.weak, 65535u)), e.milliseconds);
+    }
+
+    inline static bool                                there_ { false };
+
+    Talk*                                             talk_ { nullptr };
+    bool                                              gamepads_there_ { false }, touch_there_ { false }, pen_there_ { false }, left_ { false };
+    std::uint32_t                                     woken_event_ { 0 };
+    std::atomic<bool>                                 woken_ { false };
+    std::map<std::uint32_t, Window>                   windows_;
+    std::vector<Window>                               dead_;
+    std::uint32_t                                     under_ { 0 };    // the pointer
+    std::map<SDL_SystemCursor, Owned<SDL_Cursor>>     cursors_;
+    std::uint64_t                                     numbers_ { 0 }, clipboard_ { 0 }, users_ { 0 }, dropping_ { 0 };
+    std::vector<std::byte>                            given_;
+    std::map<std::uint64_t, Dropped>                  dropped_;
+    std::vector<std::unique_ptr<Choice>>              choosing_;
+    std::mutex                                        chosen_mutex_;
+    std::vector<Choice*>                              chosen_;
+    std::array<std::optional<SDL_FingerID>, kFingers> fingers_;
+    std::int32_t                                      tracked_ { 0 };
+    std::vector<Gamepad>                              gamepads_;
+    std::uint32_t                                     next_gamepad_ { kFirstGamepad };
+};
+
+}  // namespace
+
+Had windows() { return Windows::open(); }
+
+}  // namespace openhal::display

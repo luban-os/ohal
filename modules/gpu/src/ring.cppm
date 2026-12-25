@@ -15,6 +15,7 @@ public:
         std::shared_ptr<Shared>  memory;
         std::uint64_t            head { 0 }, tail { 0 }, status { 0 }, buffer { 0 }, size { 0 }, extra { 0 }, extra_size { 0 };
         std::chrono::nanoseconds idle {};    // how long the reader looks for more before it sleeps
+        std::chrono::microseconds report {}; // how often it says that it is there, where its writer asks for that
     };
     // Bits of the status word.
     static constexpr std::uint32_t kIdle = 1, kFatal = 2, kAlive = 4;
@@ -35,14 +36,16 @@ public:
     void message(std::uint64_t number);       // so many of the connection's messages were read, as their sender counts
     bool write_extra(std::uint64_t offset, std::uint32_t value);
 
-    // On another ring's thread, or this one's. False when it is stopped before that.
-    bool wait_head(std::uint32_t position);
+    // On another ring's thread, or this one's. False when it is stopped before that, or when `goes` says so, which is asked
+    // now and then.
+    bool wait_head(std::uint32_t position, const std::function<bool()>& goes = {});
     bool wait_message(std::uint64_t number);
 
 private:
     std::uint32_t* word(std::uint64_t offset) const { return reinterpret_cast<std::uint32_t*>(at_.memory->bytes().data() + offset); }
     void loop(const Run& run);
     bool more();                              // waits for bytes beyond the head
+    void report();
     void came(std::uint32_t head);
 
     std::uint64_t                        number_;
@@ -78,6 +81,14 @@ void Ring::start(Run run, std::function<void(const Message&)> said) {
     std::atomic_ref(*word(at_.status)).fetch_or(kAlive);
     // It may be waiting in the driver when it is no longer wanted, so nothing waits for the thread: it holds its ring.
     std::thread([self = shared_from_this(), run = std::move(run)] { self->loop(run); }).detach();
+    if (at_.report.count()) std::thread([self = shared_from_this()] { self->report(); }).detach();
+}
+
+// The writer takes the bit away, and takes this for gone when it does not come back in time: while the ring's own thread waits
+// in the driver, too.
+void Ring::report() {
+    std::unique_lock lock(mutex_);
+    while (!changed_.wait_for(lock, at_.report / 2, [&] { return stopping_.load(); })) std::atomic_ref(*word(at_.status)).fetch_or(kAlive);
 }
 
 void Ring::loop(const Run& run) {
@@ -86,7 +97,7 @@ void Ring::loop(const Run& run) {
     while (more()) {
         const auto head = head_.load(), size = std::atomic_ref(*word(at_.tail)).load() - head;
         if (size > at_.size) {
-            said_(Ended{"a ring was written beyond its size"});
+            said_(provider::Ended{"a ring was written beyond its size"});
             break;
         }
         // Out of shared memory before anything is looked at.
@@ -101,26 +112,25 @@ void Ring::loop(const Run& run) {
 }
 
 bool Ring::more() {
-    const auto written = [&] { return std::atomic_ref(*word(at_.tail)).load() != head_.load(); };
-    const auto until   = std::chrono::steady_clock::now() + at_.idle;
-    do {
-        if (stopping_) return false;
-        if (written()) return true;
-        std::this_thread::yield();
-    } while (std::chrono::steady_clock::now() < until);
-
-    std::unique_lock lock(mutex_);
-    // The writer looks at the status after it has written, and this looks for what is written after it has set it: one of the
-    // two sees the other.
     std::atomic_ref status(*word(at_.status));
+    const auto written = [&] { return std::atomic_ref(*word(at_.tail)).load() != head_.load(); };
     while (!stopping_) {
+        const auto until = std::chrono::steady_clock::now() + at_.idle;
+        do {
+            if (stopping_) return false;
+            if (written()) return true;
+            std::this_thread::yield();
+        } while (std::chrono::steady_clock::now() < until);
+
+        // The writer looks at the status after it has written, and this looks for what is written after it has set it: one of
+        // the two sees the other. Who is woken looks for the whole time again: a writer says it once in that time.
+        std::unique_lock lock(mutex_);
         status.fetch_or(kIdle);
-        if (written()) break;
-        changed_.wait(lock, [&] { return woken_ || stopping_; });
+        if (!written()) changed_.wait(lock, [&] { return woken_ || stopping_; });
         woken_ = false;
+        status.fetch_and(~kIdle);
     }
-    status.fetch_and(~kIdle);
-    return !stopping_;
+    return false;
 }
 
 void Ring::came(std::uint32_t head) {
@@ -152,10 +162,20 @@ void Ring::tell(std::uint32_t position) {
     said_(Reached{number_, position});
 }
 
-bool Ring::wait_head(std::uint32_t position) {
+bool Ring::wait_head(std::uint32_t position, const std::function<bool()>& goes) {
     std::unique_lock lock(mutex_);
     ++waiting_;
-    changed_.wait(lock, [&] { return stopping_ || reached(head_.load(), position); });
+    const auto over = [&] { return stopping_ || reached(head_.load(), position); };
+    // Something was written, then. The message that is to wake the reader may stand behind this wait on the connection.
+    if (!over()) woken_ = true, changed_.notify_all();
+    if (!goes) changed_.wait(lock, over);
+    else
+        while (!changed_.wait_for(lock, std::chrono::milliseconds(50), over)) {
+            lock.unlock();
+            const bool on = goes();
+            lock.lock();
+            if (!on) break;
+        }
     --waiting_;
     return reached(head_.load(), position);
 }

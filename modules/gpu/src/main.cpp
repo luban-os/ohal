@@ -3,4 +3,4 @@ import std;
 import openhal.gpu.provider;
 
 // Threads may still wait in the driver, and what the program had there goes with the process.
-int main() { std::_Exit(openhal::gpu::provider::program()); }
+int main() { std::_Exit(openhal::gpu::program()); }

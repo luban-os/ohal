@@ -19,7 +19,7 @@ it needs by whoever puts it together: where bytes go, what may be reached, which
 | standard | openhal: interfaces, types and conformance checks; it holds no implementation (openhal §2.2) |
 | HAL view | a program uses a device through an interface (openhal §1.1) |
 | kernel view | a guest's kernel drives a device of a machine, on processors a provider gives |
-| machine device | an `openhal::device::Device`: registers, notifications and an interrupt line over guest memory |
+| machine device | an `openhal::machine::Device`: registers, notifications and an interrupt line over guest memory |
 | processors' provider | a program that holds a hypervisor and gives a machine its processors (openhal §9.9) |
 | owner | whoever composes a device and hands it its bytes, its disk or its decisions |
 | viewer | one who is looking at a terminal: it joins, leaves and joins again |
@@ -28,7 +28,8 @@ it needs by whoever puts it together: where bytes go, what may be reached, which
 
 ```text
   HAL view                              kernel view
-  host · emu · terminal.pty · gpu       virtio.* · disk · net.user · cpu (and the program openhal-cpu)
+  host · display · audio · gpu ·        virtio.* · disk · net.user · cpu (and the program openhal-cpu)
+  terminal · client
             └──────────────────────────────────┬──────────────────────────────────┘
                           openhal: the interfaces and their conformance checks
                     openkal  ·  base (opensal, openbus, xbus)  ·  system headers, in src/native/
@@ -37,9 +38,12 @@ it needs by whoever puts it together: where bytes go, what may be reached, which
 | Module | What it answers | Uses |
 |---|---|---|
 | `openhal.host` | this machine's devices by kind | `openhal`; one unit per system |
-| `openhal.emu`, `.emu.evdev` | a virtual display; a window's events as input reports | openhal, `opensal` |
-| `openhal.virtio`, `.block`, `.net`, `.input`, `.gpu`, `.sound` | a machine's devices | `openhal.device` only |
-| `openhal.disk` | a file as a disk, or one under a second that keeps writes | `openhal.device`, openkal |
+| `openhal.link`, `.link.talk` | a connection with handles and memory both map; what a provider of any class does | `openhal.provider`, openkal |
+| `openhal.client.displays`, `.sound` | a program's side of a provider | `openhal.link` |
+| `openhal.display.provider`, `.headless`, `.system` | displays and input over a connection: in memory, windows, a machine's monitors ([more](displays-and-sound.md)) | `openhal.link`; SDL, DRM and evdev in `src/native/` |
+| `openhal.audio.provider`, `.headless`, `.server`, `.mix`, `.system` | sound over a connection: in memory, a sound server's, the kernel's devices, Core Audio and WASAPI ([more](displays-and-sound.md)) | `openhal.link`; SDL and ALSA's calls in `src/native/` |
+| `openhal.virtio`, `.block`, `.net`, `.input`, `.gpu`, `.render`, `.sound` | a machine's devices | `openhal.machine` only |
+| `openhal.disk.format`, `.raw`, `.qcow2` | a disk in a file, and upon others ([the format](disk-format.md)) | `openhal.disk`, openkal |
 | `openhal.net.user` | a guest's network | openkal |
 | `openhal.cpu.provider`, `.ioapic`, `.pit`, `.arm64` | what providers share | `openhal.cpu`, openkal |
 | `openhal.cpu.hypervisor` | this system's hypervisor as a machine's processors: KVM, WHP or HVF | `.cpu.provider` |
@@ -47,7 +51,8 @@ it needs by whoever puts it together: where bytes go, what may be reached, which
 | `openhal.terminal.pty` | terminals left and joined again | `openhal.terminal`; serving, openbus |
 
 No device module imports another's implementation: `block` asks any disk and `net` hands frames to any function, and
-the owner joins them. `emu` links the views: it shows a machine's screen and makes a window's events input reports.
+the owner joins them. A machine's screen is shown, and its keyboard typed at, by whoever has both: a display of `client` for a device of
+`virtio`. A provider for programs is a conversation and a `Backend`: what a user says is checked in the first, once.
 `provider::Host` is what a hypervisor has to answer; `src/native/kvm`, `whp` and `hvf` answer it, one of them in a build.
 
 ## How it goes
@@ -89,14 +94,18 @@ A terminal left and joined again ([the program](terminal.md)):
 | `ioapic`, `pit`, `whp.pc` are outside bindings | they are tested on every system | `src/native/` |
 | Windows' hypervisor libraries load at start | a system without them is told so | linking them |
 | A terminal keeps no questions to a terminal | a later viewer would answer into the input | every byte |
-| An overlay's data is durable before its table | only unflushed writes are lost if it stops midway | any order |
+| A disk's data is durable before the table that names it | only unflushed writes are lost if it stops midway | any order |
+| A disk's format is a part of qcow2 | other tools read it | one of our own |
+| A disk knows the one beneath by its identity | a path says nothing about what is there | a path |
+| A sound server is spoken to by its protocol | its library may not load into a program built elsewhere | loading it |
+| A provider of displays or sound is one program's | it ends with it, and sees nothing of another | a service for all |
 
 ## What holds it
 
 | Guarantee | What fails |
 |---|---|
 | a source says what it cannot read | `OpenHal.ThisMachinesSourceConforms` |
-| the provider and terminals keep openhal's contracts | `provider_test`, `Terminal.ItHoldsOpenhalsCheck` |
+| providers, terminals and disks keep openhal's contracts | `provider_test`, `*.HoldsWhatOpenhalAsks`, `Terminal.ItHoldsOpenhalsCheck`, `Disk.EveryWayHoldsWhatOpenhalAsks` |
 | KVM and Windows providers drop rights | `CpuKvm.WhatItGaveUpIsRefused`, `*.ItKeepsOnlyWhatAMachineNeeds` |
 | a guest's random input reaches nothing outside | `Virtio.RandomInput*`, `Net.RandomInput*`; nightly at length |
 | processors really run | CI jobs `kvm`, `arm64-kvm`, `whp`, which fail on a skip |
@@ -105,7 +114,7 @@ A terminal left and joined again ([the program](terminal.md)):
 
 ## Limits
 
-- ohal plays and records nothing on the host, renders for no GPU and grants no device; `virtio.gpu` is 2D.
+- `virtio.gpu` is a screen in two dimensions, `virtio.render` a card without one.
 - The network is IPv4 and takes no connection from outside. A Windows terminal carries the console host's drawing.
 - `openhal.host` reads no input devices on macOS, and nothing in an ok image.
 - Providers: Linux (x86_64, arm64), Windows (x86_64) and macOS 15 on Apple silicon, where no machine was started
