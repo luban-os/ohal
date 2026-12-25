@@ -18,7 +18,7 @@ kind = "lib"
 
 [dependencies]
 openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "fba3cf97c175a4704ce2aeb24e33fbd202196445" }   # 0.6.0, until it is indexed (D70)
-luban.venus      = { git = "https://github.com/luban-os/mvulkan.git", rev = "af21126e5c55396ae5a28b95ae2ca555ef03a77c" }   # until it is indexed
+luban.venus      = { git = "https://github.com/luban-os/mvulkan.git", rev = "c06772adf333974ef121d9e8c5ea6c73e88cd0c0" }   # until it is indexed
 compat.vulkan-headers = "1.4.357.0"
 mcpplibs.openkal = ">=0.27.1, <0.28.0"
 
