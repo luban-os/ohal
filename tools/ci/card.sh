@@ -9,5 +9,9 @@ for attempt in 1 2 3 4 5; do
 done
 driver=$(find "$home/.xlings/data/xpkgs/xim-x-mesa-lavapipe" -name 'lvp_icd*.json' | sort | tail -1)
 [ -n "$driver" ] || { echo "::error::lavapipe has no manifest"; exit 1; }
-[ -z "$windows" ] || driver=$(cygpath -w "$driver")
+if [ -n "$windows" ]; then
+  driver=$(cygpath -w "$driver")
+  # Vulkan's loader passes the variable over in a program with an administrator's rights, as a job here has: it reads this.
+  powershell -NoProfile -Command "\$at = 'HKLM:\\SOFTWARE\\Khronos\\Vulkan\\Drivers'; New-Item -Force -Path \$at | Out-Null; New-ItemProperty -Force -Path \$at -Name '$driver' -PropertyType DWord -Value 0 | Out-Null"
+fi
 echo "VK_DRIVER_FILES=$driver" | tee -a "$GITHUB_ENV"

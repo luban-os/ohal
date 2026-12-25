@@ -124,8 +124,9 @@ bool Ring::more() {
 }
 
 void Ring::came(std::uint32_t head) {
-    head_.store(head);
+    // Where its writer sees it first: `tell` answers by the other, and who is told looks here at once.
     std::atomic_ref(*word(at_.head)).store(head);
+    head_.store(head);
     if (waiting_.load() == 0) return;
     std::vector<std::uint32_t> now;
     {

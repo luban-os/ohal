@@ -267,8 +267,10 @@ template <class C>
 void Renderer::one(Stream& s, Reader& in, bool answered) {
     auto c = in.template command<C>();
     if (!in.good()) {
-        if constexpr (requires { C::kName; }) return s.wrong(std::format("{} is not written as a command", C::kName));
-        else return s.wrong(std::format("command {} is not written as one", C::kNumber));
+        std::string name = std::format("command {}", C::kNumber);
+        if constexpr (requires { C::kName; }) name = C::kName;
+        if (const auto& m = s.named.missing) return s.wrong(std::format("{} names {}, which is no object of the kind {}", name, m->first, static_cast<int>(m->second)));
+        return s.wrong(name + " is not written as a command");
     }
     if constexpr (requires { own(s, c); }) own(s, c);
     else plainly(s, c);

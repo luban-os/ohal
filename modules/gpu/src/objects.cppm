@@ -132,11 +132,14 @@ public:
                 if (last_) last_side_ = std::move(entry->side);
                 last_type_ = Kind::type;
             }
-            if (last_type_ != Kind::type || !last_) return {};
+            if (last_type_ != Kind::type || !last_) return none<T>(number);
             if (known.size() == 1 && side != last_side_) side = last_side_;
             return handle_of<T>(handle_);
         }
-        else return handle_of<T>(objects_.handle(number, Kind::type));
+        else {
+            const auto handle = objects_.handle(number, Kind::type);
+            return handle ? handle_of<T>(handle) : none<T>(number);
+        }
     }
     template <class T> T fresh(std::uint64_t number) {
         yet.push_back(number);
@@ -147,12 +150,18 @@ public:
         return at == made.end() ? 0 : at->second;
     }
 
+    std::optional<std::pair<std::uint64_t, VkObjectType>> missing;    // a number that names nothing of the kind that was meant
     std::vector<std::uint64_t>                           known;    // the numbers of those it names
     std::vector<std::uint64_t>                           yet;      // and of those it is to make, in their order
     std::vector<std::pair<std::uint64_t, std::uint64_t>> made;     // which were made: handle and number
     std::shared_ptr<const Side>                          side;     // of the first
 
 private:
+    template <class T> T none(std::uint64_t number) {
+        missing.emplace(number, luban::venus::Object<std::remove_const_t<T>>::type);
+        return {};
+    }
+
     Objects&                    objects_;
     std::uint64_t               last_ { 0 }, handle_ { 0 }, changes_ { 0 };
     VkObjectType                last_type_ { VK_OBJECT_TYPE_UNKNOWN };
