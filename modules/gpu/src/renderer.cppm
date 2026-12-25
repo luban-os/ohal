@@ -208,7 +208,7 @@ std::expected<std::shared_ptr<Renderer>, std::string> Renderer::open(Get get, Sa
 }
 
 Hello Renderer::describe() const {
-    Hello hello{.format = venus::kFormat, .registry = venus::kRegistry};
+    Hello hello{.format = venus::kFormat, .registry = venus::kRegistry, .memory_unit = Shared::unit()};
     for (const auto& e : venus::kExtensions) hello.extensions.push_back(e.number);
     return hello;
 }
@@ -525,6 +525,7 @@ std::optional<Types> Renderer::types_of(const Side& side, VkPhysicalDevice card)
     side.vk.vkGetPhysicalDeviceProperties2(card, &more);
     Types types;
     types.unit = std::max<VkDeviceSize>(limits.minImportedHostPointerAlignment, 4096);
+    const bool larger = types.unit > Shared::unit();    // than the program was told to give
     std::vector<std::byte> room(2 * types.unit);
     void*                  page  = room.data();
     std::size_t            space = room.size();
@@ -532,7 +533,7 @@ std::optional<Types> Renderer::types_of(const Side& side, VkPhysicalDevice card)
     const auto get_device = reinterpret_cast<PFN_vkGetDeviceProcAddr>(get_(side.instance, "vkGetDeviceProcAddr"));
     const auto takes      = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(get_device(device, "vkGetMemoryHostPointerPropertiesEXT"));
     VkMemoryHostPointerPropertiesEXT pointer{.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-    if (takes && takes(device, kHost, page, &pointer) != VK_SUCCESS) pointer.memoryTypeBits = 0;
+    if (larger || (takes && takes(device, kHost, page, &pointer) != VK_SUCCESS)) pointer.memoryTypeBits = 0;
     reinterpret_cast<PFN_vkDestroyDevice>(get_device(device, "vkDestroyDevice"))(device, nullptr);
 
     VkPhysicalDeviceMemoryProperties real{};

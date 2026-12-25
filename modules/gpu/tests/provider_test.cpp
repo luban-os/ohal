@@ -87,12 +87,13 @@ template <class T> T numbered(std::uint64_t n) { return reinterpret_cast<T>(n); 
 struct Caller : User {
     std::span<std::byte> replies;
     std::uint32_t        next { 1 };
-    std::string          ended;
+    std::uint64_t        unit { 0 };    // which the provider says memory is given in
 
     Caller() {
         const auto hello = receive();
         if (const auto* refused = hello ? std::get_if<Refused>(&*hello) : nullptr) skip(refused->reasons.front());
         expect(fatal(hello && std::holds_alternative<Hello>(*hello)));
+        unit    = std::get<Hello>(*hello).memory_unit;
         replies = give(65536).second;
     }
     std::pair<std::uint32_t, std::span<std::byte>> give(std::uint64_t bytes) {
@@ -187,7 +188,7 @@ UTest Provider__ACardWritesToAProgramsMemory{"Provider.ACardWritesToAProgramsMem
         user.ask(asks);
         expect(fatal((needs.memoryTypeBits >> type & 1) != 0u));
 
-        const auto [id, memory] = user.give(65536);
+        const auto [id, memory] = user.give((needs.size + user.unit - 1) / user.unit * user.unit);
         const venus::VkImportMemoryResourceInfoMESA from{.sType = venus::Listed<venus::VkImportMemoryResourceInfoMESA>::type, .resourceId = id};
         const VkMemoryAllocateInfo what{.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &from, .allocationSize = needs.size, .memoryTypeIndex = type};
         VkDeviceMemory             held = numbered<VkDeviceMemory>(at + 1);

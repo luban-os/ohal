@@ -9,6 +9,8 @@ export namespace openhal::gpu {
 // One file, mapped. What the program writes there it may change at any time: nothing in it is looked at in place.
 class Shared {
 public:
+    // What such a memory's length is a multiple of: this system's pages, and so what its drivers take.
+    static std::uint64_t unit();
     // `file` is an openkal file, which is not kept.
     static std::expected<std::shared_ptr<Shared>, std::string> map(std::uintptr_t file, std::uint64_t bytes);
     ~Shared();
@@ -59,6 +61,7 @@ module :private;
 
 import openkal.fs;
 import openkal.map;
+import openkal.memory;
 import openkal.types;
 
 namespace openhal::gpu {
@@ -74,6 +77,8 @@ std::expected<std::shared_ptr<Shared>, std::string> Shared::map(std::uintptr_t h
         return std::unexpected("the memory file cannot be mapped");
     return std::shared_ptr<Shared>(new Shared({static_cast<std::byte*>(region), static_cast<std::size_t>(bytes)}));
 }
+
+std::uint64_t Shared::unit() { return std::max<std::uint64_t>(kal_memory_granularity(), 4096); }
 
 Shared::~Shared() { kal_map_release(bytes_.data(), bytes_.size()); }
 
