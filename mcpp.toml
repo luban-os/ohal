@@ -2,7 +2,7 @@
 # specification is openlifa's (openlifa/openhal). This root is the tests of `openhal.host` and
 # `openhal.emu` (tests/unit) and builds nothing itself; the others have theirs beside them.
 [workspace]
-members = ["modules/disk", "modules/net", "modules/host", "modules/emu", "modules/virtio", "modules/virtio/tests/support", "modules/cpu", "modules/cpu/tests/support", "modules/terminal"]
+members = ["modules/disk", "modules/net", "modules/host", "modules/emu", "modules/virtio", "modules/virtio/tests/support", "modules/cpu", "modules/cpu/tests/support", "modules/terminal", "modules/gpu"]
 
 [workspace.toolchain]
 default = "gcc@16.1.0"
@@ -32,7 +32,7 @@ discover = ["tests/**/*.cpp"]
 [dev-dependencies]
 mcpplibs.mtest   = "0.11.6"
 nlohmann.json    = "3.12.0"
-openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "6459665b616d2f55ad907c8d35cb93a812034aff" }   # 0.6.0, until it is indexed (D70)
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "f01f88cf97e794fbd82ccd961399808d0504c94a" }   # 0.6.0, until it is indexed (D70)
 openhal.host     = { path = "modules/host" }
 openhal.emu      = { path = "modules/emu" }
 # base, by commit (D84)

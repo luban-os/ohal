@@ -1,0 +1,48 @@
+# openhal.gpu: the system's graphics cards, given over a connection to a program that cannot load their driver (openhal
+# 0.6 §11). It is portable: Vulkan's loader is the index's (`compat.vulkan`), which finds the drivers of a system. The
+# program `openhal-gpu` is started with the connection as its input, one for each program that uses a card.
+[package]
+namespace   = "openhal"
+name        = "gpu"
+version     = "0.1.0"
+description = "The system's graphics cards for programs that load no driver: Vulkan's commands from shared memory, carried out"
+license     = "Apache-2.0"
+
+# The program has its whole name wherever it is laid; the library is for whoever gives a card in a process of its own.
+[targets.openhal-gpu]
+kind = "bin"
+main = "src/main.cpp"
+
+[targets.gpu]
+kind = "lib"
+
+[dependencies]
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "f01f88cf97e794fbd82ccd961399808d0504c94a" }   # 0.6.0, until it is indexed (D70)
+luban.venus      = { git = "https://github.com/luban-os/mvulkan.git", rev = "b536384f790860d859e0e955e27fd773e7206281" }   # until it is indexed
+compat.vulkan-headers = "1.4.357.0"
+mcpplibs.openkal = ">=0.27.1, <0.28.0"
+
+# Vulkan's loader. The index has what it needs on every target but Linux on arm64, where the provider says that it has none.
+[target.'cfg(not(all(linux, arch = "aarch64")))'.dependencies]
+compat.vulkan = "1.4.357.3"
+
+[target.linux.dependencies]
+mcpplibs.openkal-linux = ">=0.28.6, <0.29.0"
+[target.macos.dependencies]
+mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
+[target.windows.dependencies]
+mcpplibs.openkal-windows = ">=0.24.3, <0.25.0"
+
+[build]
+sources = ["src/*.cppm"]
+[target.'cfg(not(all(linux, arch = "aarch64")))'.build]
+sources = ["src/native/khronos.cpp"]
+[target.'cfg(all(linux, arch = "aarch64"))'.build]
+sources = ["src/native/none.cpp"]
+
+[dev-dependencies]
+mcpplibs.mtest = "0.11.6"
+
+[test]
+programs = "directory"
+discover = ["tests/*.cpp"]

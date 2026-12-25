@@ -1,0 +1,15 @@
+# What needs a graphics card, or a driver that is one in software: met by a run that says so with MTEST_HOST -- linux-gpu,
+# windows-gpu or macos-gpu (the CI job `gpu`, over Mesa's lavapipe, and over MoltenVK on macOS). That job fails when a case is skipped.
+
+# a program that loads no driver uses the system's cards by a provider of its own: it says first what it takes, carries out
+# the commands of each ring in their order, holds no ring back for another that waits, and tells how far one has come
+# (openhal 0.6 §11.2 to §11.6)
+HAL-GPU-CONVERSATION
+
+# memory a program maps is a file it made and the driver has taken: the card writes there, and nothing is copied; the types
+# shown as visible to the host are those that can be given so; a number nothing was given for fails (openhal 0.6 §11.4)
+HAL-GPU-MEMORY
+
+# what a program writes is not trusted: a number names an object of the kind the command means or nothing, and what is no
+# command ends the conversation with its reason (openhal 0.6 §11.7)
+HAL-GPU-UNTRUSTED

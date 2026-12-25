@@ -1,0 +1,751 @@
+// openhal.gpu.renderer: carries out a program's commands with the system's Vulkan.
+//
+// A command is what luban.venus lists: most are read, given to the driver's function of that name and answered, all by one
+// piece of code. What is written out here is what must be otherwise: rings and replies, the objects commands are given to,
+// and memory, where a program's own file takes the place of what the driver would have allocated.
+//
+// Nothing a program writes is trusted: bytes are copied out of shared memory before they are read, and a number has to name
+// an object of the kind the command means. What the driver makes of a wrong use of Vulkan is the program's own loss: this
+// process is its alone.
+module;
+#include <vulkan/vulkan_core.h>
+export module openhal.gpu.renderer;
+
+import std;
+import luban.venus;
+import openhal.gpu;
+import openhal.gpu.memory;
+import openhal.gpu.objects;
+import openhal.gpu.ring;
+
+namespace venus = luban::venus;
+namespace command = luban::venus::command;
+
+export namespace openhal::gpu {
+
+class Renderer : public std::enable_shared_from_this<Renderer> {
+public:
+    using Say  = std::function<void(const Message&)>;    // from any thread
+    using Get  = PFN_vkVoidFunction (*)(VkInstance, const char*);
+
+    // `get` is the system's vkGetInstanceProcAddr. The error says why no card can be used here.
+    static std::expected<std::shared_ptr<Renderer>, std::string> open(Get get, Say say);
+
+    Hello    describe() const;
+    Memories memories;
+
+    // What came over the connection: false when the conversation has to end, which has been said.
+    bool commands(std::span<const std::byte> bytes);
+    bool tell(const Tell& asked);
+    // Says once why nothing more is carried out, and stops every ring.
+    void end(std::string reason);
+    void stop();
+
+private:
+    // Who carries out commands one after another: the connection, a ring, or a stream one of them has carried out.
+    struct Stream {
+        explicit Stream(Objects& objects) : named(objects) {}
+        Named                         named;
+        venus::Arena                  arena;
+        std::shared_ptr<Ring>         ring;             // none for the connection
+        std::shared_ptr<Shared>       reply_memory;     // where replies go, and how far they have come
+        std::span<std::byte>          replies;
+        std::size_t                   replied { 0 };
+        std::vector<std::byte>        reply;
+        bool                          within { false }; // in vkExecuteCommandStreamsMESA
+        std::string                   fault;            // why the conversation has to end
+
+        void wrong(std::string why) { if (fault.empty()) fault = std::move(why); }
+    };
+    using Reader = venus::Reader<Named>;
+    using Entry_point = void (Renderer::*)(Stream&, Reader&, bool answered);
+
+    explicit Renderer(Get get, Say say) : get_(get), say_(std::move(say)), connection_(objects_) {}
+
+    // Carries out whole commands; `came` is told now and then how many bytes more they took.
+    bool run(Stream& s, std::span<const std::byte> bytes, const std::function<void(std::size_t)>& came);
+    template <class C> void one(Stream& s, Reader& in, bool answered);
+    template <class C> void plainly(Stream& s, C& c);
+    template <class C> void registered(Stream& s, C& c);
+    static const std::vector<Entry_point>& entries();
+
+    std::shared_ptr<Side> side_of(VkInstance instance, VkPhysicalDevice card, VkDevice device) const;
+    std::optional<Types>  types_of(const Side& side, VkPhysicalDevice card) const;
+    std::vector<std::shared_ptr<const Side>> cards_of(const Side& instance) const;
+    std::shared_ptr<Ring> ring(std::uint64_t number) const;
+
+    // Rings and replies.
+    void own(Stream& s, command::vkCreateRingMESA& c);
+    void own(Stream& s, command::vkDestroyRingMESA& c);
+    void own(Stream& s, command::vkNotifyRingMESA& c);
+    void own(Stream& s, command::vkWriteRingExtraMESA& c);
+    void own(Stream& s, command::vkSetReplyCommandStreamMESA& c);
+    void own(Stream& s, command::vkSeekReplyCommandStreamMESA& c);
+    void own(Stream& s, command::vkExecuteCommandStreamsMESA& c);
+    void own(Stream& s, command::vkSubmitVirtqueueSeqnoMESA& c);
+    void own(Stream& s, command::vkWaitVirtqueueSeqnoMESA& c);
+    void own(Stream& s, command::vkWaitRingSeqnoMESA& c);
+    // What commands are given to.
+    void own(Stream& s, command::vkEnumerateInstanceVersion& c);
+    void own(Stream& s, command::vkEnumerateInstanceExtensionProperties& c);
+    void own(Stream& s, command::vkEnumerateInstanceLayerProperties& c);
+    void own(Stream& s, command::vkCreateInstance& c);
+    void own(Stream& s, command::vkEnumeratePhysicalDevices& c);
+    void own(Stream& s, command::vkEnumeratePhysicalDeviceGroups& c);
+    void own(Stream& s, command::vkCreateDevice& c);
+    void own(Stream& s, command::vkResetDescriptorPool& c);
+    // Memory.
+    void own(Stream& s, command::vkGetPhysicalDeviceMemoryProperties& c);
+    void own(Stream& s, command::vkGetPhysicalDeviceMemoryProperties2& c);
+    void own(Stream& s, command::vkAllocateMemory& c);
+    void own(Stream& s, command::vkCreateBuffer& c);
+    void own(Stream& s, command::vkCreateImage& c);
+    void own(Stream& s, command::vkGetBufferMemoryRequirements& c);
+    void own(Stream& s, command::vkGetBufferMemoryRequirements2& c);
+    void own(Stream& s, command::vkGetImageMemoryRequirements& c);
+    void own(Stream& s, command::vkGetImageMemoryRequirements2& c);
+    void own(Stream& s, command::vkGetDeviceBufferMemoryRequirements& c);
+    void own(Stream& s, command::vkGetDeviceImageMemoryRequirements& c);
+
+    Get                     get_;
+    Say                     say_;
+    std::uint32_t           version_ { VK_API_VERSION_1_0 };    // of the system's Vulkan
+    venus::Functions        first_;                             // those that need no instance
+    Objects                 objects_;
+    Stream                  connection_;
+    mutable std::shared_mutex                               rings_mutex_;
+    std::unordered_map<std::uint64_t, std::shared_ptr<Ring>> rings_;
+    std::atomic<bool>       ended_ { false };
+};
+
+}  // namespace openhal::gpu
+
+module :private;
+
+namespace openhal::gpu {
+
+namespace {
+
+constexpr const char* kImport = "VK_EXT_external_memory_host";    // how a driver takes a program's memory
+constexpr const char* kPartly = "VK_KHR_portability_subset";      // a driver that is not whole says so, and it has to be asked for
+constexpr auto        kHost   = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+constexpr VkMemoryPropertyFlags kSeen = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+
+// The extensions every device made of a card is asked for; none where the driver takes no memory of a program.
+std::vector<const char*> always(const Side& side, VkPhysicalDevice card) {
+    std::uint32_t count = 0;
+    side.vk.vkEnumerateDeviceExtensionProperties(card, nullptr, &count, nullptr);
+    std::vector<VkExtensionProperties> there(count);
+    side.vk.vkEnumerateDeviceExtensionProperties(card, nullptr, &count, there.data());
+    const auto has = [&](std::string_view name) { return std::ranges::any_of(there, [&](const auto& e) { return name == e.extensionName; }); };
+    if (!has(kImport)) return {};
+    return has(kPartly) ? std::vector{kImport, kPartly} : std::vector{kImport};
+}
+
+// Fills the functions of a level `get` knows, by any of a command's names.
+template <class Get>
+void fill(venus::Functions& vk, Get get, std::initializer_list<venus::Level> levels) {
+    static const auto names = [] {
+        std::unordered_multimap<std::int32_t, const char*> by_number;
+        for (const auto& n : venus::kNames) by_number.emplace(n.number, n.name);
+        return by_number;
+    }();
+    vk.each([&](std::int32_t number, auto& function) {
+        if (!std::ranges::contains(levels, venus::kLevel<std::remove_reference_t<decltype(function)>>)) return;
+        const auto [begin, end] = names.equal_range(number);
+        for (auto at = begin; at != end && !function; ++at)
+            function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(get(at->second));
+    });
+}
+
+// Of a chain a program wrote, which lies in the arena and may be changed: takes out the struct of a type.
+template <class S, class Owner>
+S* taken(Owner& owner, VkStructureType type) {
+    auto* before = reinterpret_cast<VkBaseOutStructure*>(&owner);
+    for (auto* at = before->pNext; at; before = at, at = at->pNext)
+        if (at->sType == type) {
+            before->pNext = at->pNext;
+            return reinterpret_cast<S*>(at);
+        }
+    return nullptr;
+}
+template <class S, class Owner>
+void put_in_front(S& s, Owner& owner) {
+    s.pNext     = owner.pNext;
+    owner.pNext = &s;
+}
+template <class T> T& changeable(const T* p) { return const_cast<T&>(*p); }
+
+// Of a list a program has room for some of: how many it is given, and whether that is all.
+template <class T>
+VkResult listed(std::span<const T> all, std::uint32_t& count, T* into) {
+    if (!into) {
+        count = static_cast<std::uint32_t>(all.size());
+        return VK_SUCCESS;
+    }
+    count = std::min(count, static_cast<std::uint32_t>(all.size()));
+    std::ranges::copy(all.first(count), into);
+    return count < all.size() ? VK_INCOMPLETE : VK_SUCCESS;
+}
+
+template <class C> constexpr bool starts(std::string_view with) {
+    if constexpr (requires { C::kName; }) return std::string_view(C::kName).starts_with(with);
+    else return false;
+}
+
+}  // namespace
+
+// ── the conversation ────────────────────────────────────────────────────────────────────────────────────────────────
+
+std::expected<std::shared_ptr<Renderer>, std::string> Renderer::open(Get get, Say say) {
+    std::shared_ptr<Renderer> made(new Renderer(get, std::move(say)));
+    fill(made->first_, [&](const char* name) { return get(nullptr, name); }, {venus::Level::none});
+    if (made->first_.vkEnumerateInstanceVersion) made->first_.vkEnumerateInstanceVersion(&made->version_);
+    if (!made->first_.vkCreateInstance || made->version_ < VK_API_VERSION_1_1)
+        return std::unexpected("this system has no Vulkan 1.1");
+    made->version_ = std::min(made->version_, venus::kRegistry | 0xfffu);
+    return made;
+}
+
+Hello Renderer::describe() const {
+    Hello hello{.format = venus::kFormat, .registry = venus::kRegistry, .memory_unit = Shared::unit()};
+    for (const auto& e : venus::kExtensions) hello.extensions.push_back(e.number);
+    return hello;
+}
+
+void Renderer::end(std::string reason) {
+    if (ended_.exchange(true)) return;
+    say_(Ended{std::move(reason)});
+    stop();
+}
+
+void Renderer::stop() {
+    const std::shared_lock lock(rings_mutex_);
+    for (const auto& [number, ring] : rings_) ring->stop();
+}
+
+bool Renderer::commands(std::span<const std::byte> bytes) { return run(connection_, bytes, [](std::size_t) {}); }
+
+bool Renderer::tell(const Tell& asked) {
+    const auto at = ring(asked.ring);
+    if (at) at->tell(asked.position);
+    else end("a ring that is not there is asked after");
+    return at != nullptr;
+}
+
+std::shared_ptr<Ring> Renderer::ring(std::uint64_t number) const {
+    const std::shared_lock lock(rings_mutex_);
+    const auto at = rings_.find(number);
+    return at == rings_.end() ? nullptr : at->second;
+}
+
+// ── any command ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const std::vector<Renderer::Entry_point>& Renderer::entries() {
+    static const auto all = []<class... C>(venus::Types<C...>) {
+        std::vector<Entry_point> by_number(static_cast<std::size_t>(std::max({C::kNumber...})) + 1);
+        ((by_number[static_cast<std::size_t>(C::kNumber)] = &Renderer::one<C>), ...);
+        return by_number;
+    }(command::All{});
+    return all;
+}
+
+bool Renderer::run(Stream& s, std::span<const std::byte> bytes, const std::function<void(std::size_t)>& came) {
+    const auto& all = entries();
+    // How far it came is said when somebody may wait for it: every command would be too often.
+    constexpr std::size_t kOften = 4096;
+    std::size_t           unsaid = 0;
+    while (!bytes.empty() && !ended_) {
+        Reader in(bytes, s.arena, s.named);
+        const auto [number, flags] = in.head();
+        const auto entry = number >= 0 && static_cast<std::size_t>(number) < all.size() ? all[static_cast<std::size_t>(number)] : nullptr;
+        if (!in.good() || !entry) s.wrong(std::format("no command {} is known", number));
+        else (this->*entry)(s, in, flags & venus::kWantsReply);
+        if (!s.fault.empty()) {
+            end(s.fault);
+            return false;
+        }
+        s.named.clear();
+        s.arena.clear();
+        const auto taken = bytes.size() - in.left();
+        bytes = bytes.subspan(taken);
+        unsaid += taken;
+        if (bytes.empty() || unsaid >= kOften || flags & venus::kWantsReply) came(std::exchange(unsaid, 0));
+    }
+    return !ended_;
+}
+
+template <class C>
+void Renderer::one(Stream& s, Reader& in, bool answered) {
+    auto c = in.template command<C>();
+    if (!in.good()) {
+        std::string name = std::format("command {}", C::kNumber);
+        if constexpr (requires { C::kName; }) name = C::kName;
+        if (const auto& m = s.named.missing) return s.wrong(std::format("{} names {}, which is no object of the kind {}", name, m->first, static_cast<int>(m->second)));
+        return s.wrong(name + " is not written as a command");
+    }
+    if constexpr (requires { own(s, c); }) own(s, c);
+    else plainly(s, c);
+    if (!s.fault.empty()) return;
+    if (!answered) {
+        // Nobody would hear of it: what waits for such a command later would wait for ever.
+        if constexpr (requires { C::kName; c.ret; })
+            if constexpr (std::is_same_v<decltype(c.ret), VkResult>)
+                if (c.ret < 0) s.wrong(std::format("{} answers {}, and nobody asked", C::kName, static_cast<int>(c.ret)));
+        return;
+    }
+
+    s.reply.clear();
+    venus::Writer<Named, true>(s.reply, s.named).reply(c);
+    if (s.reply.size() > s.replies.size() - s.replied) return s.wrong("there is no room for a reply");
+    std::memcpy(s.replies.data() + s.replied, s.reply.data(), s.reply.size());
+    s.replied += s.reply.size();
+}
+
+// The driver's function of the command's name, and the objects it made or ended.
+template <class C>
+void Renderer::plainly(Stream& s, C& c) {
+    if constexpr (requires { C::call(s.named.side->vk, c); }) {
+        // One that ends objects names them last: by their numbers they go first, so that no number stays for what is gone.
+        if constexpr (starts<C>("vkDestroy") || starts<C>("vkFree")) {
+            constexpr bool kList = std::is_same_v<C, command::vkFreeCommandBuffers> || std::is_same_v<C, command::vkFreeDescriptorSets>;
+            bool last = false;    // whether the one named last is one, and not none
+            auto look = [&](auto handle) { last = handle != decltype(handle){}; };
+            venus::Handles<false, decltype(look)> through(look);
+            C::each(through, c);
+            // Those of a list come after the device and the pool.
+            const auto& known = s.named.known;
+            for (std::size_t i = kList ? 2 : known.size() - last; i < known.size(); ++i) objects_.remove(known[i]);
+        }
+        if (!C::call(s.named.side->vk, c)) return s.wrong(std::format("the driver has no {}", C::kName));
+        registered(s, c);
+    }
+    else s.wrong(std::format("command {} is not carried out here", C::kNumber));
+}
+
+template <class C>
+void Renderer::registered(Stream& s, C& c) {
+    if (s.named.yet.empty()) return;
+    std::uint64_t pool = 0;
+    if constexpr (std::is_same_v<C, command::vkAllocateCommandBuffers> || std::is_same_v<C, command::vkAllocateDescriptorSets>)
+        pool = s.named.known.size() > 1 ? s.named.known[1] : 0;
+    std::size_t next = 0;
+    auto keep = [&](auto handle) {
+        const auto number = next < s.named.yet.size() ? s.named.yet[next] : 0;
+        ++next;
+        if (!number || handle == decltype(handle){}) return;
+        using Kind = venus::Object<decltype(handle)>;
+        Entry entry{.type = Kind::type, .handle = bits_of(handle)};
+        if constexpr (Kind::dispatchable) entry.side = s.named.side;
+        objects_.put(number, std::move(entry), pool);
+        s.named.made.emplace_back(bits_of(handle), number);
+    };
+    venus::Handles<true, decltype(keep)> through(keep);
+    C::each(through, c);
+}
+
+// ── rings and replies ───────────────────────────────────────────────────────────────────────────────────────────────
+
+void Renderer::own(Stream& s, command::vkCreateRingMESA& c) {
+    const auto& info = *c.pCreateInfo;
+    if (s.ring) return s.wrong("a ring is made over the connection");
+    if (info.offset > std::numeric_limits<std::uint32_t>::max()) return s.wrong("a ring outside its memory");
+    Ring::Layout at{.memory = memories.find(info.resourceId),
+                    .head = info.offset + info.headOffset, .tail = info.offset + info.tailOffset, .status = info.offset + info.statusOffset,
+                    .buffer = info.offset + info.bufferOffset, .size = info.bufferSize,
+                    .extra = info.offset + info.extraOffset, .extra_size = info.extraSize,
+                    .idle = std::chrono::nanoseconds(std::min<std::uint64_t>(info.idleTimeout, 5'000'000))};
+    if (auto why = Ring::wrong(at); !why.empty()) return s.wrong(std::move(why));
+    auto made = std::make_shared<Ring>(c.ring, std::move(at));
+    {
+        const std::unique_lock lock(rings_mutex_);
+        if (!rings_.try_emplace(c.ring, made).second) return s.wrong("a ring is made twice");
+    }
+    // The stream lives as long as the thread; what it waits for in the driver may last longer than the ring is wanted.
+    auto stream  = std::make_shared<Stream>(objects_);
+    stream->ring = made;
+    made->start([self = shared_from_this(), stream](std::span<const std::byte> bytes, const std::function<void(std::size_t)>& came) {
+        return self->run(*stream, bytes, came);
+    }, say_);
+}
+
+void Renderer::own(Stream& s, command::vkDestroyRingMESA& c) {
+    std::shared_ptr<Ring> last;
+    if (s.ring) return s.wrong("a ring is ended over the connection");
+    {
+        const std::unique_lock lock(rings_mutex_);
+        const auto at = rings_.find(c.ring);
+        if (at == rings_.end()) return s.wrong("a ring that is not there is ended");
+        last = std::move(at->second);
+        rings_.erase(at);
+    }
+    last->stop();
+}
+
+void Renderer::own(Stream& s, command::vkNotifyRingMESA& c) {
+    if (const auto at = ring(c.ring)) at->wake();
+    else s.wrong("a ring that is not there is woken");
+}
+
+void Renderer::own(Stream& s, command::vkWriteRingExtraMESA& c) {
+    const auto at = ring(c.ring);
+    if (!at || !at->write_extra(c.offset, c.value)) s.wrong("a word outside a ring's extra ones is written");
+}
+
+void Renderer::own(Stream& s, command::vkSetReplyCommandStreamMESA& c) {
+    s.reply_memory = memories.find(c.pStream->resourceId);
+    const auto part = s.reply_memory ? s.reply_memory->part(c.pStream->offset, c.pStream->size) : std::nullopt;
+    if (!part) return s.wrong("replies are to go to memory that is not there");
+    s.replies = *part;
+    s.replied = 0;
+}
+
+void Renderer::own(Stream& s, command::vkSeekReplyCommandStreamMESA& c) {
+    if (c.position > s.replies.size()) return s.wrong("replies are to go beyond their memory");
+    s.replied = c.position;
+}
+
+void Renderer::own(Stream& s, command::vkExecuteCommandStreamsMESA& c) {
+    if (s.within) return s.wrong("a stream of commands has streams of its own");
+    // The commands of a stream are read with an arena and names of their own: this command's are still in use. One stream is
+    // carried out after another, so whatever depends on one before it finds it done.
+    Stream inner(objects_);
+    inner.within       = true;
+    inner.ring         = s.ring;
+    inner.reply_memory = s.reply_memory;
+    inner.replies      = s.replies;
+    inner.replied      = s.replied;
+    for (std::uint32_t i = 0; i < c.streamCount && s.fault.empty(); ++i) {
+        const auto& of     = c.pStreams[i];
+        const auto  memory = memories.find(of.resourceId);
+        const auto  part   = memory ? memory->part(of.offset, of.size) : std::nullopt;
+        if (!part) return s.wrong("a stream of commands is in memory that is not there");
+        if (c.pReplyPositions) {
+            if (c.pReplyPositions[i] > inner.replies.size()) return s.wrong("replies are to go beyond their memory");
+            inner.replied = c.pReplyPositions[i];
+        }
+        const std::vector<std::byte> bytes(part->begin(), part->end());
+        if (!run(inner, bytes, [](std::size_t) {})) return s.wrong(inner.fault);
+    }
+    s.replied = inner.replied;
+}
+
+void Renderer::own(Stream& s, command::vkSubmitVirtqueueSeqnoMESA& c) {
+    const auto at = ring(c.ring);
+    if (s.ring || !at) return s.wrong("the connection says to a ring how far it has come");
+    at->message(c.seqno);
+}
+
+void Renderer::own(Stream& s, command::vkWaitVirtqueueSeqnoMESA& c) {
+    if (!s.ring) return s.wrong("the connection waits for itself");
+    if (!s.ring->wait_message(c.seqno)) s.wrong("the ring was ended while it waited");
+}
+
+void Renderer::own(Stream& s, command::vkWaitRingSeqnoMESA& c) {
+    const auto at = ring(c.ring);
+    if (!s.ring || !at || at == s.ring) return s.wrong("a ring waits for another");
+    if (!at->wait_head(static_cast<std::uint32_t>(c.seqno))) s.wrong("the ring that was waited for has ended");
+}
+
+// ── instances, cards and devices ────────────────────────────────────────────────────────────────────────────────────
+
+void Renderer::own(Stream&, command::vkEnumerateInstanceVersion& c) {
+    *c.pApiVersion = version_;
+    c.ret          = VK_SUCCESS;
+}
+
+// Layers are the program's own affair: they lie between it and its driver, not here.
+void Renderer::own(Stream&, command::vkEnumerateInstanceLayerProperties& c) { c.ret = listed<VkLayerProperties>({}, *c.pPropertyCount, c.pProperties); }
+
+void Renderer::own(Stream& s, command::vkEnumerateInstanceExtensionProperties& c) {
+    c.pLayerName = nullptr;
+    if (!command::vkEnumerateInstanceExtensionProperties::call(first_, c)) s.wrong("the system lists no extensions");
+}
+
+void Renderer::own(Stream& s, command::vkCreateInstance& c) {
+    auto& info = changeable(c.pCreateInfo);
+    // The newest version the system has: what a program is shown of it is its own driver's to say.
+    VkApplicationInfo app{.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    if (info.pApplicationInfo) app = *info.pApplicationInfo;
+    app.apiVersion         = version_;
+    info.pApplicationInfo  = &app;
+    info.enabledLayerCount = 0;
+
+    std::uint32_t count = 0;
+    first_.vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr);
+    std::vector<VkExtensionProperties> there(count);
+    first_.vkEnumerateInstanceExtensionProperties(nullptr, &count, there.data());
+    std::vector<const char*> names(info.ppEnabledExtensionNames, info.ppEnabledExtensionNames + info.enabledExtensionCount);
+    // A driver that is not whole, as Vulkan over Metal is not, is listed only when it is asked for.
+    constexpr const char* kPortable = "VK_KHR_portability_enumeration";
+    if (std::ranges::any_of(there, [&](const auto& e) { return std::string_view(e.extensionName) == kPortable; })) {
+        if (std::ranges::none_of(names, [&](std::string_view n) { return n == kPortable; })) names.push_back(kPortable);
+        info.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    }
+    info.enabledExtensionCount   = static_cast<std::uint32_t>(names.size());
+    info.ppEnabledExtensionNames = names.data();
+
+    command::vkCreateInstance::call(first_, c);
+    if (c.ret != VK_SUCCESS || s.named.yet.empty()) return;
+    auto side   = side_of(*c.pInstance, {}, {});
+    side->cards = cards_of(*side);
+    objects_.put(s.named.yet[0], {.type = VK_OBJECT_TYPE_INSTANCE, .handle = bits_of(*c.pInstance), .side = std::move(side)});
+    s.named.made.emplace_back(bits_of(*c.pInstance), s.named.yet[0]);
+}
+
+std::shared_ptr<Side> Renderer::side_of(VkInstance instance, VkPhysicalDevice card, VkDevice device) const {
+    auto side      = std::make_shared<Side>();
+    side->instance = instance;
+    side->card     = card;
+    const auto of_instance = [&](const char* name) { return get_(instance, name); };
+    if (device) {
+        const auto get = reinterpret_cast<PFN_vkGetDeviceProcAddr>(get_(instance, "vkGetDeviceProcAddr"));
+        fill(side->vk, [&](const char* name) { return get(device, name); }, {venus::Level::device});
+    }
+    else fill(side->vk, of_instance, {venus::Level::instance});
+    return side;
+}
+
+// What a program is shown of a card's memory (openhal §11.4); nothing where the driver takes no memory of a program.
+std::optional<Types> Renderer::types_of(const Side& side, VkPhysicalDevice card) const {
+    const auto names = always(side, card);
+    VkPhysicalDeviceProperties about{};
+    side.vk.vkGetPhysicalDeviceProperties(card, &about);
+    if (about.apiVersion < VK_API_VERSION_1_1 || names.empty()) return std::nullopt;
+
+    // Which types take a program's memory is a question to a device.
+    const float                   priority = 1;
+    const VkDeviceQueueCreateInfo queue{.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueCount = 1, .pQueuePriorities = &priority};
+    const VkDeviceCreateInfo      info{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue,
+                                       .enabledExtensionCount = static_cast<std::uint32_t>(names.size()), .ppEnabledExtensionNames = names.data()};
+    VkDevice device{};
+    if (side.vk.vkCreateDevice(card, &info, nullptr, &device) != VK_SUCCESS) return std::nullopt;
+    VkPhysicalDeviceExternalMemoryHostPropertiesEXT limits{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+    VkPhysicalDeviceProperties2 more{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &limits};
+    side.vk.vkGetPhysicalDeviceProperties2(card, &more);
+    Types types;
+    types.unit = std::max<VkDeviceSize>(limits.minImportedHostPointerAlignment, 4096);
+    const bool larger = types.unit > Shared::unit();    // than the program was told to give
+    std::vector<std::byte> room(2 * types.unit);
+    void*                  page  = room.data();
+    std::size_t            space = room.size();
+    std::align(types.unit, types.unit, page, space);
+    const auto get_device = reinterpret_cast<PFN_vkGetDeviceProcAddr>(get_(side.instance, "vkGetDeviceProcAddr"));
+    const auto takes      = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(get_device(device, "vkGetMemoryHostPointerPropertiesEXT"));
+    VkMemoryHostPointerPropertiesEXT pointer{.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+    if (larger || (takes && takes(device, kHost, page, &pointer) != VK_SUCCESS)) pointer.memoryTypeBits = 0;
+    reinterpret_cast<PFN_vkDestroyDevice>(get_device(device, "vkDestroyDevice"))(device, nullptr);
+
+    VkPhysicalDeviceMemoryProperties real{};
+    side.vk.vkGetPhysicalDeviceMemoryProperties(card, &real);
+    types.shown.memoryHeapCount = real.memoryHeapCount;
+    std::ranges::copy(real.memoryHeaps, types.shown.memoryHeaps);
+    const auto show = [&](std::uint32_t type, VkMemoryPropertyFlags flags, bool shared) {
+        auto& n = types.shown.memoryTypeCount;
+        if (n == VK_MAX_MEMORY_TYPES) return;
+        types.shown.memoryTypes[n] = {flags, real.memoryTypes[type].heapIndex};
+        types.real[n]              = type;
+        types.shared |= shared ? 1u << n : 0;
+        ++n;
+    };
+    for (std::uint32_t i = 0; i < real.memoryTypeCount; ++i) {
+        const auto flags  = real.memoryTypes[i].propertyFlags;
+        const auto unseen = flags & ~kSeen;
+        if (!(flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) show(i, flags, false);
+        else if (pointer.memoryTypeBits >> i & 1) {
+            // The card's own memory, where the host sees all of it: once as the driver allocates it, for what no program maps.
+            if (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) show(i, unseen, false);
+            show(i, flags, true);
+        }
+        // Of the card's memory the host sees through a window the program is shown the memory without the window, once.
+        else if (std::ranges::none_of(std::span(real.memoryTypes).first(real.memoryTypeCount), [&](const VkMemoryType& t) {
+                     return t.heapIndex == real.memoryTypes[i].heapIndex && t.propertyFlags == unseen;
+                 }))
+            show(i, unseen, false);
+    }
+    return types.shared ? std::optional(types) : std::nullopt;
+}
+
+std::vector<std::shared_ptr<const Side>> Renderer::cards_of(const Side& instance) const {
+    std::uint32_t count = 0;
+    instance.vk.vkEnumeratePhysicalDevices(instance.instance, &count, nullptr);
+    std::vector<VkPhysicalDevice> cards(count);
+    instance.vk.vkEnumeratePhysicalDevices(instance.instance, &count, cards.data());
+    std::vector<std::shared_ptr<const Side>> out;
+    for (const auto card : std::span(cards).first(count))
+        if (auto types = types_of(instance, card)) {
+            auto side   = std::make_shared<Side>(instance);
+            side->card  = card;
+            side->types = *types;
+            out.push_back(std::move(side));
+        }
+    return out;
+}
+
+void Renderer::own(Stream& s, command::vkEnumeratePhysicalDevices& c) {
+    const auto& cards = s.named.side->cards;
+    std::vector<VkPhysicalDevice> handles;
+    for (const auto& card : cards) handles.push_back(card->card);
+    c.ret = listed<VkPhysicalDevice>(handles, *c.pPhysicalDeviceCount, c.pPhysicalDevices);
+    for (std::uint32_t i = 0; c.pPhysicalDevices && i < *c.pPhysicalDeviceCount && i < s.named.yet.size(); ++i) {
+        objects_.put(s.named.yet[i], {.type = VK_OBJECT_TYPE_PHYSICAL_DEVICE, .handle = bits_of(handles[i]), .side = cards[i]});
+        s.named.made.emplace_back(bits_of(handles[i]), s.named.yet[i]);
+    }
+}
+
+// Each card is a group of its own.
+void Renderer::own(Stream& s, command::vkEnumeratePhysicalDeviceGroups& c) {
+    const auto& cards = s.named.side->cards;
+    if (!c.pPhysicalDeviceGroupProperties) *c.pPhysicalDeviceGroupCount = static_cast<std::uint32_t>(cards.size());
+    else {
+        const auto n = std::min(*c.pPhysicalDeviceGroupCount, static_cast<std::uint32_t>(cards.size()));
+        for (std::uint32_t i = 0; i < n; ++i) {
+            c.pPhysicalDeviceGroupProperties[i].physicalDeviceCount = 1;
+            c.pPhysicalDeviceGroupProperties[i].physicalDevices[0]  = cards[i]->card;
+            c.pPhysicalDeviceGroupProperties[i].subsetAllocation    = VK_FALSE;
+        }
+        *c.pPhysicalDeviceGroupCount = n;
+    }
+    c.ret = c.pPhysicalDeviceGroupProperties && *c.pPhysicalDeviceGroupCount < cards.size() ? VK_INCOMPLETE : VK_SUCCESS;
+}
+
+void Renderer::own(Stream& s, command::vkCreateDevice& c) {
+    const auto card = s.named.side;
+    auto&      info = changeable(c.pCreateInfo);
+    std::vector<const char*> names(info.ppEnabledExtensionNames, info.ppEnabledExtensionNames + info.enabledExtensionCount);
+    names.append_range(always(*card, card->card));
+    info.enabledExtensionCount   = static_cast<std::uint32_t>(names.size());
+    info.ppEnabledExtensionNames = names.data();
+    info.enabledLayerCount       = 0;
+    command::vkCreateDevice::call(card->vk, c);
+    if (c.ret != VK_SUCCESS || s.named.yet.empty()) return;
+    auto side   = side_of(card->instance, card->card, *c.pDevice);
+    side->types = card->types;
+    side->of    = card;
+    objects_.put(s.named.yet[0], {.type = VK_OBJECT_TYPE_DEVICE, .handle = bits_of(*c.pDevice), .side = std::move(side)});
+    s.named.made.emplace_back(bits_of(*c.pDevice), s.named.yet[0]);
+}
+
+void Renderer::own(Stream& s, command::vkResetDescriptorPool& c) {
+    if (s.named.known.size() > 1) objects_.reset(s.named.known[1]);
+    plainly(s, c);
+}
+
+// ── memory ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+void Renderer::own(Stream& s, command::vkGetPhysicalDeviceMemoryProperties& c) { *c.pMemoryProperties = s.named.side->types.shown; }
+
+void Renderer::own(Stream& s, command::vkGetPhysicalDeviceMemoryProperties2& c) {
+    plainly(s, c);
+    c.pMemoryProperties->memoryProperties = s.named.side->types.shown;
+}
+
+void Renderer::own(Stream& s, command::vkAllocateMemory& c) {
+    auto&       info  = changeable(c.pAllocateInfo);
+    const auto& types = s.named.side->types;
+    if (info.memoryTypeIndex >= types.shown.memoryTypeCount) return s.wrong("memory of a type that is not shown");
+    const bool shared    = types.shared >> info.memoryTypeIndex & 1;
+    info.memoryTypeIndex = types.real[info.memoryTypeIndex];
+    taken<VkExportMemoryAllocateInfo>(info, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO);
+
+    std::shared_ptr<Shared>          memory;
+    VkImportMemoryHostPointerInfoEXT host{.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, .handleType = kHost};
+    if (const auto* from = taken<venus::VkImportMemoryResourceInfoMESA>(info, venus::Listed<venus::VkImportMemoryResourceInfoMESA>::type)) {
+        memory = memories.find(from->resourceId);
+        // The driver takes whole units, and no more than there is.
+        const auto size = (info.allocationSize + types.unit - 1) / types.unit * types.unit;
+        if (!shared || !memory || size < info.allocationSize || size > memory->bytes().size()) {
+            c.ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
+            return;
+        }
+        info.allocationSize = size;
+        host.pHostPointer   = memory->bytes().data();
+        put_in_front(host, info);
+    }
+    plainly(s, c);
+    if (memory && c.ret == VK_SUCCESS && !s.named.yet.empty())
+        objects_.put(s.named.yet[0], {.type = VK_OBJECT_TYPE_DEVICE_MEMORY, .handle = bits_of(*c.pMemory), .memory = std::move(memory)});
+}
+
+namespace {
+
+// Says to the driver that a buffer or an image may lie in a program's memory, where it can. False where it cannot.
+struct May_be_shared {
+    VkExternalMemoryBufferCreateInfo buffer{.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, .handleTypes = kHost};
+    VkExternalMemoryImageCreateInfo  image{.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, .handleTypes = kHost};
+
+    bool operator()(const Side& card, VkBufferCreateInfo& info) {
+        taken<VkExternalMemoryBufferCreateInfo>(info, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO);
+        const VkPhysicalDeviceExternalBufferInfo asked{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO, .flags = info.flags,
+                                                       .usage = info.usage, .handleType = kHost};
+        VkExternalBufferProperties answer{.sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
+        card.vk.vkGetPhysicalDeviceExternalBufferProperties(card.card, &asked, &answer);
+        if (!(answer.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)) return false;
+        put_in_front(buffer, info);
+        return true;
+    }
+    // Only an image whose rows lie one after another: what a driver arranges as it likes is its own to allocate.
+    bool operator()(const Side& card, VkImageCreateInfo& info) {
+        taken<VkExternalMemoryImageCreateInfo>(info, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO);
+        if (info.tiling != VK_IMAGE_TILING_LINEAR) return false;
+        const VkPhysicalDeviceExternalImageFormatInfo from{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO, .handleType = kHost};
+        const VkPhysicalDeviceImageFormatInfo2 asked{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2, .pNext = &from, .format = info.format,
+                                                     .type = info.imageType, .tiling = info.tiling, .usage = info.usage, .flags = info.flags};
+        VkExternalImageFormatProperties outside{.sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES};
+        VkImageFormatProperties2        answer{.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2, .pNext = &outside};
+        const bool can = card.vk.vkGetPhysicalDeviceImageFormatProperties2(card.card, &asked, &answer) == VK_SUCCESS
+                         && outside.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
+        if (can && info.initialLayout == VK_IMAGE_LAYOUT_UNDEFINED) put_in_front(image, info);
+        return true;    // Vulkan promises a program that it can map such an image
+    }
+};
+
+}  // namespace
+
+void Renderer::own(Stream& s, command::vkCreateBuffer& c) {
+    May_be_shared may;
+    const bool    shares = may(*s.named.side->of, changeable(c.pCreateInfo));
+    plainly(s, c);
+    if (c.ret == VK_SUCCESS && !shares && !s.named.yet.empty())
+        objects_.put(s.named.yet[0], {.type = VK_OBJECT_TYPE_BUFFER, .handle = bits_of(*c.pBuffer), .shares = false});
+}
+
+void Renderer::own(Stream& s, command::vkCreateImage& c) {
+    May_be_shared may;
+    const bool    shares = may(*s.named.side->of, changeable(c.pCreateInfo));
+    plainly(s, c);
+    if (c.ret == VK_SUCCESS && !shares && !s.named.yet.empty())
+        objects_.put(s.named.yet[0], {.type = VK_OBJECT_TYPE_IMAGE, .handle = bits_of(*c.pImage), .shares = false});
+}
+
+namespace {
+
+void shown(const Named& named, const Objects& objects, VkMemoryRequirements& needs) {
+    const auto entry     = objects.find(named.known.back());
+    needs.memoryTypeBits = named.side->types.of(needs.memoryTypeBits, entry && entry->shares);
+}
+
+}  // namespace
+
+void Renderer::own(Stream& s, command::vkGetBufferMemoryRequirements& c) { plainly(s, c); shown(s.named, objects_, *c.pMemoryRequirements); }
+void Renderer::own(Stream& s, command::vkGetBufferMemoryRequirements2& c) { plainly(s, c); shown(s.named, objects_, c.pMemoryRequirements->memoryRequirements); }
+void Renderer::own(Stream& s, command::vkGetImageMemoryRequirements& c) { plainly(s, c); shown(s.named, objects_, *c.pMemoryRequirements); }
+void Renderer::own(Stream& s, command::vkGetImageMemoryRequirements2& c) { plainly(s, c); shown(s.named, objects_, c.pMemoryRequirements->memoryRequirements); }
+
+void Renderer::own(Stream& s, command::vkGetDeviceBufferMemoryRequirements& c) {
+    May_be_shared may;
+    const bool    shares = may(*s.named.side->of, changeable(c.pInfo->pCreateInfo));
+    plainly(s, c);
+    auto& needs = c.pMemoryRequirements->memoryRequirements;
+    needs.memoryTypeBits = s.named.side->types.of(needs.memoryTypeBits, shares);
+}
+
+void Renderer::own(Stream& s, command::vkGetDeviceImageMemoryRequirements& c) {
+    May_be_shared may;
+    const bool    shares = may(*s.named.side->of, changeable(c.pInfo->pCreateInfo));
+    plainly(s, c);
+    auto& needs = c.pMemoryRequirements->memoryRequirements;
+    needs.memoryTypeBits = s.named.side->types.of(needs.memoryTypeBits, shares);
+}
+
+}  // namespace openhal::gpu
