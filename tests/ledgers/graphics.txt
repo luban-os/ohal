@@ -1,5 +1,5 @@
-# What needs a graphics card, or a driver that is one in software: met by a run that says so with MTEST_HOST -- linux-gpu or
-# windows-gpu (the CI job `gpu`, over Mesa's lavapipe). That job fails when a case is skipped.
+# What needs a graphics card, or a driver that is one in software: met by a run that says so with MTEST_HOST -- linux-gpu,
+# windows-gpu or macos-gpu (the CI job `gpu`, over Mesa's lavapipe, and over MoltenVK on macOS). That job fails when a case is skipped.
 
 # a program that loads no driver uses the system's cards by a provider of its own: it says first what it takes, carries out
 # the commands of each ring in their order, holds no ring back for another that waits, and tells how far one has come

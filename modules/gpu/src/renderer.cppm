@@ -127,8 +127,20 @@ namespace openhal::gpu {
 namespace {
 
 constexpr const char* kImport = "VK_EXT_external_memory_host";    // how a driver takes a program's memory
+constexpr const char* kPartly = "VK_KHR_portability_subset";      // a driver that is not whole says so, and it has to be asked for
 constexpr auto        kHost   = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
 constexpr VkMemoryPropertyFlags kSeen = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+
+// The extensions every device made of a card is asked for; none where the driver takes no memory of a program.
+std::vector<const char*> always(const Side& side, VkPhysicalDevice card) {
+    std::uint32_t count = 0;
+    side.vk.vkEnumerateDeviceExtensionProperties(card, nullptr, &count, nullptr);
+    std::vector<VkExtensionProperties> there(count);
+    side.vk.vkEnumerateDeviceExtensionProperties(card, nullptr, &count, there.data());
+    const auto has = [&](std::string_view name) { return std::ranges::any_of(there, [&](const auto& e) { return name == e.extensionName; }); };
+    if (!has(kImport)) return {};
+    return has(kPartly) ? std::vector{kImport, kPartly} : std::vector{kImport};
+}
 
 // Fills the functions of a level `get` knows, by any of a command's names.
 template <class Get>
@@ -496,20 +508,16 @@ std::shared_ptr<Side> Renderer::side_of(VkInstance instance, VkPhysicalDevice ca
 
 // What a program is shown of a card's memory (openhal §11.4); nothing where the driver takes no memory of a program.
 std::optional<Types> Renderer::types_of(const Side& side, VkPhysicalDevice card) const {
-    std::uint32_t count = 0;
-    side.vk.vkEnumerateDeviceExtensionProperties(card, nullptr, &count, nullptr);
-    std::vector<VkExtensionProperties> there(count);
-    side.vk.vkEnumerateDeviceExtensionProperties(card, nullptr, &count, there.data());
+    const auto names = always(side, card);
     VkPhysicalDeviceProperties about{};
     side.vk.vkGetPhysicalDeviceProperties(card, &about);
-    if (about.apiVersion < VK_API_VERSION_1_1 || std::ranges::none_of(there, [](const auto& e) { return std::string_view(e.extensionName) == kImport; }))
-        return std::nullopt;
+    if (about.apiVersion < VK_API_VERSION_1_1 || names.empty()) return std::nullopt;
 
     // Which types take a program's memory is a question to a device.
     const float                   priority = 1;
     const VkDeviceQueueCreateInfo queue{.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueCount = 1, .pQueuePriorities = &priority};
     const VkDeviceCreateInfo      info{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue,
-                                       .enabledExtensionCount = 1, .ppEnabledExtensionNames = &kImport};
+                                       .enabledExtensionCount = static_cast<std::uint32_t>(names.size()), .ppEnabledExtensionNames = names.data()};
     VkDevice device{};
     if (side.vk.vkCreateDevice(card, &info, nullptr, &device) != VK_SUCCESS) return std::nullopt;
     VkPhysicalDeviceExternalMemoryHostPropertiesEXT limits{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
@@ -604,7 +612,7 @@ void Renderer::own(Stream& s, command::vkCreateDevice& c) {
     const auto card = s.named.side;
     auto&      info = changeable(c.pCreateInfo);
     std::vector<const char*> names(info.ppEnabledExtensionNames, info.ppEnabledExtensionNames + info.enabledExtensionCount);
-    names.push_back(kImport);
+    names.append_range(always(*card, card->card));
     info.enabledExtensionCount   = static_cast<std::uint32_t>(names.size());
     info.ppEnabledExtensionNames = names.data();
     info.enabledLayerCount       = 0;

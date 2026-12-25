@@ -158,7 +158,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]    # the index has no Vulkan loader for Linux on arm64 yet
+        include:    # the index has no Vulkan loader for Linux on arm64 yet
+          - { os: ubuntu-24.04, host: linux-gpu }
+          - { os: windows-2025, host: windows-gpu }
+          - { os: macos-15,     host: macos-gpu }
     defaults:
       run:
         shell: bash
@@ -169,11 +172,11 @@ jobs:
       - name: The provider's cases
         run: |
           set -o pipefail
-          MTEST_HOST=${{ runner.os == 'Windows' && 'windows-gpu' || 'linux-gpu' }} mtest run --set full --program '*gpu/provider_test' --group "$GITHUB_RUN_ID-gpu" | tee run.txt
+          MTEST_HOST=${{ matrix.host }} mtest run --set full --program '*gpu/provider_test' --group "$GITHUB_RUN_ID-gpu" | tee run.txt
       - name: No case was skipped
         run: grep -E '^run .* 0 skipped' run.txt || { echo "::error::a case was skipped with a card here"; exit 1; }
       - name: Gate (failures and requirements)
-        run: MTEST_HOST=${{ runner.os == 'Windows' && 'windows-gpu' || 'linux-gpu' }} mtest gate --set full --group "$GITHUB_RUN_ID-gpu"
+        run: MTEST_HOST=${{ matrix.host }} mtest gate --set full --group "$GITHUB_RUN_ID-gpu"
 
   # The Hypervisor.framework provider on a Mac: built, signed, started. GitHub's Macs give no virtual machine
   # (HV_UNSUPPORTED), so what this job reads is the refusal; a person runs the checks (tools/try-on-a-mac.sh).

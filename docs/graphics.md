@@ -52,6 +52,7 @@ On a Linux with an RTX 4080, a frame of 256 x 256 pixels, recorded, submitted an
 ## What it does not do yet
 
 - Linux on arm64: the package index lacks a part of Vulkan's loader for it, so the provider there says that it has none.
-- macOS: Vulkan is there a library over Metal (MoltenVK), which has not been tried.
+- macOS has Vulkan as a library over Metal (MoltenVK). What it leaves out of Vulkan it says by `VK_KHR_portability_subset`, which
+  Mesa's format has no name for: a program is not told, and draws with what is there.
 - The provider keeps the rights of its user; which it can give up without a driver failing is not settled.
 - A window: a program shows a picture itself, from the memory it mapped.

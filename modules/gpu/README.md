@@ -24,4 +24,4 @@ VK_DRIVER_FILES=<a driver's manifest> OPENHAL_GPU=<path of openhal-gpu> cards   
 - It draws nothing by itself and shows no window: pictures come back in shared memory.
 
 `mcpp test -p gpu` runs its cases; without a card, `VK_DRIVER_FILES` names a software driver (`xlings install
-mesa-lavapipe`). More: [graphics cards](../../docs/graphics.md).
+mesa-lavapipe`), and on macOS MoltenVK (`moltenvk`). More: [graphics cards](../../docs/graphics.md).
