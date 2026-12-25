@@ -19,7 +19,7 @@ public:
     // Bits of the status word.
     static constexpr std::uint32_t kIdle = 1, kFatal = 2, kAlive = 4;
 
-    // Carries out the whole commands `bytes` holds, one after another: calls `came` with how many bytes each took. False
+    // Carries out the whole commands `bytes` holds, one after another: calls `came` with how many bytes more they took. False
     // when there is nothing to go on with.
     using Run = std::function<bool(std::span<const std::byte> bytes, const std::function<void(std::size_t)>& came)>;
 

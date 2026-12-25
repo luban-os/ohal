@@ -146,7 +146,9 @@ UTest Provider__ACardWritesToAProgramsMemory{"Provider.ACardWritesToAProgramsMem
     VkInstance             instance = numbered<VkInstance>(10);
     const VkInstanceCreateInfo of{.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     command::vkCreateInstance  create{.pCreateInfo = &of, .pInstance = &instance};
-    expect(fatal(eq(int{user.ask(create).ret}, int{VK_SUCCESS})));
+    user.ask(create);
+    if (create.ret == VK_ERROR_INCOMPATIBLE_DRIVER) skip("no graphics card here has a driver for Vulkan");
+    expect(fatal(eq(int{create.ret}, int{VK_SUCCESS})));
 
     std::uint32_t                       count = 1;
     VkPhysicalDevice                    card  = numbered<VkPhysicalDevice>(11);
@@ -235,7 +237,9 @@ UTest Provider__ANumberNamesAnObjectOfItsKindOnly{"Provider.ANumberNamesAnObject
     VkInstance                 instance = numbered<VkInstance>(10);
     const VkInstanceCreateInfo of{.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     command::vkCreateInstance  create{.pCreateInfo = &of, .pInstance = &instance};
-    expect(fatal(eq(int{user.ask(create).ret}, int{VK_SUCCESS})));
+    user.ask(create);
+    if (create.ret == VK_ERROR_INCOMPATIBLE_DRIVER) skip("no graphics card here has a driver for Vulkan");
+    expect(fatal(eq(int{create.ret}, int{VK_SUCCESS})));
     // The instance where a device is meant.
     user.say(command::vkDeviceWaitIdle{.device = numbered<VkDevice>(10)});
     const auto answer = user.receive();
@@ -266,4 +270,18 @@ UTest Provider__WhatIsNoCommandIsNotCarriedOut{"Provider.WhatIsNoCommandIsNotCar
         ended += answer && std::holds_alternative<Ended>(*answer);
     }
     expect(eq(ended, 60));
+}};
+
+UTest Provider__WhatFailsAndNobodyAskedForEndsTheConversation{"Provider.WhatFailsAndNobodyAskedForEndsTheConversation", tag{"gpu"}, clause{"HAL-GPU-CONVERSATION"}, [] {
+    Caller                     user;
+    VkInstance                 instance = numbered<VkInstance>(10);
+    const char*                unknown  = "VK_KHR_no_such_extension";
+    const VkInstanceCreateInfo of{.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .enabledExtensionCount = 1, .ppEnabledExtensionNames = &unknown};
+    command::vkCreateInstance  create{.pCreateInfo = &of, .pInstance = &instance};
+    expect(int{user.ask(create).ret} < 0);    // who asks is told
+    user.say(create);
+    const auto  answer = user.receive();
+    const auto* ended  = answer ? std::get_if<Ended>(&*answer) : nullptr;
+    expect(fatal(ended != nullptr));
+    expect(ended->reason.contains("vkCreateInstance answers"));
 }};

@@ -20,6 +20,11 @@ file     = "tests/ledgers/processors.txt"
 evidence = "clauses"
 hosts    = ["linux-kvm", "windows-whp"]
 
+[ledger.graphics]
+file     = "tests/ledgers/graphics.txt"
+evidence = "clauses"
+hosts    = ["linux-gpu", "windows-gpu"]
+
 # The random input of every device, for as long as a night allows: the cases the requirement
 # HAL-VIRTIO-UNTRUSTED names, run with OPENHAL_FUZZ_ROUNDS=10000000 (.github/workflows/ci.yml).
 [sets.nightly]

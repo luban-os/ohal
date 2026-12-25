@@ -34,6 +34,7 @@ struct Side {
     VkPhysicalDevice        card {};
     Types                   types;
     std::shared_ptr<const Side> of;    // a device's card, which answers what is asked of a card
+    std::vector<std::shared_ptr<const Side>> cards;    // an instance's, those a program can use
 };
 
 template <class H> std::uint64_t bits_of(H handle) {
@@ -156,36 +157,6 @@ private:
     std::uint64_t               last_ { 0 }, handle_ { 0 }, changes_ { 0 };
     VkObjectType                last_type_ { VK_OBJECT_TYPE_UNKNOWN };
     std::shared_ptr<const Side> last_side_;
-};
-
-// Goes through a command for the handles in it (luban.venus.coder's lists): those it gives, or those it takes.
-template <bool Given, class Visit>
-class Handles {
-public:
-    explicit Handles(Visit visit) : visit_(visit) {}
-    template <class F> void in(F part) { if constexpr (!Given) part(); }
-    template <class F> void out(F part) { if constexpr (Given) part(); }
-    template <class F> void both(F) {}
-    template <class... T> void operator()(T&... each) { (one(&each), ...); }
-    void length(auto&...) {}
-    template <class T> void one(T* p) { many(p, 1); }
-    void maybe_one(auto* p) { one(p); }
-    template <class T> void many(T* p, std::uint64_t n) {
-        if constexpr (luban::venus::Handle<T>)
-            for (std::uint64_t i = 0; p && i < n; ++i) visit_(p[i]);
-    }
-    void maybe_many(auto* p, std::uint64_t n, bool = true) { many(p, n); }
-    void fixed(auto&) {}
-    void bytes(const void*, std::uint64_t) {}
-    void maybe_bytes(const void*, std::uint64_t) {}
-    void text(const char*) {}
-    void maybe_text(const char*) {}
-    void texts(const char* const*, std::uint64_t) {}
-    void never(const void*) {}
-    void chosen(auto&, auto) {}
-
-private:
-    Visit visit_;
 };
 
 }  // namespace openhal::gpu

@@ -149,6 +149,32 @@ jobs:
       - name: Gate (failures and requirements)
         run: MTEST_HOST=windows-whp mtest gate --set full --group "$GITHUB_RUN_ID-whp"
 
+  # The graphics cards' provider with a card: Mesa's lavapipe, which is one in software, where hosted machines have none.
+  gpu:
+    name: gpu ${{ matrix.os }}
+    needs: lint
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/ci/tools.sh mcpp mtest
+      - run: bash tools/ci/card.sh
+      - name: The provider's cases
+        run: |
+          set -o pipefail
+          MTEST_HOST=${{ runner.os == 'Windows' && 'windows-gpu' || 'linux-gpu' }} mtest run --set full --program '*gpu/provider_test' --group "$GITHUB_RUN_ID-gpu" | tee run.txt
+      - name: No case was skipped
+        run: grep -E '^run .* 0 skipped' run.txt || { echo "::error::a case was skipped with a card here"; exit 1; }
+      - name: Gate (failures and requirements)
+        run: MTEST_HOST=${{ runner.os == 'Windows' && 'windows-gpu' || 'linux-gpu' }} mtest gate --set full --group "$GITHUB_RUN_ID-gpu"
+
   # The Hypervisor.framework provider on a Mac: built, signed, started. GitHub's Macs give no virtual machine
   # (HV_UNSUPPORTED), so what this job reads is the refusal; a person runs the checks (tools/try-on-a-mac.sh).
   hvf:

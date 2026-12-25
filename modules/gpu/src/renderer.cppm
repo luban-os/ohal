@@ -62,7 +62,7 @@ private:
 
     explicit Renderer(Get get, Say say) : get_(get), say_(std::move(say)), connection_(objects_) {}
 
-    // Carries out whole commands; `came` is told how many bytes each took.
+    // Carries out whole commands; `came` is told now and then how many bytes more they took.
     bool run(Stream& s, std::span<const std::byte> bytes, const std::function<void(std::size_t)>& came);
     template <class C> void one(Stream& s, Reader& in, bool answered);
     template <class C> void plainly(Stream& s, C& c);
@@ -71,7 +71,7 @@ private:
 
     std::shared_ptr<Side> side_of(VkInstance instance, VkPhysicalDevice card, VkDevice device) const;
     std::optional<Types>  types_of(const Side& side, VkPhysicalDevice card) const;
-    std::vector<std::shared_ptr<const Side>> cards_of(VkInstance instance) const;
+    std::vector<std::shared_ptr<const Side>> cards_of(const Side& instance) const;
     std::shared_ptr<Ring> ring(std::uint64_t number) const;
 
     // Rings and replies.
@@ -239,6 +239,9 @@ const std::vector<Renderer::Entry_point>& Renderer::entries() {
 
 bool Renderer::run(Stream& s, std::span<const std::byte> bytes, const std::function<void(std::size_t)>& came) {
     const auto& all = entries();
+    // How far it came is said when somebody may wait for it: every command would be too often.
+    constexpr std::size_t kOften = 4096;
+    std::size_t           unsaid = 0;
     while (!bytes.empty() && !ended_) {
         Reader in(bytes, s.arena, s.named);
         const auto [number, flags] = in.head();
@@ -253,7 +256,8 @@ bool Renderer::run(Stream& s, std::span<const std::byte> bytes, const std::funct
         s.arena.clear();
         const auto taken = bytes.size() - in.left();
         bytes = bytes.subspan(taken);
-        came(taken);
+        unsaid += taken;
+        if (bytes.empty() || unsaid >= kOften || flags & venus::kWantsReply) came(std::exchange(unsaid, 0));
     }
     return !ended_;
 }
@@ -267,7 +271,14 @@ void Renderer::one(Stream& s, Reader& in, bool answered) {
     }
     if constexpr (requires { own(s, c); }) own(s, c);
     else plainly(s, c);
-    if (!answered || !s.fault.empty()) return;
+    if (!s.fault.empty()) return;
+    if (!answered) {
+        // Nobody would hear of it: what waits for such a command later would wait for ever.
+        if constexpr (requires { C::kName; c.ret; })
+            if constexpr (std::is_same_v<decltype(c.ret), VkResult>)
+                if (c.ret < 0) s.wrong(std::format("{} answers {}, and nobody asked", C::kName, static_cast<int>(c.ret)));
+        return;
+    }
 
     s.reply.clear();
     venus::Writer<Named, true>(s.reply, s.named).reply(c);
@@ -285,7 +296,7 @@ void Renderer::plainly(Stream& s, C& c) {
             constexpr bool kList = std::is_same_v<C, command::vkFreeCommandBuffers> || std::is_same_v<C, command::vkFreeDescriptorSets>;
             bool last = false;    // whether the one named last is one, and not none
             auto look = [&](auto handle) { last = handle != decltype(handle){}; };
-            Handles<false, decltype(look)> through(look);
+            venus::Handles<false, decltype(look)> through(look);
             C::each(through, c);
             // Those of a list come after the device and the pool.
             const auto& known = s.named.known;
@@ -314,7 +325,7 @@ void Renderer::registered(Stream& s, C& c) {
         objects_.put(number, std::move(entry), pool);
         s.named.made.emplace_back(bits_of(handle), number);
     };
-    Handles<true, decltype(keep)> through(keep);
+    venus::Handles<true, decltype(keep)> through(keep);
     C::each(through, c);
 }
 
@@ -461,7 +472,9 @@ void Renderer::own(Stream& s, command::vkCreateInstance& c) {
 
     command::vkCreateInstance::call(first_, c);
     if (c.ret != VK_SUCCESS || s.named.yet.empty()) return;
-    objects_.put(s.named.yet[0], {.type = VK_OBJECT_TYPE_INSTANCE, .handle = bits_of(*c.pInstance), .side = side_of(*c.pInstance, {}, {})});
+    auto side   = side_of(*c.pInstance, {}, {});
+    side->cards = cards_of(*side);
+    objects_.put(s.named.yet[0], {.type = VK_OBJECT_TYPE_INSTANCE, .handle = bits_of(*c.pInstance), .side = std::move(side)});
     s.named.made.emplace_back(bits_of(*c.pInstance), s.named.yet[0]);
 }
 
@@ -537,20 +550,15 @@ std::optional<Types> Renderer::types_of(const Side& side, VkPhysicalDevice card)
     return types.shared ? std::optional(types) : std::nullopt;
 }
 
-std::vector<std::shared_ptr<const Side>> Renderer::cards_of(VkInstance instance) const {
-    static std::mutex                                                                 mutex;
-    static std::unordered_map<VkInstance, std::vector<std::shared_ptr<const Side>>> known;
-    const std::lock_guard lock(mutex);
-    if (const auto at = known.find(instance); at != known.end()) return at->second;
-    const auto    vk    = side_of(instance, {}, {});
+std::vector<std::shared_ptr<const Side>> Renderer::cards_of(const Side& instance) const {
     std::uint32_t count = 0;
-    vk->vk.vkEnumeratePhysicalDevices(instance, &count, nullptr);
+    instance.vk.vkEnumeratePhysicalDevices(instance.instance, &count, nullptr);
     std::vector<VkPhysicalDevice> cards(count);
-    vk->vk.vkEnumeratePhysicalDevices(instance, &count, cards.data());
-    auto& out = known[instance];
+    instance.vk.vkEnumeratePhysicalDevices(instance.instance, &count, cards.data());
+    std::vector<std::shared_ptr<const Side>> out;
     for (const auto card : std::span(cards).first(count))
-        if (auto types = types_of(*vk, card)) {
-            auto side   = std::make_shared<Side>(*vk);
+        if (auto types = types_of(instance, card)) {
+            auto side   = std::make_shared<Side>(instance);
             side->card  = card;
             side->types = *types;
             out.push_back(std::move(side));
@@ -559,7 +567,7 @@ std::vector<std::shared_ptr<const Side>> Renderer::cards_of(VkInstance instance)
 }
 
 void Renderer::own(Stream& s, command::vkEnumeratePhysicalDevices& c) {
-    const auto cards = cards_of(c.instance);
+    const auto& cards = s.named.side->cards;
     std::vector<VkPhysicalDevice> handles;
     for (const auto& card : cards) handles.push_back(card->card);
     c.ret = listed<VkPhysicalDevice>(handles, *c.pPhysicalDeviceCount, c.pPhysicalDevices);
@@ -570,8 +578,8 @@ void Renderer::own(Stream& s, command::vkEnumeratePhysicalDevices& c) {
 }
 
 // Each card is a group of its own.
-void Renderer::own(Stream&, command::vkEnumeratePhysicalDeviceGroups& c) {
-    const auto cards = cards_of(c.instance);
+void Renderer::own(Stream& s, command::vkEnumeratePhysicalDeviceGroups& c) {
+    const auto& cards = s.named.side->cards;
     if (!c.pPhysicalDeviceGroupProperties) *c.pPhysicalDeviceGroupCount = static_cast<std::uint32_t>(cards.size());
     else {
         const auto n = std::min(*c.pPhysicalDeviceGroupCount, static_cast<std::uint32_t>(cards.size()));

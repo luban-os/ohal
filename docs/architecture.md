@@ -28,7 +28,7 @@ it needs by whoever puts it together: where bytes go, what may be reached, which
 
 ```text
   HAL view                              kernel view
-  host · emu · terminal.pty             virtio.* · disk · net.user · cpu (and the program openhal-cpu)
+  host · emu · terminal.pty · gpu       virtio.* · disk · net.user · cpu (and the program openhal-cpu)
             └──────────────────────────────────┬──────────────────────────────────┘
                           openhal: the interfaces and their conformance checks
                     openkal  ·  base (opensal, openbus, xbus)  ·  system headers, in src/native/
@@ -43,6 +43,7 @@ it needs by whoever puts it together: where bytes go, what may be reached, which
 | `openhal.net.user` | a guest's network | openkal |
 | `openhal.cpu.provider`, `.ioapic`, `.pit`, `.arm64` | what providers share | `openhal.cpu`, openkal |
 | `openhal.cpu.hypervisor` | this system's hypervisor as a machine's processors: KVM, WHP or HVF | `.cpu.provider` |
+| `openhal.gpu.provider`, `.renderer`, `.ring`, `.objects`, `.memory` | this system's graphics cards over a connection ([graphics](graphics.md)) | `openhal.gpu`, `luban.venus`, Vulkan's loader, openkal |
 | `openhal.terminal.pty` | terminals left and joined again | `openhal.terminal`; serving, openbus |
 
 No device module imports another's implementation: `block` asks any disk and `net` hands frames to any function, and
