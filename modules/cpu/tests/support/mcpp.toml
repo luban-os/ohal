@@ -1,0 +1,26 @@
+# The machine's side of a processors' provider, for the tests of openhal-cpu: the program started with the connection
+# as its input, the memory file, the events. It is what openhal's conformance checks of processors are given
+# (openhal.conformance.cpu's MachineHarness).
+[package]
+namespace   = "openhal"
+name        = "cpu-harness"
+version     = "0.1.0"
+
+[targets.cpu-harness]
+kind = "lib"
+
+[dependencies]
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "6459665b616d2f55ad907c8d35cb93a812034aff" }   # 0.6.0, until it is indexed (D70)
+mcpplibs.openkal = ">=0.27.1, <0.28.0"
+mcpplibs.os      = "0.4.22"
+mcpplibs.mtest   = "0.11.6"
+
+[target.linux.dependencies]
+mcpplibs.openkal-linux = ">=0.28.6, <0.29.0"
+[target.macos.dependencies]
+mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
+[target.windows.dependencies]
+mcpplibs.openkal-windows = ">=0.24.3, <0.25.0"
+
+[build]
+sources = ["src/*.cppm"]

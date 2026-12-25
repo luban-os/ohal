@@ -18,7 +18,7 @@ sources = ["src/*.cppm"]
 
 [dev-dependencies]
 mcpplibs.mtest = "0.11.6"
-openhal.virtio-harness = { path = "../virtio-harness" }
+openhal.virtio-harness = { path = "tests/support" }
 
 [test]
 programs = "directory"

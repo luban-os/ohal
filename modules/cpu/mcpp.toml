@@ -1,12 +1,20 @@
-# openhal.cpu-provider: what every processors' provider of a machine shares (openhal 0.6 §8, §9): the
-# conversation with whoever runs the machine, the processors' threads, and the parts of a machine some
-# hypervisors lack. Portable: no system header, over openkal. A provider is its binding and a `main`.
+# openhal.cpu: the processors of a machine, given over a connection (openhal 0.6 §8, §9). One package for every
+# system: the conversation with whoever runs the machine and what hypervisors lack are portable (src/*.cppm); the
+# hypervisor is one unit beneath src/native/, chosen here, and the only place that reads a system header. The program
+# `openhal-cpu` is that hypervisor's provider, started with the connection as its input.
 [package]
 namespace   = "openhal"
-name        = "cpu-provider"
+name        = "cpu"
 version     = "0.1.0"
+description = "The processors of a virtual machine from this system's hypervisor: KVM, the Windows Hypervisor Platform, Hypervisor.framework"
+license     = "Apache-2.0"
 
-[targets.cpu-provider]
+# The program has its whole name wherever it is laid; the library is for whoever gives processors in a process of its own.
+[targets.openhal-cpu]
+kind = "bin"
+main = "src/main.cpp"
+
+[targets.cpu]
 kind = "lib"
 
 [dependencies]
@@ -23,8 +31,32 @@ mcpplibs.openkal-windows = ">=0.24.3, <0.25.0"
 [build]
 sources = ["src/*.cppm"]
 
+# ── the hypervisor ──────────────────────────────────────────────────
+[target.'cfg(all(linux, arch = "x86_64"))'.build]
+sources = ["src/native/kvm/arch.cppm", "src/native/kvm/linux.cpp", "src/native/kvm/x86_64.cpp"]
+
+[target.'cfg(all(linux, arch = "aarch64"))'.build]
+sources = ["src/native/kvm/arch.cppm", "src/native/kvm/linux.cpp", "src/native/kvm/aarch64.cpp"]
+
+# WinHvPlatform.dll and WinHvEmulation.dll are loaded when the provider starts, not linked.
+[target.'cfg(all(windows, arch = "x86_64"))'.build]
+sources = ["src/native/whp/windows.cpp"]
+# The token and mitigation calls of advapi32 and kernel32, where openkal-windows does not already ask for them.
+[target.'cfg(all(windows, not(env = "msvc")))'.build]
+ldflags = ["-ladvapi32"]
+
+# The program is signed with the hypervisor entitlement (entitlements.plist, tools/sign-macos.sh).
+[target.'cfg(all(macos, arch = "aarch64"))'.build]
+sources = ["src/native/hvf/macos.cpp"]
+ldflags = ["-Wl,-framework,Hypervisor"]
+
+[target.'cfg(not(any(all(linux, any(arch = "x86_64", arch = "aarch64")), all(windows, arch = "x86_64"), all(macos, arch = "aarch64"))))'.build]
+sources = ["src/native/none.cpp"]
+
 [dev-dependencies]
-mcpplibs.mtest = "0.11.6"
+mcpplibs.mtest      = "0.11.6"
+mcpplibs.os         = "0.4.22"
+openhal.cpu-harness = { path = "tests/support" }
 
 [test]
 programs = "directory"

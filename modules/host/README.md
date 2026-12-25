@@ -1,6 +1,6 @@
 # openhal.host
 
-openhal's device source for the machine a program runs on.
+The devices of the machine a program runs on, by kind.
 
 ```cpp
 import openhal;
@@ -17,4 +17,7 @@ auto gpus = here.list(openhal::Kind::Gpu);
 | macOS | IOKit accelerators | CoreGraphics | CoreAudio | could not read: not enumerated here yet |
 | Windows | DXGI adapters | the display device list | waveOut / waveIn | raw input |
 
-What cannot be read is said with its reason, never as an empty list.
+What cannot be read is said with its reason, never as an empty list. Each system is one unit beneath `src/native/`,
+which `mcpp.toml` chooses. It lists devices and opens none.
+
+Its cases are in the repository's `tests/`, openhal's own check among them.

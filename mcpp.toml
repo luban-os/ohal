@@ -2,7 +2,7 @@
 # specification is openlifa's (openlifa/openhal). This root is the tests of `openhal.host` and
 # `openhal.emu` (tests/unit) and builds nothing itself; the others have theirs beside them.
 [workspace]
-members = ["modules/disk", "modules/net", "modules/host", "modules/emu", "modules/virtio", "modules/virtio-harness", "modules/cpu", "modules/cpu-harness", "modules/cpu-kvm", "modules/cpu-whp", "modules/cpu-hvf", "modules/terminal"]
+members = ["modules/disk", "modules/net", "modules/host", "modules/emu", "modules/virtio", "modules/virtio/tests/support", "modules/cpu", "modules/cpu/tests/support", "modules/terminal"]
 
 [workspace.toolchain]
 default = "gcc@16.1.0"

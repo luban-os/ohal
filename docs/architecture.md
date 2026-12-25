@@ -28,7 +28,7 @@ it needs by whoever puts it together: where bytes go, what may be reached, which
 
 ```text
   HAL view                              kernel view
-  host · emu · terminal.pty             virtio.* · disk · net.user · cpu-kvm, cpu-whp, cpu-hvf (programs)
+  host · emu · terminal.pty             virtio.* · disk · net.user · cpu (and the program openhal-cpu)
             └──────────────────────────────────┬──────────────────────────────────┘
                           openhal: the interfaces and their conformance checks
                     openkal  ·  base (opensal, openbus, xbus)  ·  system headers, in src/native/
@@ -42,19 +42,19 @@ it needs by whoever puts it together: where bytes go, what may be reached, which
 | `openhal.disk` | a file as a disk, or one under a second that keeps writes | `openhal.device`, openkal |
 | `openhal.net.user` | a guest's network | openkal |
 | `openhal.cpu.provider`, `.ioapic`, `.pit`, `.arm64` | what providers share | `openhal.cpu`, openkal |
-| `openhal.cpu.kvm`, `.whp`, `.hvf` | a machine's processors, each also a program | `.cpu.provider` |
+| `openhal.cpu.hypervisor` | this system's hypervisor as a machine's processors: KVM, WHP or HVF | `.cpu.provider` |
 | `openhal.terminal.pty` | terminals left and joined again | `openhal.terminal`; serving, openbus |
 
 No device module imports another's implementation: `block` asks any disk and `net` hands frames to any function, and
 the owner joins them. `emu` links the views: it shows a machine's screen and makes a window's events input reports.
-The harnesses (`cpu-harness`, `virtio-harness`) are a machine and a guest for the tests.
+`provider::Host` is what a hypervisor has to answer; `src/native/kvm`, `whp` and `hvf` answer it, one of them in a build.
 
 ## How it goes
 
 A machine's processors ([what each provider needs and gives up](processors.md)):
 
 1. The machine starts the program with a connection as its input; `provider::program` adopts it and calls `serve`.
-2. `open_host` (`src/native/`) opens the hypervisor; the provider says `hello`, or `refused`.
+2. `hypervisor::open` (`src/native/`) opens the hypervisor; the provider says `hello`, or `refused`.
 3. `create` brings the memory file, and `Host::create` makes the machine. Rights are given up in these two steps.
 4. `notify`, `interrupt` and `register` set up events and shared registers; `run` lets the processors in. What
    `Registers` cannot answer goes out as `access` (`Processors::ask`, `modules/cpu/src/provider.cppm`).
@@ -81,6 +81,7 @@ A terminal left and joined again ([the program](terminal.md)):
 | Decision | Because | Instead of |
 |---|---|---|
 | A provider is a program of its own | it holds the hypervisor alone, and drops rights | in the machine |
+| One program, `openhal-cpu`, on every system | whoever starts it looks for one name; a build has one hypervisor | one for each |
 | The network answers the guest's frames itself | it needs no right on the host, and asks | a host interface |
 | A submitted request is a copy | who answers never touches guest memory (openhal §9.14) | shared buffers |
 | An unfollowable queue stops the device | a guest's writes never reach outside (openhal §9.12) | skipping it |
@@ -94,7 +95,7 @@ A terminal left and joined again ([the program](terminal.md)):
 | Guarantee | What fails |
 |---|---|
 | a source says what it cannot read | `OpenHal.ThisMachinesSourceConforms` |
-| providers and terminals keep openhal's contracts | `*_provider_test`, `Terminal.ItHoldsOpenhalsCheck` |
+| the provider and terminals keep openhal's contracts | `provider_test`, `Terminal.ItHoldsOpenhalsCheck` |
 | KVM and Windows providers drop rights | `CpuKvm.WhatItGaveUpIsRefused`, `*.ItKeepsOnlyWhatAMachineNeeds` |
 | a guest's random input reaches nothing outside | `Virtio.RandomInput*`, `Net.RandomInput*`; nightly at length |
 | processors really run | CI jobs `kvm`, `arm64-kvm`, `whp`, which fail on a skip |
