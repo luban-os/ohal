@@ -7,14 +7,15 @@ cd "$(dirname "$0")/../.."
 # cases <what it is> <program> <NAME=VALUE>...: what is taken is said by the environment.
 cases() {
   echo "::group::$1"
-  local program=$2 env=(); shift 2
+  local program=$2 env=() well=; shift 2
   for one in "$@"; do env+=(--env "$one"); done
   # Each builds what changed, which asks after dependencies: one that does not answer is asked again.
   for _ in 1 2 3; do
-    if mtest run --set full --program "$program" "${env[@]}" 2>&1 | tee run.txt; then break; fi
+    if mtest run --set full --program "$program" "${env[@]}" 2>&1 | tee run.txt; then well=1; break; fi
     grep -q 'mcpp test --no-run failed' run.txt || break
     sleep 20
   done
+  [ -n "$well" ] || exit 1
   grep -qE '^run .* 0 skipped' run.txt || { echo "::error::a case was skipped"; exit 1; }
   echo "::endgroup::"
 }
