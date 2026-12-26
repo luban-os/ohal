@@ -211,25 +211,26 @@ UTest Windows__TheClipboardIsCarriedBothWays{"Windows.TheClipboardIsCarriedBothW
     with_windows([&](Checked& c) {
         c.send(Open{.display = kOne, .title = "one", .width = 200, .height = 100});
         until<Display>(c, [](const Display&) { return true; });
-        // What our user has is asked for when another program pastes it.
+        // What our user has is asked for when another program pastes it, each time that one does.
         c.send(Offer{.place = Place::clipboard, .number = 9, .types = {"text/plain;charset=utf-8"}});
+        std::atomic<bool> done{false};
         std::jthread pastes{[&] {
             for (int i = 0; i < 200 && pasted.empty(); ++i) {
                 there([&] {
-                    if (!SDL_HasClipboardData("text/plain;charset=utf-8")) return;
                     std::size_t size = 0;
-                    void* const data = SDL_GetClipboardData("text/plain;charset=utf-8", &size);
-                    pasted.assign(static_cast<const char*>(data), size);
-                    SDL_free(data);
+                    if (void* const data = SDL_GetClipboardData("text/plain;charset=utf-8", &size)) pasted.assign(static_cast<const char*>(data), size), SDL_free(data);
                 });
                 std::this_thread::sleep_for(10ms);
             }
+            done = true;
         }};
-        const auto ask = until<Ask>(c, [](const Ask& a) { return a.number == 9; });
-        if (ask) {
+        while (!done) {
+            const auto said = c.user->wait(50ms);
+            const auto* ask = said ? std::get_if<Ask>(&*said) : nullptr;
+            if (!ask) continue;
             auto shared = link::Shared::make(link::Shared::unit());
             std::ranges::copy(std::as_bytes(std::span(std::string_view("ours"))), (*shared)->bytes().begin());
-            c.user->say(Give{9, ask->type, true, 4}, std::span(&(*shared)->file(), 1));
+            c.user->say(Give{ask->number, ask->type, true, 4}, std::span(&(*shared)->file(), 1));
         }
         pastes.join();
         // And what another program has, when our user pastes.

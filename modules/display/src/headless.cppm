@@ -35,9 +35,11 @@ public:
     std::vector<std::uint32_t> displays() const;
     std::optional<Seen>        sees(std::uint32_t display) const;
     std::string                title(std::uint32_t display) const;
+    bool                       wants_text(std::uint32_t display) const;
     void types(std::uint32_t display, std::vector<input::Event> events);         // the keyboard, after typing was led there
     void points(std::uint32_t display, std::uint32_t x, std::uint32_t y);        // 0 to 32767 across it
     void presses(std::uint32_t display, std::vector<input::Event> events);       // the pointer's buttons, its wheels and its motion while it is held
+    void touches(std::uint32_t display, std::vector<input::Event> events);       // fingers, in their slots
     void resizes(std::uint32_t display, std::uint32_t width, std::uint32_t height);
     void closes(std::uint32_t display);
     void puts_away(std::uint32_t display, bool away);
@@ -81,7 +83,7 @@ namespace ev = input::ev;
 
 namespace {
 constexpr std::uint32_t    kKeyboard = 1, kPointer = 2;     // devices; the displays there are begin after them
-constexpr std::uint32_t    kFirst = 3;
+constexpr std::uint32_t    kFirst = 3, kTouch = 1000;
 constexpr std::string_view kFiles = "text/uri-list";
 }  // namespace
 
@@ -253,6 +255,9 @@ void Headless::begin(Talk& talk) {
     const auto device = [](std::string_view name) { return openhal::Device{.kind = openhal::Kind::Input, .id = std::string(name), .name = std::string(name)}; };
     talk.there(kKeyboard, device("keyboard"), Capabilities{.device = kKeyboard, .kinds = input::kind::keyboard});
     talk.there(kPointer, device("pointer"), Capabilities{.device = kPointer, .kinds = input::kind::pointer, .axes = {ev::abs_x, 0, input::kAxisMost, ev::abs_y, 0, input::kAxisMost}});
+    talk.there(kTouch, device("fingers"),
+               Capabilities{.device = kTouch, .kinds = input::kind::touch,
+                            .axes = {ev::abs_slot, 0, 9, ev::abs_tracking, 0, 65535, ev::abs_touch_x, 0, input::kAxisMost, ev::abs_touch_y, 0, input::kAxisMost, ev::abs_touch_pressure, 0, 255}});
     if (!s_->shapes.empty()) s_->lead_typing(s_->shapes.begin()->first);
     if (s_->options.lends) talk.say(s_->looks);
 }
@@ -345,6 +350,11 @@ std::string Headless::title(std::uint32_t display) const {
     const auto* s = s_->at(display);
     return s ? s->title : std::string{};
 }
+bool Headless::wants_text(std::uint32_t display) const {
+    const std::lock_guard held{s_->mutex};
+    const auto* s = s_->at(display);
+    return s && s->wants_text;
+}
 
 void Headless::types(std::uint32_t display, std::vector<Event> events) {
     s_->later([s = s_.get(), display, events = std::move(events)] {
@@ -362,6 +372,13 @@ void Headless::presses(std::uint32_t display, std::vector<Event> events) {
         if (std::ranges::any_of(events, [](const Event& e) { return e.type == ev::key && e.code >= ev::left && e.code <= ev::extra && e.value == 1; })) s->pressed(display);
         s->talk->over(kPointer, display, now());
         s->talk->report(kPointer, now(), events);
+    });
+}
+void Headless::touches(std::uint32_t display, std::vector<Event> events) {
+    s_->later([s = s_.get(), display, events = std::move(events)] {
+        if (!s->at(display)) return;
+        s->talk->over(kTouch, display, now());
+        s->talk->report(kTouch, now(), events);
     });
 }
 void Headless::resizes(std::uint32_t display, std::uint32_t width, std::uint32_t height) {
