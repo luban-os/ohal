@@ -107,7 +107,9 @@ UTest Audio__WhatIsPutIsPlayedInOrder{"Audio.WhatIsPutIsPlayedInOrder", tag{"aud
         put += s.put(counted(piece, put));
     }
     expect(s.drained(5s) && s.put({}) == 0u);
-    const auto [sound, format] = room.backend.played();
+    // It has been taken out of the ring; that it was played follows.
+    auto [sound, format] = room.backend.played();
+    for (int i = 0; i < 500 && left(sound).size() < kAll; ++i) std::this_thread::sleep_for(10ms), std::tie(sound, format) = room.backend.played();
     const auto heard = left(sound);
     expect(format == Format{} && heard.size() == kAll) << heard.size();
     expect(std::ranges::equal(heard, left(counted(static_cast<std::uint32_t>(heard.size())))));

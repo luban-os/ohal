@@ -120,7 +120,8 @@ void Sound::hear() {
 
 std::vector<Sound::End> Sound::endpoints() const {
     const std::lock_guard held{mutex_};
-    return ends_ | std::views::values | std::ranges::to<std::vector>();
+    // One that is there without its form is one of which the provider is still telling.
+    return ends_ | std::views::values | std::views::filter([](const End& e) { return e.is.device != 0; }) | std::ranges::to<std::vector>();
 }
 
 std::expected<std::shared_ptr<Stream>, std::string> Sound::stream(const Wish& wish) {

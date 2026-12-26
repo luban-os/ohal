@@ -11,7 +11,7 @@ license     = "Apache-2.0"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "1ef574dda4ed4587c9c56a3338cdec6a02206b8b" }
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "e669531208edc7b393b167c2f84e92fdc8a6183d" }
 openhal.link     = { path = "../link" }
 
 [build]

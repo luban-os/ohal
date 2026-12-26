@@ -7,7 +7,7 @@ export import openhal.display.provider;
 
 export namespace openhal::display {
 
-// What a display shows: 0xOORRGGBB, row by row.
+// What a display shows: 0xOORRGGBB, row by row; opaque, except of what was opened without the system's frame.
 struct Seen {
     std::uint32_t              width { 0 }, height { 0 };
     std::vector<std::uint32_t> pixels;
@@ -97,7 +97,7 @@ struct Headless::State {
         std::uint32_t          flags { 0 }, of { 0 };
         As                     as { As::window };
         std::int32_t           x { 0 }, y { 0 };       // upon the screen
-        bool                   wants_text { false };
+        bool                   wants_text { false }, opaque { true };
         std::optional<Pending> waits;
         std::uint64_t          last { 0 };    // when the last picture was shown
         Mode mode() const { return Mode::of(is.mode); }
@@ -200,7 +200,7 @@ struct Headless::State {
         Shape s;
         s.device = {.kind = openhal::Kind::Display, .id = std::format("hosted-{}", o.display - kAskedFor), .name = "a display in memory"};
         s.is     = {.display = o.display, .origin = Origin::hosted, .density = options.density};
-        s.title = o.title, s.as = o.as, s.of = o.of;
+        s.title = o.title, s.as = o.as, s.of = o.of, s.opaque = o.framed;
         if (const auto* other = at(o.of); other && beside(o.as)) s.x = other->x + static_cast<std::int32_t>(o.x), s.y = other->y + static_cast<std::int32_t>(o.y);
         const auto sized_by = [&](std::uint32_t n) { return std::clamp(static_cast<std::uint32_t>(std::uint64_t{n} * options.density / kDensity), 1u, 16384u); };
         auto& made = shapes.emplace(o.display, std::move(s)).first->second;
@@ -269,8 +269,11 @@ void Headless::frame(std::uint32_t display, std::uint64_t number, Picture pictur
     auto&      seen  = s->seen;
     const auto width = static_cast<std::int32_t>(seen.width), height = static_cast<std::int32_t>(seen.height);
     for (const auto& r : changed)
-        for (auto y = r.y; y < std::min(r.y + r.height, height); ++y)
-            if (r.x < width) std::memcpy(seen.pixels.data() + std::size_t{seen.width} * static_cast<std::uint32_t>(y) + r.x, picture.at(r.x, y), std::size_t{4} * static_cast<std::uint32_t>(std::min(r.width, width - r.x)));
+        for (auto y = r.y; y < std::min(r.y + r.height, height) && r.x < width; ++y) {
+            const auto row = std::span(seen.pixels).subspan(std::size_t{seen.width} * static_cast<std::uint32_t>(y) + static_cast<std::uint32_t>(r.x), static_cast<std::uint32_t>(std::min(r.width, width - r.x)));
+            std::memcpy(row.data(), picture.at(r.x, y), row.size_bytes());
+            if (s->opaque) std::ranges::for_each(row, [](std::uint32_t& p) { p |= 0xff000000; });
+        }
     // What the picture does not cover is black.
     for (auto y = 0u; y < seen.height; ++y) {
         const auto row = std::span(seen.pixels).subspan(std::size_t{seen.width} * y, seen.width);
