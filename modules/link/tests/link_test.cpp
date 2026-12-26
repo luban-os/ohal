@@ -60,6 +60,22 @@ UTest Link__AnInboxGathersWhatComes{"Link.AnInboxGathersWhatComes", tag{"link"},
     expect(woken >= 101);
 }};
 
+UTest Link__WhatComesIsSeenBeforeItIsTaken{"Link.WhatComesIsSeenBeforeItIsTaken", tag{"link"}, clause{"HAL-LINK"}, [] {
+    auto ends = End::pair();
+    expect(fatal(ends.has_value()));
+    auto [mine, theirs] = *std::move(ends);
+    std::mutex               mutex;
+    std::vector<std::string> seen;
+    Inbox inbox{theirs, {}, [&](const Received& r) { const std::lock_guard held{mutex}; seen.push_back(text(r.bytes)); }};
+    const auto sees = [&] { const std::lock_guard held{mutex}; return seen; };
+    mine->send(bytes("one")), mine->send(bytes("two"));
+    // Nobody takes anything, and both are seen.
+    for (int i = 0; i < 1000 && sees().size() < 2; ++i) std::this_thread::sleep_for(10ms);
+    expect((sees() == std::vector<std::string>{"one", "two"}));
+    const auto got = inbox.wait(10s);
+    expect((got && text(got->bytes) == "one"));
+}};
+
 UTest Link__AnInboxNobodyHearsEnds{"Link.AnInboxNobodyHearsEnds", tag{"link"}, clause{"HAL-LINK"}, [] {
     auto ends = End::pair();
     expect(fatal(ends.has_value()));

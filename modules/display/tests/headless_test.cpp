@@ -194,6 +194,26 @@ UTest Display__AFrameNobodySeesWaits{"Display.AFrameNobodySeesWaits", tag{"displ
     expect(desk.next<Shown>().has_value());
 }};
 
+UTest Display__APictureMayLieInMemoryAnotherMade{"Display.APictureMayLieInMemoryAnotherMade", tag{"display"}, clause{"HAL-DISPLAY"}, [] {
+    Desk desk{{.lends = true}};
+    expect(fatal(desk.user != nullptr));
+    desk.user->say(Open{.display = kOne, .title = "a", .width = 64, .height = 48});
+    desk.next<Display>();
+    const auto unit = desk.user->hello().memory_unit;
+    auto drawn = link::Shared::make(unit);
+    expect(fatal(drawn.has_value()));
+    std::ranges::fill(std::span{reinterpret_cast<std::uint32_t*>((*drawn)->bytes().data()), unit / 4}, 0xff336699u);
+    expect(!client::Memory::give(desk.user, (*drawn)->file(), unit - 1).has_value());
+    const auto given = client::Memory::give(desk.user, (*drawn)->file(), unit);
+    expect(fatal(given.has_value()));
+    drawn->reset();    // the provider has it as well
+    desk.user->say(Frame{.display = kOne, .number = 1, .memory = (*given)->id(), .offset = 0, .stride = 256, .width = 8, .height = 4});
+    const auto shown = desk.next<Shown>();
+    expect((shown && shown->number == 1));
+    const auto seen = desk.backend.sees(kOne);
+    expect((seen && !seen->pixels.empty() && seen->pixels.front() == 0xff336699u));
+}};
+
 UTest Display__TheSystemsBeneathIsCarried{"Display.TheSystemsBeneathIsCarried", tag{"display"}, clause{"HAL-DISPLAY"}, [] {
     Desk desk{{.lends = true}};
     expect(fatal(desk.user != nullptr));

@@ -20,8 +20,10 @@ public:
     bool post(std::span<const std::byte> message, std::span<const link::Held> handles = {}) { return provider_.end->send(message, handles); }
 
 protected:
-    // `woken` is called, on a thread of its own, when something has come.
-    User(link::Provider provider, std::function<void()> woken) : provider_{std::move(provider)}, inbox_{std::in_place, provider_.end, std::move(woken)} {}
+    // `woken` is called, on a thread of its own, when something has come; `seen`, on that thread too, is given it before it is heard.
+    // Both may be called before the constructor of what is made of this has begun.
+    User(link::Provider provider, std::function<void()> woken, std::function<void(const link::Received&)> seen = {})
+        : provider_{std::move(provider)}, inbox_{std::in_place, provider_.end, std::move(woken), std::move(seen)} {}
     ~User() = default;
     // Nothing is heard after this, and `woken` is not called: for one whose `woken` is its own.
     void leave() { inbox_.reset(); }
@@ -42,12 +44,14 @@ class Memory {
 public:
     // `bytes` or a little more.
     static std::expected<std::shared_ptr<Memory>, std::string> share(std::shared_ptr<User> with, std::uint64_t bytes);
+    // What somebody else made, a file so long, which stays the caller's: a picture a card drew, say. It is not mapped here.
+    static std::expected<std::shared_ptr<Memory>, std::string> give(std::shared_ptr<User> with, const link::Held& file, std::uint64_t bytes);
     ~Memory();
     std::uint32_t        id() const { return id_; }
-    std::span<std::byte> bytes() const { return shared_->bytes(); }
+    std::span<std::byte> bytes() const { return shared_ ? shared_->bytes() : std::span<std::byte>{}; }
 
 private:
-    Memory(std::shared_ptr<User> with, std::uint32_t id, std::shared_ptr<link::Shared> shared) : with_{std::move(with)}, id_{id}, shared_{std::move(shared)} {}
+    Memory(std::shared_ptr<User> with, std::uint32_t id) : with_{std::move(with)}, id_{id} {}
     std::shared_ptr<User>         with_;
     std::uint32_t                 id_;
     std::shared_ptr<link::Shared> shared_;
@@ -75,10 +79,16 @@ std::expected<std::shared_ptr<Memory>, std::string> Memory::share(std::shared_pt
     const auto unit = std::max(with->hello_.memory_unit, link::Shared::unit());
     auto shared = link::Shared::make((bytes + unit - 1) / unit * unit);
     if (!shared) return std::unexpected(shared.error());
+    auto made = give(std::move(with), (*shared)->file(), (*shared)->bytes().size());
+    if (made) (*made)->shared_ = *std::move(shared);
+    return made;
+}
+
+std::expected<std::shared_ptr<Memory>, std::string> Memory::give(std::shared_ptr<User> with, const link::Held& file, std::uint64_t bytes) {
+    if (bytes == 0 || bytes % with->hello_.memory_unit != 0) return std::unexpected("the memory is no multiple of what the provider takes");
     const auto id = with->next_++;
-    if (!with->post(wire::encode(provider::Common{provider::Memory{id, (*shared)->bytes().size()}}), std::span(&(*shared)->file(), 1)))
-        return std::unexpected("the provider is gone");
-    return std::shared_ptr<Memory>(new Memory(std::move(with), id, *std::move(shared)));
+    if (!with->post(wire::encode(provider::Common{provider::Memory{id, bytes}}), std::span(&file, 1))) return std::unexpected("the provider is gone");
+    return std::shared_ptr<Memory>(new Memory(std::move(with), id));
 }
 
 Memory::~Memory() { with_->post(wire::encode(provider::Common{provider::Forget{id_}})); }

@@ -91,10 +91,11 @@ private:
 };
 
 // What a connection says, and that it has ended, gathered on a thread of its own, so that one who waits for several things
-// waits for all of them. `woken` is called after each, from that thread.
+// waits for all of them. `woken` is called after each, from that thread; `seen` is given each before anybody can take it, for
+// what must not wait until somebody does.
 class Inbox {
 public:
-    Inbox(std::shared_ptr<End> end, std::function<void()> woken = {});
+    Inbox(std::shared_ptr<End> end, std::function<void()> woken = {}, std::function<void(const Received&)> seen = {});
     ~Inbox();    // lets the connection go
     Inbox(const Inbox&) = delete;
     Inbox& operator=(const Inbox&) = delete;
@@ -112,6 +113,7 @@ private:
 
     std::shared_ptr<End>        end_;
     std::function<void()>       woken_;
+    std::function<void(const Received&)> seen_;
     mutable std::mutex          mutex_;
     std::condition_variable     changed_;
     std::deque<Received>        come_;
@@ -239,10 +241,12 @@ void End::shut() {
     kal_conn_shutdown(kal_conn{connection_}, static_cast<int>(kal::conn::shut::both));
 }
 
-Inbox::Inbox(std::shared_ptr<End> end, std::function<void()> woken) : end_{std::move(end)}, woken_{std::move(woken)} {
+Inbox::Inbox(std::shared_ptr<End> end, std::function<void()> woken, std::function<void(const Received&)> seen)
+    : end_{std::move(end)}, woken_{std::move(woken)}, seen_{std::move(seen)} {
     reads_ = std::jthread{[this] {
         for (;;) {
             auto received = end_->receive();
+            if (received && seen_) seen_(*received);
             {
                 std::unique_lock held{mutex_};
                 changed_.wait(held, [&] { return come_.size() < kMost || leaving_; });
