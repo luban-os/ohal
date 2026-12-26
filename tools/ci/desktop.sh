@@ -15,7 +15,8 @@ cases() {
     grep -q 'mcpp test --no-run failed' run.txt || break
     sleep 20
   done
-  [ -n "$well" ] || exit 1
+  # Why a package did not build is said by mcpp alone.
+  [ -n "$well" ] || { ! grep -q 'mcpp test --no-run failed' run.txt || mcpp test --no-run --workspace 2>&1 | grep -v '^ \{2\}\(impact\|help\)' | tail -40; exit 1; }
   grep -qE '^run .* 0 skipped' run.txt || { echo "::error::a case was skipped"; exit 1; }
   echo "::endgroup::"
 }

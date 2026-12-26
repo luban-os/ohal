@@ -605,8 +605,9 @@ private:
         std::vector<std::byte> table(8), counts(static_cast<std::size_t>(used) * 2);
         big(table, 2 * kCluster);
         for (std::size_t i = 0; i < used; ++i) big(std::span(counts).subspan(i * 2, 2), 1);
-        // The header last: before that the file is no disk.
-        if (!file->resize(0) || !file->resize(used * kCluster) || !file->write(kCluster, table) || !file->write(2 * kCluster, counts) || !file->flush()
+        // The header last: before that the file is no disk. One that is empty is not cut: Windows cuts none that another program
+        // looks into, as what looks for viruses does with a file that was just made.
+        if ((file->size() != 0 && !file->resize(0)) || !file->resize(used * kCluster) || !file->write(kCluster, table) || !file->write(2 * kCluster, counts) || !file->flush()
             || !file->write(0, header.written()) || !file->flush())
             return std::unexpected("the file cannot be written");
         auto disk = std::make_shared<Qcow2Disk>(std::move(file), header, true, std::move(beneath));

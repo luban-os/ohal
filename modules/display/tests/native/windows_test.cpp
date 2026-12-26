@@ -208,6 +208,7 @@ UTest Windows__TheClipboardIsCarriedBothWays{"Windows.TheClipboardIsCarriedBothW
     std::string        pasted;
     std::optional<Give> given;
     bool               offered = false;
+    std::string        came;    // what was said once another program had the clipboard, for whoever reads that it was not this
     with_windows([&](Checked& c) {
         c.send(Open{.display = kOne, .title = "one", .width = 200, .height = 100});
         until<Display>(c, [](const Display&) { return true; });
@@ -242,6 +243,8 @@ UTest Windows__TheClipboardIsCarriedBothWays{"Windows.TheClipboardIsCarriedBothW
         // The system may say it more than once, and each time it is another offer: what was asked of the one before is not there.
         for (const auto end = std::chrono::steady_clock::now() + 10s; !(given && given->there) && std::chrono::steady_clock::now() < end;) {
             const auto said = c.user->wait(50ms);
+            if (const auto* const o = said ? std::get_if<Offer>(&*said) : nullptr) came += std::format("an offer of {} types; ", o->types.size());
+            else if (said) came += std::format("{}; ", said->index());
             if (const auto* const o = said ? std::get_if<Offer>(&*said) : nullptr; o && o->place == Place::clipboard && !o->types.empty()) {
                 offered = true;
                 c.send(Ask{o->number, "text/plain;charset=utf-8"});
@@ -249,5 +252,5 @@ UTest Windows__TheClipboardIsCarriedBothWays{"Windows.TheClipboardIsCarriedBothW
         }
     });
     expect(pasted == "ours") << pasted;
-    expect((offered && given && given->there && given->bytes == 6u));
+    expect((offered && given && given->there && given->bytes == 6u)) << came << (given ? std::format("given {} bytes", given->bytes) : "nothing given") << SDL_GetError();
 }};
