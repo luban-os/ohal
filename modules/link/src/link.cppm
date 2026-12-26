@@ -119,10 +119,12 @@ private:
     std::jthread                reads_;
 };
 
-// A provider that was started ends with whoever holds this.
+// A provider that was started ends with whoever holds this: the connection goes first, by which it knows, and one that does
+// not go by itself is ended.
 struct Provider {
     std::shared_ptr<End>  end;
     std::shared_ptr<void> program;
+    ~Provider() { end.reset(), program.reset(); }
 };
 
 // The provider the variable names, or the program `name` beside this one or on PATH, started with a connection as its input
@@ -321,7 +323,7 @@ std::expected<Provider, std::string> reach(std::string_view variable, std::strin
     if (named.starts_with(kAtAName))
         return meet(std::string_view{named}.substr(kAtAName.size())).transform([](auto end) { return Provider{std::move(end), nullptr}; });
     std::filesystem::path program = named;
-    const std::array<std::string, 2> names{std::string(name), std::format("{}.exe", name)};
+    const std::array<std::string, 3> names{std::string(name), std::format("{}.exe", name), std::format("{}.oke", name)};
     std::error_code ignored;
     if (const auto image = os::env::image(); image && program.empty())
         for (const auto& one : names)
@@ -343,7 +345,11 @@ std::expected<Provider, std::string> reach(std::string_view variable, std::strin
     auto started = os::process::process::spawn(options);
     given.close();
     if (!started) return std::unexpected(std::format("`{}` cannot be started: {}", program.string(), started.error().message()));
-    return Provider{std::move(end), std::make_shared<os::process::process>(std::move(*started))};
+    const auto lets_go = [](os::process::process* program) {
+        program->wait_for(std::chrono::seconds{1});
+        delete program;
+    };
+    return Provider{std::move(end), std::shared_ptr<os::process::process>(new os::process::process(std::move(*started)), lets_go)};
 }
 
 }  // namespace openhal::link
