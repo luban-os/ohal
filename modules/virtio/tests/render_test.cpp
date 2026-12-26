@@ -330,7 +330,7 @@ UTest Render__NothingStaysAfterAReset{"Render.NothingStaysAfterAReset", tag{"vir
         guest.start(2);
         expect(world.until([&] { return world.placed.empty() && world.files == 0 && world.programs[round]->over; })) << round;
     }
-    expect(eq(render.unanswered(), 0u));
+    expect(world.until([&] { return render.unanswered() == 0; }));    // whoever answers does so after it has let go
     // The machine takes its addresses back: nothing is placed there after that.
     world.signals = world.lends = true;
     guest.command(0x200, 1, {0, 4});
