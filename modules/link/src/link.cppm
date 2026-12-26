@@ -65,7 +65,7 @@ class End {
 public:
     static constexpr std::size_t kMostBytes = wire::kMaxMessage, kMostHandles = wire::kMostHandles;
 
-    explicit End(std::uintptr_t connection) : connection_{connection} {}
+    explicit End(std::uintptr_t connection);
     ~End();
     End(const End&) = delete;
     End& operator=(const End&) = delete;
@@ -84,8 +84,10 @@ public:
     std::uintptr_t handle() const { return connection_; }
 
 private:
-    std::uintptr_t connection_;
-    std::mutex     sending_;
+    std::uintptr_t    connection_;
+    std::uintptr_t    waits_ { 0 };    // the queue a receive is waited for in: what is waited for there can be called off
+    std::atomic<bool> shut_ { false };
+    std::mutex        sending_;
 };
 
 // What a connection says, and that it has ended, gathered on a thread of its own, so that one who waits for several things
@@ -140,6 +142,7 @@ import mcpplibs.os.channel;
 import mcpplibs.os.env;
 import mcpplibs.os.process;
 import openkal.conn;
+import openkal.event;
 import openkal.fs;
 import openkal.map;
 import openkal.memory;
@@ -148,6 +151,8 @@ import openkal.stream;
 namespace openhal::link {
 
 namespace os = mcpplibs::os;
+
+constexpr std::uint32_t kQueue = 11;    // KAL_KIND_EVENT, which openkal's modules name from 0.27.6 on
 
 Held::~Held() { if (handle_.h) kal_close(handle_); }
 std::uintptr_t Held::file() const { return handle_.kind == kal::kind::file ? handle_.h : 0; }
@@ -180,7 +185,14 @@ std::expected<std::shared_ptr<Shared>, std::string> Shared::make(std::uint64_t b
 
 Shared::~Shared() { kal_map_release(bytes_.data(), bytes_.size()); }
 
-End::~End() { kal_close(kal_handle{kal::kind::conn, connection_}); }
+End::End(std::uintptr_t connection) : connection_{connection} {
+    if (kal_event made{}; kal_event_open(&made) == kal_ok) waits_ = made.h;
+}
+
+End::~End() {
+    kal_close(kal_handle{kQueue, waits_});
+    kal_close(kal_handle{kal::kind::conn, connection_});
+}
 
 std::expected<std::pair<std::shared_ptr<End>, std::shared_ptr<End>>, std::string> End::pair() {
     kal_conn a{}, b{};
@@ -203,17 +215,27 @@ bool End::send(std::span<const std::byte> bytes, std::span<const Held> handles) 
     return kal_conn_send(kal_conn{connection_}, &out, &sent) == kal_ok;
 }
 
+constexpr std::uint64_t kReceive = 1;    // the one operation of an end's queue
+
 std::optional<Received> End::receive() {
     std::array<std::byte, kMostBytes>    bytes;
     std::array<kal_handle, kMostHandles> handles{};
     kal_message in{sizeof(kal_message), bytes.data(), bytes.size(), handles.data(), handles.size()};
-    if (kal_conn_recv(kal_conn{connection_}, &in) != kal_ok || (in.len == 0 && in.count == 0)) return std::nullopt;
-    Received r{{bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(in.len)}, {}};
-    for (std::size_t i = 0; i < in.count; ++i) r.handles.emplace_back(handles[i]);
+    if (kal_event_recv(kal_event{waits_}, kal_conn{connection_}, &in, kReceive) != kal_ok) return std::nullopt;
+    if (shut_) kal_event_cancel(kal_event{waits_}, kReceive);
+    kal_completion done{.size = sizeof(kal_completion)};
+    if (kal_event_wait(kal_event{waits_}, &done, 1, ~std::uint64_t{0}) != 1 || done.result < 0 || (done.result == 0 && done.count == 0)) return std::nullopt;
+    Received r{{bytes.begin(), bytes.begin() + done.result}, {}};
+    for (std::size_t i = 0; i < done.count; ++i) r.handles.emplace_back(handles[i]);
     return r;
 }
 
-void End::shut() { kal_conn_shutdown(kal_conn{connection_}, static_cast<int>(kal::conn::shut::both)); }
+// The other side is told where a system can end a connection that is held still; where it cannot, it is told by its release.
+void End::shut() {
+    shut_ = true;
+    kal_event_cancel(kal_event{waits_}, kReceive);
+    kal_conn_shutdown(kal_conn{connection_}, static_cast<int>(kal::conn::shut::both));
+}
 
 Inbox::Inbox(std::shared_ptr<End> end, std::function<void()> woken) : end_{std::move(end)}, woken_{std::move(woken)} {
     reads_ = std::jthread{[this] {

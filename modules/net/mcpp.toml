@@ -18,7 +18,7 @@ mcpplibs.openkal-linux = ">=0.28.6, <0.29.0"
 [target.macos.dependencies]
 mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
 [target.windows.dependencies]
-mcpplibs.openkal-windows = ">=0.24.3, <0.25.0"
+mcpplibs.openkal-windows = { git = "https://github.com/openkal-org/openkal-windows.git", rev = "ae835e9895000dc715efebd2eff42bddbddb5219" }
 
 [build]
 sources = ["src/*.cppm"]

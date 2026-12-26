@@ -162,7 +162,7 @@ struct Segment {
 };
 constexpr std::uint16_t kCode64 = 0xa09b, kCode32 = 0xc09b, kData = 0xc093;
 
-constexpr auto kAll = static_cast<WHV_MAP_GPA_RANGE_FLAGS>(WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute);
+const auto kAll = static_cast<WHV_MAP_GPA_RANGE_FLAGS>(WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute);
 
 WHV_REGISTER_VALUE number(std::uint64_t value) {
     WHV_REGISTER_VALUE v{};

@@ -13,8 +13,8 @@ UTest Program__DisplaysAreHadFromItOrItSaysWhyNot{"Program.DisplaysAreHadFromItO
         std::println("      {}", met.error());
         return expect(met.error().contains("windows")), void();
     }
-    // What was not given is not stated.
-    expect((*met)->parts() == std::vector<std::string>{"display", "hosted"});
+    // Of what was given it states what it has: its displays are those it is asked for.
+    expect((*met)->parts() == std::vector<std::string>{"hosted"});
 }};
 
 UTest Program__AWordItDoesNotKnowIsNoProvider{"Program.AWordItDoesNotKnowIsNoProvider", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
