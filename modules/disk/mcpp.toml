@@ -1,5 +1,5 @@
-# openhal.disk: disks a block device is given (openhal 0.6 §9.15): an openkal file as it is, and a read-only
-# one under a second file that keeps what is written.
+# openhal.disk: disks a block device is given, and how they are kept (openhal §9.15): the ways a disk lies in a file as a
+# table, raw and qcow2 so far, and what is done with disks whichever way that is. Over openkal alone.
 [package]
 namespace   = "openhal"
 name        = "disk"
@@ -9,7 +9,7 @@ version     = "0.1.0"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "f01f88cf97e794fbd82ccd961399808d0504c94a" }   # 0.6.0, until it is indexed (D70)
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "e669531208edc7b393b167c2f84e92fdc8a6183d" }
 mcpplibs.openkal = ">=0.27.1, <0.28.0"
 
 [target.linux.dependencies]
@@ -17,12 +17,14 @@ mcpplibs.openkal-linux = ">=0.28.6, <0.29.0"
 [target.macos.dependencies]
 mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
 [target.windows.dependencies]
-mcpplibs.openkal-windows = ">=0.24.3, <0.25.0"
+mcpplibs.openkal-windows = { git = "https://github.com/openkal-org/openkal-windows.git", rev = "22b8d0c1ea6a503556b52e9049295235e2e6d78e" }
 
 [build]
 sources = ["src/*.cppm"]
 
 [dev-dependencies]
+openlifa.openhal-conformance = { git = "https://github.com/openlifa/openhal.git", rev = "e669531208edc7b393b167c2f84e92fdc8a6183d" }
+mcpplibs.os    = "0.4.24"
 mcpplibs.mtest = "0.11.6"
 
 [test]

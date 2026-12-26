@@ -2,7 +2,7 @@
 # ohal's rules (AGENTS.md), checked on every push before the builds:
 #   layers   a module imports the standard library, mcpp-index's libraries (openkal among them), openhal (openlifa's
 #            specification), base's modules and its own: never xlings.*, Luban's or the desktop's
-#   headers  a C or system header is read only in a provider's binding (modules/*/src/native); nowhere a
+#   headers  a C or system header is read only in a provider's binding (modules/*/src/native, and its tests'); nowhere a
 #            preprocessor branch. Khronos' <vulkan/vulkan_core.h>, the same on every system, is read by modules/gpu
 #   layout   a package beneath modules/ says what it is in a README.md; a README has at most 50 lines
 #   privacy  nothing identifies a person (no personal paths or emails); `privacy-ok: <why>` for a line
@@ -19,7 +19,7 @@ while IFS=: read -r file line rest; do
   echo "layers: $file:$line imports $module, which is not ohal's, base's, a specification's or mcpp-index's"; fail=1
 done < <(grep -rnE --include='*.cpp' --include='*.cppm' '^[[:space:]]*(export[[:space:]]+)?import[[:space:]]+[A-Za-z0-9_.:]+;' . | grep -v '^\./target/')
 
-bind='^\./modules/[^/]+/src/native/'
+bind='^\./modules/[^/]+/(src|tests)/native/'
 hits="$(grep -rnE --include='*.cpp' --include='*.cppm' --include='*.mm' '^[[:space:]]*#[[:space:]]*(include|if|ifdef|ifndef|elif|define)\b' . \
         | grep -v '^\./target/' | grep -vE "$bind" \
         | grep -vE '^\./modules/gpu/[^:]+:[0-9]+:#include <vulkan/vulkan_core\.h>$' || true)"

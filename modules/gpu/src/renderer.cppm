@@ -17,6 +17,7 @@ import openhal.gpu;
 import openhal.gpu.memory;
 import openhal.gpu.objects;
 import openhal.gpu.ring;
+import openhal.gpu.timeline;
 
 namespace venus = luban::venus;
 namespace command = luban::venus::command;
@@ -26,17 +27,21 @@ export namespace openhal::gpu {
 class Renderer : public std::enable_shared_from_this<Renderer> {
 public:
     using Say  = std::function<void(const Message&)>;    // from any thread
+    using Goes = std::function<bool()>;                  // whether the user is still there; asked now and then
     using Get  = PFN_vkVoidFunction (*)(VkInstance, const char*);
 
     // `get` is the system's vkGetInstanceProcAddr. The error says why no card can be used here.
-    static std::expected<std::shared_ptr<Renderer>, std::string> open(Get get, Say say);
+    static std::expected<std::shared_ptr<Renderer>, std::string> open(Get get, Say say, Goes goes);
 
-    Hello    describe() const;
+    Takes    describe() const;
     Memories memories;
 
     // What came over the connection: false when the conversation has to end, which has been said.
     bool commands(std::span<const std::byte> bytes);
     bool tell(const Tell& asked);
+    // The memory of an object, which has a number of its own from now on; or why there is none to be lent.
+    std::expected<std::shared_ptr<Shared>, std::string> lend(const Lend& asked);
+    bool fence(const Fence& asked);
     // Says once why nothing more is carried out, and stops every ring.
     void end(std::string reason);
     void stop();
@@ -60,13 +65,14 @@ private:
     using Reader = venus::Reader<Named>;
     using Entry_point = void (Renderer::*)(Stream&, Reader&, bool answered);
 
-    explicit Renderer(Get get, Say say) : get_(get), say_(std::move(say)), connection_(objects_) {}
+    explicit Renderer(Get get, Say say, Goes goes) : get_(get), say_(std::move(say)), goes_(std::move(goes)), connection_(objects_) {}
 
     // Carries out whole commands; `came` is told now and then how many bytes more they took.
     bool run(Stream& s, std::span<const std::byte> bytes, const std::function<void(std::size_t)>& came);
     template <class C> void one(Stream& s, Reader& in, bool answered);
     template <class C> void plainly(Stream& s, C& c);
     template <class C> void registered(Stream& s, C& c);
+    template <class C> void to_queue(Stream& s, C& c);
     static const std::vector<Entry_point>& entries();
 
     std::shared_ptr<Side> side_of(VkInstance instance, VkPhysicalDevice card, VkDevice device) const;
@@ -88,12 +94,29 @@ private:
     // What commands are given to.
     void own(Stream& s, command::vkEnumerateInstanceVersion& c);
     void own(Stream& s, command::vkEnumerateInstanceExtensionProperties& c);
+    void own(Stream& s, command::vkEnumerateDeviceExtensionProperties& c);
     void own(Stream& s, command::vkEnumerateInstanceLayerProperties& c);
     void own(Stream& s, command::vkCreateInstance& c);
     void own(Stream& s, command::vkEnumeratePhysicalDevices& c);
     void own(Stream& s, command::vkEnumeratePhysicalDeviceGroups& c);
     void own(Stream& s, command::vkCreateDevice& c);
     void own(Stream& s, command::vkResetDescriptorPool& c);
+    // Queues, which a timeline may be bound to.
+    void own(Stream& s, command::vkGetDeviceQueue2& c);
+    void own(Stream& s, command::vkQueueSubmit& c);
+    void own(Stream& s, command::vkQueueSubmit2& c);
+    void own(Stream& s, command::vkQueueBindSparse& c);
+    void own(Stream& s, command::vkQueueWaitIdle& c);
+    void own(Stream& s, command::vkDeviceWaitIdle& c);
+    // Fences and semaphores a program has the state of itself.
+    void own(Stream& s, command::vkGetPhysicalDeviceExternalFenceProperties& c);
+    void own(Stream& s, command::vkGetPhysicalDeviceExternalSemaphoreProperties& c);
+    void own(Stream& s, command::vkCreateFence& c);
+    void own(Stream& s, command::vkCreateSemaphore& c);
+    void own(Stream& s, command::vkResetFenceResourceMESA& c);
+    void own(Stream& s, command::vkWaitSemaphoreResourceMESA& c);
+    void own(Stream& s, command::vkImportSemaphoreResourceMESA& c);
+    void own(Stream& s, command::vkDestroyDevice& c);
     // Memory.
     void own(Stream& s, command::vkGetPhysicalDeviceMemoryProperties& c);
     void own(Stream& s, command::vkGetPhysicalDeviceMemoryProperties2& c);
@@ -106,15 +129,21 @@ private:
     void own(Stream& s, command::vkGetImageMemoryRequirements2& c);
     void own(Stream& s, command::vkGetDeviceBufferMemoryRequirements& c);
     void own(Stream& s, command::vkGetDeviceImageMemoryRequirements& c);
+    // Of the format's own: what is copied travels with the command.
+    void own(Stream& s, command::vkCopyMemoryToImageMESA& c);
+    void own(Stream& s, command::vkCopyImageToMemoryMESA& c);
 
     Get                     get_;
     Say                     say_;
+    Goes                    goes_;
     std::uint32_t           version_ { VK_API_VERSION_1_0 };    // of the system's Vulkan
     venus::Functions        first_;                             // those that need no instance
     Objects                 objects_;
     Stream                  connection_;
     mutable std::shared_mutex                               rings_mutex_;
     std::unordered_map<std::uint64_t, std::shared_ptr<Ring>> rings_;
+    mutable std::mutex                                       timelines_mutex_;
+    std::map<std::uint32_t, std::shared_ptr<Timeline>>       timelines_;
     std::atomic<bool>       ended_ { false };
 };
 
@@ -128,6 +157,10 @@ namespace {
 
 constexpr const char* kImport = "VK_EXT_external_memory_host";    // how a driver takes a program's memory
 constexpr const char* kPartly = "VK_KHR_portability_subset";      // a driver that is not whole says so, and it has to be asked for
+// By these Mesa's driver in a machine knows what it can ask for here: that memory of the host's be mapped, which `lend` is for,
+// and that a fence or a semaphore change hands, which commands of the format do. No file goes out with a command, and the driver
+// here is not asked for any of them.
+constexpr VkExtensionProperties kOfTheFormat[] {{"VK_KHR_external_memory_fd", 1}, {"VK_KHR_external_semaphore_fd", 1}, {"VK_KHR_external_fence_fd", 1}};
 constexpr auto        kHost   = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
 constexpr VkMemoryPropertyFlags kSeen = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 
@@ -188,6 +221,23 @@ VkResult listed(std::span<const T> all, std::uint32_t& count, T* into) {
     return count < all.size() ? VK_INCOMPLETE : VK_SUCCESS;
 }
 
+// Of the extensions the system has, those whose commands are known here: a program that is told of another would use it.
+template <class List>
+std::vector<VkExtensionProperties> known(List list) {
+    std::uint32_t count = 0;
+    list(&count, nullptr);
+    std::vector<VkExtensionProperties> all(count);
+    list(&count, all.data());
+    all.resize(std::min<std::size_t>(all.size(), count));
+    std::erase_if(all, [](VkExtensionProperties& e) {
+        const auto at = std::ranges::find(venus::kExtensions, std::string_view(e.extensionName), [](const auto& k) { return std::string_view(k.name); });
+        if (at == std::end(venus::kExtensions)) return true;
+        e.specVersion = std::min(e.specVersion, at->version);
+        return false;
+    });
+    return all;
+}
+
 template <class C> constexpr bool starts(std::string_view with) {
     if constexpr (requires { C::kName; }) return std::string_view(C::kName).starts_with(with);
     else return false;
@@ -197,8 +247,8 @@ template <class C> constexpr bool starts(std::string_view with) {
 
 // ── the conversation ────────────────────────────────────────────────────────────────────────────────────────────────
 
-std::expected<std::shared_ptr<Renderer>, std::string> Renderer::open(Get get, Say say) {
-    std::shared_ptr<Renderer> made(new Renderer(get, std::move(say)));
+std::expected<std::shared_ptr<Renderer>, std::string> Renderer::open(Get get, Say say, Goes goes) {
+    std::shared_ptr<Renderer> made(new Renderer(get, std::move(say), std::move(goes)));
     fill(made->first_, [&](const char* name) { return get(nullptr, name); }, {venus::Level::none});
     if (made->first_.vkEnumerateInstanceVersion) made->first_.vkEnumerateInstanceVersion(&made->version_);
     if (!made->first_.vkCreateInstance || made->version_ < VK_API_VERSION_1_1)
@@ -207,21 +257,23 @@ std::expected<std::shared_ptr<Renderer>, std::string> Renderer::open(Get get, Sa
     return made;
 }
 
-Hello Renderer::describe() const {
-    Hello hello{.format = venus::kFormat, .registry = venus::kRegistry, .memory_unit = Shared::unit()};
-    for (const auto& e : venus::kExtensions) hello.extensions.push_back(e.number);
-    return hello;
+Takes Renderer::describe() const {
+    Takes takes{.format = venus::kFormat, .registry = venus::kRegistry};
+    for (const auto& e : venus::kExtensions) takes.extensions.push_back(e.number);
+    return takes;
 }
 
 void Renderer::end(std::string reason) {
     if (ended_.exchange(true)) return;
-    say_(Ended{std::move(reason)});
+    say_(provider::Ended{std::move(reason)});
     stop();
 }
 
 void Renderer::stop() {
     const std::shared_lock lock(rings_mutex_);
     for (const auto& [number, ring] : rings_) ring->stop();
+    const std::lock_guard also(timelines_mutex_);
+    for (const auto& [number, timeline] : timelines_) timeline->leave();
 }
 
 bool Renderer::commands(std::span<const std::byte> bytes) { return run(connection_, bytes, [](std::size_t) {}); }
@@ -231,6 +283,19 @@ bool Renderer::tell(const Tell& asked) {
     if (at) at->tell(asked.position);
     else end("a ring that is not there is asked after");
     return at != nullptr;
+}
+
+bool Renderer::fence(const Fence& asked) {
+    // The connection has carried out what came before this.
+    if (!asked.timeline) return say_(Signalled{0, asked.number}), true;
+    std::shared_ptr<Timeline> at;
+    {
+        const std::lock_guard lock(timelines_mutex_);
+        if (const auto found = timelines_.find(asked.timeline); found != timelines_.end()) at = found->second;
+    }
+    if (!at) return end("a fence is asked of a timeline no queue is bound to"), false;
+    at->fence([say = say_, asked] { say(Signalled{asked.timeline, asked.number}); });
+    return true;
 }
 
 std::shared_ptr<Ring> Renderer::ring(std::uint64_t number) const {
@@ -355,10 +420,15 @@ void Renderer::own(Stream& s, command::vkCreateRingMESA& c) {
                     .buffer = info.offset + info.bufferOffset, .size = info.bufferSize,
                     .extra = info.offset + info.extraOffset, .extra_size = info.extraSize,
                     .idle = std::chrono::nanoseconds(std::min<std::uint64_t>(info.idleTimeout, 5'000'000))};
+    if (const auto* watched = taken<venus::VkRingMonitorInfoMESA>(changeable(c.pCreateInfo), venus::Listed<venus::VkRingMonitorInfoMESA>::type))
+        at.report = std::chrono::microseconds(std::clamp(watched->maxReportingPeriodMicroseconds, 1000u, 10'000'000u));
     if (auto why = Ring::wrong(at); !why.empty()) return s.wrong(std::move(why));
     auto made = std::make_shared<Ring>(c.ring, std::move(at));
     {
+        // Each has a thread here, as whoever writes it has there.
+        constexpr std::size_t  kRings = 1024;
         const std::unique_lock lock(rings_mutex_);
+        if (rings_.size() >= kRings) return s.wrong("there are more rings than a program has");
         if (!rings_.try_emplace(c.ring, made).second) return s.wrong("a ring is made twice");
     }
     // The stream lives as long as the thread; what it waits for in the driver may last longer than the ring is wanted.
@@ -443,8 +513,10 @@ void Renderer::own(Stream& s, command::vkWaitVirtqueueSeqnoMESA& c) {
 
 void Renderer::own(Stream& s, command::vkWaitRingSeqnoMESA& c) {
     const auto at = ring(c.ring);
-    if (!s.ring || !at || at == s.ring) return s.wrong("a ring waits for another");
-    if (!at->wait_head(static_cast<std::uint32_t>(c.seqno))) s.wrong("the ring that was waited for has ended");
+    if (!at) return s.wrong("a ring that is not there is waited for");
+    if (at == s.ring) return s.wrong("a ring waits for itself");
+    // While the connection waits nothing is read from it, and a user that goes would not be noticed.
+    if (!at->wait_head(static_cast<std::uint32_t>(c.seqno), s.ring ? Goes{} : goes_)) s.wrong("the ring that was waited for has ended");
 }
 
 // ── instances, cards and devices ────────────────────────────────────────────────────────────────────────────────────
@@ -458,8 +530,16 @@ void Renderer::own(Stream&, command::vkEnumerateInstanceVersion& c) {
 void Renderer::own(Stream&, command::vkEnumerateInstanceLayerProperties& c) { c.ret = listed<VkLayerProperties>({}, *c.pPropertyCount, c.pProperties); }
 
 void Renderer::own(Stream& s, command::vkEnumerateInstanceExtensionProperties& c) {
-    c.pLayerName = nullptr;
-    if (!command::vkEnumerateInstanceExtensionProperties::call(first_, c)) s.wrong("the system lists no extensions");
+    if (!first_.vkEnumerateInstanceExtensionProperties) return s.wrong("the system lists no extensions");
+    const auto all = known([&](auto... into) { return first_.vkEnumerateInstanceExtensionProperties(nullptr, into...); });
+    c.ret = listed<VkExtensionProperties>(all, *c.pPropertyCount, c.pProperties);
+}
+
+void Renderer::own(Stream& s, command::vkEnumerateDeviceExtensionProperties& c) {
+    const auto& side = *s.named.side;
+    auto        all  = known([&](auto... into) { return side.vk.vkEnumerateDeviceExtensionProperties(side.card, nullptr, into...); });
+    all.append_range(kOfTheFormat);
+    c.ret = listed<VkExtensionProperties>(all, *c.pPropertyCount, c.pProperties);
 }
 
 void Renderer::own(Stream& s, command::vkCreateInstance& c) {
@@ -593,7 +673,7 @@ void Renderer::own(Stream& s, command::vkEnumeratePhysicalDevices& c) {
     }
 }
 
-// Each card is a group of its own.
+// Each card is a group of its own, in which it has the number it was given when the cards were asked for.
 void Renderer::own(Stream& s, command::vkEnumeratePhysicalDeviceGroups& c) {
     const auto& cards = s.named.side->cards;
     if (!c.pPhysicalDeviceGroupProperties) *c.pPhysicalDeviceGroupCount = static_cast<std::uint32_t>(cards.size());
@@ -603,6 +683,8 @@ void Renderer::own(Stream& s, command::vkEnumeratePhysicalDeviceGroups& c) {
             c.pPhysicalDeviceGroupProperties[i].physicalDeviceCount = 1;
             c.pPhysicalDeviceGroupProperties[i].physicalDevices[0]  = cards[i]->card;
             c.pPhysicalDeviceGroupProperties[i].subsetAllocation    = VK_FALSE;
+            const auto handle = bits_of(cards[i]->card);
+            s.named.made.emplace_back(handle, objects_.number(handle, VK_OBJECT_TYPE_PHYSICAL_DEVICE));
         }
         *c.pPhysicalDeviceGroupCount = n;
     }
@@ -613,15 +695,22 @@ void Renderer::own(Stream& s, command::vkCreateDevice& c) {
     const auto card = s.named.side;
     auto&      info = changeable(c.pCreateInfo);
     std::vector<const char*> names(info.ppEnabledExtensionNames, info.ppEnabledExtensionNames + info.enabledExtensionCount);
+    std::erase_if(names, [](std::string_view name) { return std::ranges::any_of(kOfTheFormat, [&](const auto& e) { return name == e.extensionName; }); });
     names.append_range(always(*card, card->card));
     info.enabledExtensionCount   = static_cast<std::uint32_t>(names.size());
     info.ppEnabledExtensionNames = names.data();
     info.enabledLayerCount       = 0;
     command::vkCreateDevice::call(card->vk, c);
     if (c.ret != VK_SUCCESS || s.named.yet.empty()) return;
-    auto side   = side_of(card->instance, card->card, *c.pDevice);
-    side->types = card->types;
-    side->of    = card;
+    auto side    = side_of(card->instance, card->card, *c.pDevice);
+    side->types  = card->types;
+    side->of     = card;
+    side->queues = std::make_shared<Queues>();
+    if (info.queueCreateInfoCount) {
+        const auto&              first = info.pQueueCreateInfos[0];
+        const VkDeviceQueueInfo2 which{.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2, .flags = first.flags, .queueFamilyIndex = first.queueFamilyIndex};
+        side->vk.vkGetDeviceQueue2(*c.pDevice, &which, &side->queues->first);
+    }
     objects_.put(s.named.yet[0], {.type = VK_OBJECT_TYPE_DEVICE, .handle = bits_of(*c.pDevice), .side = std::move(side)});
     s.named.made.emplace_back(bits_of(*c.pDevice), s.named.yet[0]);
 }
@@ -629,6 +718,133 @@ void Renderer::own(Stream& s, command::vkCreateDevice& c) {
 void Renderer::own(Stream& s, command::vkResetDescriptorPool& c) {
     if (s.named.known.size() > 1) objects_.reset(s.named.known[1]);
     plainly(s, c);
+}
+
+// ── queues ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+void Renderer::own(Stream& s, command::vkGetDeviceQueue2& c) {
+    const auto* bound = taken<venus::VkDeviceQueueTimelineInfoMESA>(changeable(c.pQueueInfo), venus::Listed<venus::VkDeviceQueueTimelineInfoMESA>::type);
+    plainly(s, c);
+    if (!bound || !*c.pQueue || s.named.yet.empty()) return;
+    constexpr std::uint32_t kMost = 64;    // as many as the format has numbers for
+    if (!bound->ringIdx || bound->ringIdx >= kMost) return s.wrong("a queue is bound to a timeline that is none");
+    auto timeline = std::make_shared<Timeline>(s.named.side, c.device, *c.pQueue);
+    objects_.put(s.named.yet[0], {.type = VK_OBJECT_TYPE_QUEUE, .handle = bits_of(*c.pQueue), .side = s.named.side, .giving = timeline->giving});
+    {
+        const std::lock_guard lock(timelines_mutex_);
+        std::swap(timelines_[bound->ringIdx], timeline);
+    }
+    if (timeline) timeline->leave();    // the one before
+}
+
+template <class C>
+void Renderer::to_queue(Stream& s, C& c) {
+    const auto entry = s.named.known.empty() ? std::nullopt : objects_.find(s.named.known.front());
+    if (!entry || !entry->giving) return plainly(s, c);
+    const std::lock_guard one(*entry->giving);
+    plainly(s, c);
+}
+
+void Renderer::own(Stream& s, command::vkQueueSubmit& c) { to_queue(s, c); }
+void Renderer::own(Stream& s, command::vkQueueSubmit2& c) { to_queue(s, c); }
+void Renderer::own(Stream& s, command::vkQueueBindSparse& c) { to_queue(s, c); }
+void Renderer::own(Stream& s, command::vkQueueWaitIdle& c) { to_queue(s, c); }
+
+// Waiting for a device is waiting for each of its queues.
+void Renderer::own(Stream& s, command::vkDeviceWaitIdle& c) {
+    std::vector<std::shared_ptr<Timeline>> all;
+    {
+        const std::lock_guard lock(timelines_mutex_);
+        for (const auto& [number, timeline] : timelines_)
+            if (timeline->device() == c.device) all.push_back(timeline);
+    }
+    std::vector<std::unique_lock<std::mutex>> held;
+    for (const auto& timeline : all) held.emplace_back(*timeline->giving);
+    plainly(s, c);
+}
+
+// What was asked of its queues is told first: a fence is the device's.
+void Renderer::own(Stream& s, command::vkDestroyDevice& c) {
+    std::vector<std::shared_ptr<Timeline>> last;
+    {
+        const std::lock_guard lock(timelines_mutex_);
+        std::erase_if(timelines_, [&](auto& entry) {
+            if (entry.second->device() != c.device) return false;
+            last.push_back(std::move(entry.second));
+            return true;
+        });
+    }
+    for (const auto& timeline : last) timeline->finish();
+    plainly(s, c);
+}
+
+// ── fences and semaphores that change hands ─────────────────────────────────────────────────────────────────────────
+
+// A program in a machine that gives a fence's or a semaphore's state to somebody there has waited for it already (`Fence`),
+// and has it taken back here; and one that was given a state there has it put in here. Vulkan's own means do both, whatever
+// the system: a queue given nothing but a semaphore.
+
+void Renderer::own(Stream&, command::vkGetPhysicalDeviceExternalFenceProperties& c) {
+    auto&      p  = *c.pExternalFenceProperties;
+    const bool it = c.pExternalFenceInfo->handleType == VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
+    p.exportFromImportedHandleTypes = 0;
+    p.compatibleHandleTypes         = c.pExternalFenceInfo->handleType;
+    p.externalFenceFeatures         = it ? VK_EXTERNAL_FENCE_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_FENCE_FEATURE_IMPORTABLE_BIT : 0;
+}
+
+void Renderer::own(Stream&, command::vkGetPhysicalDeviceExternalSemaphoreProperties& c) {
+    auto&      p  = *c.pExternalSemaphoreProperties;
+    const bool it = c.pExternalSemaphoreInfo->handleType == VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+    p.exportFromImportedHandleTypes = 0;
+    p.compatibleHandleTypes         = c.pExternalSemaphoreInfo->handleType;
+    p.externalSemaphoreFeatures     = it ? VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT : 0;
+}
+
+void Renderer::own(Stream& s, command::vkCreateFence& c) {
+    taken<VkExportFenceCreateInfo>(changeable(c.pCreateInfo), VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO);
+    plainly(s, c);
+}
+void Renderer::own(Stream& s, command::vkCreateSemaphore& c) {
+    taken<VkExportSemaphoreCreateInfo>(changeable(c.pCreateInfo), VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO);
+    plainly(s, c);
+}
+
+void Renderer::own(Stream& s, command::vkResetFenceResourceMESA& c) {
+    const auto& vk = s.named.side->vk;
+    if (vk.vkWaitForFences(c.device, 1, &c.fence, VK_TRUE, std::numeric_limits<std::uint64_t>::max()) == VK_SUCCESS) vk.vkResetFences(c.device, 1, &c.fence);
+}
+
+namespace {
+
+// Has the first queue do nothing but wait for a semaphore, or signal it; when it is waited for, that is over when this returns.
+void only(const Side& side, VkDevice device, const VkSemaphore* wait, const VkSemaphore* signal) {
+    const auto  queue = side.queues->first;
+    const auto& vk    = side.vk;
+    if (!queue) return;
+    constexpr VkPipelineStageFlags kAll = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    const VkSubmitInfo      what{.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = wait ? 1u : 0u, .pWaitSemaphores = wait, .pWaitDstStageMask = &kAll,
+                                 .signalSemaphoreCount = signal ? 1u : 0u, .pSignalSemaphores = signal};
+    const VkFenceCreateInfo info{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VkFence                 done{};
+    if (wait && vk.vkCreateFence(device, &info, nullptr, &done) != VK_SUCCESS) return;
+    VkResult given = VK_SUCCESS;
+    {
+        const auto            one = side.queues->giving(queue);
+        const std::lock_guard lock(*one);
+        given = vk.vkQueueSubmit(queue, 1, &what, done);
+    }
+    if (done && given == VK_SUCCESS) vk.vkWaitForFences(device, 1, &done, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
+    if (done) vk.vkDestroyFence(device, done, nullptr);
+}
+
+}  // namespace
+
+void Renderer::own(Stream& s, command::vkWaitSemaphoreResourceMESA& c) { only(*s.named.side, c.device, &c.semaphore, nullptr); }
+
+void Renderer::own(Stream& s, command::vkImportSemaphoreResourceMESA& c) {
+    const auto& info = *c.pImportSemaphoreResourceInfo;
+    if (info.resourceId) return s.wrong("a semaphore's state is to come from memory");
+    only(*s.named.side, c.device, nullptr, &info.semaphore);
 }
 
 // ── memory ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -640,6 +856,15 @@ void Renderer::own(Stream& s, command::vkGetPhysicalDeviceMemoryProperties2& c) 
     c.pMemoryProperties->memoryProperties = s.named.side->types.shown;
 }
 
+std::expected<std::shared_ptr<Shared>, std::string> Renderer::lend(const Lend& asked) {
+    const auto entry = objects_.find(asked.object);
+    if (!asked.memory || memories.holds(asked.memory) || !entry || entry->type != VK_OBJECT_TYPE_DEVICE_MEMORY || !entry->memory || !entry->memory->file())
+        return std::unexpected(std::format("object {} has no memory of the provider's that the host sees", asked.object));
+    memories.put(asked.memory, entry->memory);
+    return entry->memory;
+}
+
+// Memory the host sees is the program's file, or else one made here that the program may have lent.
 void Renderer::own(Stream& s, command::vkAllocateMemory& c) {
     auto&       info  = changeable(c.pAllocateInfo);
     const auto& types = s.named.side->types;
@@ -648,16 +873,28 @@ void Renderer::own(Stream& s, command::vkAllocateMemory& c) {
     info.memoryTypeIndex = types.real[info.memoryTypeIndex];
     taken<VkExportMemoryAllocateInfo>(info, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO);
 
+    // The driver takes whole units, and no more than there is; a file made here is of whole pages besides.
+    const auto                       unit = std::max<std::uint64_t>(types.unit, Shared::unit());
+    const auto                       size = (info.allocationSize + types.unit - 1) / types.unit * types.unit;
     std::shared_ptr<Shared>          memory;
     VkImportMemoryHostPointerInfoEXT host{.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, .handleType = kHost};
     if (const auto* from = taken<venus::VkImportMemoryResourceInfoMESA>(info, venus::Listed<venus::VkImportMemoryResourceInfoMESA>::type)) {
         memory = memories.find(from->resourceId);
-        // The driver takes whole units, and no more than there is.
-        const auto size = (info.allocationSize + types.unit - 1) / types.unit * types.unit;
         if (!shared || !memory || size < info.allocationSize || size > memory->bytes().size()) {
             c.ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
             return;
         }
+    }
+    else if (shared) {
+        const auto bytes = (size + unit - 1) / unit * unit;
+        auto       made  = size < info.allocationSize || bytes < size ? std::unexpected(std::string()) : Shared::make(bytes);
+        if (!made) {
+            c.ret = VK_ERROR_OUT_OF_HOST_MEMORY;
+            return;
+        }
+        memory = *std::move(made);
+    }
+    if (memory) {
         info.allocationSize = size;
         host.pHostPointer   = memory->bytes().data();
         put_in_front(host, info);
@@ -746,6 +983,42 @@ void Renderer::own(Stream& s, command::vkGetDeviceImageMemoryRequirements& c) {
     plainly(s, c);
     auto& needs = c.pMemoryRequirements->memoryRequirements;
     needs.memoryTypeBits = s.named.side->types.of(needs.memoryTypeBits, shares);
+}
+
+// ── copies between a program's memory and an image ──────────────────────────────────────────────────────────────────
+
+namespace {
+
+// A function of the device's by its name in Vulkan 1.4, or as the extension called it.
+template <class F, class Get>
+F function_of(Get get, const Side& side, VkDevice device, const char* name, const char* before) {
+    const auto of = reinterpret_cast<PFN_vkGetDeviceProcAddr>(get(side.instance, "vkGetDeviceProcAddr"));
+    const auto at = of(device, name);
+    return reinterpret_cast<F>(at ? at : of(device, before));
+}
+
+}  // namespace
+
+void Renderer::own(Stream& s, command::vkCopyMemoryToImageMESA& c) {
+    const auto copy = function_of<PFN_vkCopyMemoryToImage>(get_, *s.named.side, c.device, "vkCopyMemoryToImage", "vkCopyMemoryToImageEXT");
+    if (!copy) return s.wrong("the driver copies no memory to an image");
+    const auto&                      info = *c.pCopyMemoryToImageInfo;
+    std::vector<VkMemoryToImageCopy> regions;
+    for (const auto& r : std::span(info.pRegions, info.regionCount))
+        regions.push_back({VK_STRUCTURE_TYPE_MEMORY_TO_IMAGE_COPY, nullptr, r.pData, r.memoryRowLength, r.memoryImageHeight, r.imageSubresource, r.imageOffset, r.imageExtent});
+    const VkCopyMemoryToImageInfo what{VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INFO, nullptr, info.flags, info.dstImage, info.dstImageLayout,
+                                       static_cast<std::uint32_t>(regions.size()), regions.data()};
+    c.ret = copy(c.device, &what);
+}
+
+void Renderer::own(Stream& s, command::vkCopyImageToMemoryMESA& c) {
+    const auto copy = function_of<PFN_vkCopyImageToMemory>(get_, *s.named.side, c.device, "vkCopyImageToMemory", "vkCopyImageToMemoryEXT");
+    if (!copy) return s.wrong("the driver copies no image to memory");
+    const auto&               info = *c.pCopyImageToMemoryInfo;
+    const VkImageToMemoryCopy region{VK_STRUCTURE_TYPE_IMAGE_TO_MEMORY_COPY, nullptr, c.pData, info.memoryRowLength, info.memoryImageHeight,
+                                     info.imageSubresource, info.imageOffset, info.imageExtent};
+    const VkCopyImageToMemoryInfo what{VK_STRUCTURE_TYPE_COPY_IMAGE_TO_MEMORY_INFO, nullptr, info.flags, info.srcImage, info.srcImageLayout, 1, &region};
+    c.ret = copy(c.device, &what);
 }
 
 }  // namespace openhal::gpu

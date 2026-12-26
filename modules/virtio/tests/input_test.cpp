@@ -3,8 +3,8 @@
 import std;
 import mcpplibs.mtest;
 import openhal.conformance;
-import openhal.conformance.device;
-import openhal.device;
+import openhal.conformance.machine;
+import openhal.machine;
 import openhal.virtio;
 import openhal.virtio.input;
 import openhal.virtio.harness;
@@ -15,7 +15,7 @@ using namespace openhal::virtio::harness;
 
 namespace {
 
-using Kind = virtio::Input::Kind;
+using Shape = virtio::Input::Kind;
 
 // What the selection gives: the union, as far as its size says.
 std::string asked(Guest& guest, std::uint8_t select, std::uint8_t which = 0) {
@@ -40,7 +40,7 @@ std::array<std::uint64_t, 3> event(Guest& guest, std::uint64_t at) { return {gue
 }  // namespace
 
 UTest Virtio__AnInputDeviceHoldsOpenhalsChecks{"Virtio.AnInputDeviceHoldsOpenhalsChecks", tag{"virtio"}, clause{"HAL-VIRTIO-INPUT"}, [] {
-    for (const auto kind : {Kind::keyboard, Kind::pointer, Kind::touch}) {
+    for (const auto kind : {Shape::keyboard, Shape::pointer, Shape::touch}) {
         virtio::Input input(kind);
         const auto report = conformance::check_device(input);
         expect(report.ok()) << told(report);
@@ -48,7 +48,7 @@ UTest Virtio__AnInputDeviceHoldsOpenhalsChecks{"Virtio.AnInputDeviceHoldsOpenhal
 }};
 
 UTest Virtio__AnInputDeviceSaysWhatItIs{"Virtio.AnInputDeviceSaysWhatItIs", tag{"virtio"}, clause{"HAL-VIRTIO-INPUT"}, [] {
-    virtio::Input keyboard(Kind::keyboard), pointer(Kind::pointer), touch(Kind::touch);
+    virtio::Input keyboard(Shape::keyboard), pointer(Shape::pointer), touch(Shape::touch);
     Guest keys(keyboard), points(pointer), touches(touch);
     expect(eq(keys.read_register(0x008), 18u));
     expect(eq(asked(keys, 0x01), std::string("openhal keyboard")));
@@ -77,10 +77,10 @@ UTest Virtio__AnInputDeviceSaysWhatItIs{"Virtio.AnInputDeviceSaysWhatItIs", tag{
 UTest Virtio__AnInputDeviceGivesAReportWholeOrNotAtAll{"Virtio.AnInputDeviceGivesAReportWholeOrNotAtAll",
     tag{"virtio"}, clause{"HAL-VIRTIO-INPUT"}, [] {
     int room = 0;
-    virtio::Input input(Kind::pointer, [&room] { ++room; });
+    virtio::Input input(Shape::pointer, [&room] { ++room; });
     Guest guest(input);
     guest.start(2);
-    const std::array<device::InputEvent, 3> report{{{3, 0, 100}, {3, 1, 200}, {1, 0x110, 1}}};
+    const std::array<machine::InputEvent, 3> report{{{3, 0, 100}, {3, 1, 200}, {1, 0x110, 1}}};
     for (std::uint64_t i = 0; i < 2; ++i) guest.add(0, {{0x80000 + 16 * i, 8, true}});
     guest.kick(0);
     expect(!input.give(report));    // two buffers for four events
@@ -97,7 +97,7 @@ UTest Virtio__AnInputDeviceGivesAReportWholeOrNotAtAll{"Virtio.AnInputDeviceGive
     expect(event(guest, 0x80010) == std::array<std::uint64_t, 3>{3, 1, 200});
     expect(event(guest, 0x80020) == std::array<std::uint64_t, 3>{1, 0x110, 1});
     expect(event(guest, 0x80030) == std::array<std::uint64_t, 3>{0, 0, 0});    // the report's end
-    expect(input.give(std::vector<device::InputEvent>(kEntries)));    // too long for this guest's queue
+    expect(input.give(std::vector<machine::InputEvent>(kEntries)));    // too long for this guest's queue
     expect(guest.used(0).empty() && eq(room, 1));
     // What the guest says of its lights is taken and given back.
     guest.add(1, {{0x81000, 8, false}});
@@ -110,10 +110,10 @@ UTest Virtio__RandomInputOfAnInputDeviceNeitherFailsNorReachesOutside{"Virtio.Ra
     const char* wanted = std::getenv("OPENHAL_FUZZ_ROUNDS");
     const auto rounds = wanted ? std::stoull(wanted) : 100'000ull;
     std::mt19937_64 random{20261227};
-    virtio::Input input(Kind::touch);
+    virtio::Input input(Shape::touch);
     Guest guest(input);
     std::optional<Scribbler> other(std::in_place, guest.memory(), 20261230);
-    const std::vector<device::InputEvent> report(6, device::InputEvent{3, 0x35, 7});
+    const std::vector<machine::InputEvent> report(6, machine::InputEvent{3, 0x35, 7});
     std::uint64_t given = 0, finished = 0;
     for (std::uint64_t round = 0; round < rounds; ++round) {
         if (input.broken() || round % 64 == 0) guest.start(2);

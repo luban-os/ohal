@@ -1,8 +1,8 @@
 # ohal: Luban OS's implementations of openhal, one package each beneath modules/ (README.md). The
-# specification is openlifa's (openlifa/openhal). This root is the tests of `openhal.host` and
-# `openhal.emu` (tests/unit) and builds nothing itself; the others have theirs beside them.
+# specification is openlifa's (openlifa/openhal). This root is the tests of `openhal.host` (tests/unit) and builds nothing
+# itself; the others have theirs beside them.
 [workspace]
-members = ["modules/disk", "modules/net", "modules/host", "modules/emu", "modules/virtio", "modules/virtio/tests/support", "modules/cpu", "modules/cpu/tests/support", "modules/terminal", "modules/gpu"]
+members = ["modules/disk", "modules/net", "modules/host", "modules/virtio", "modules/virtio/tests/support", "modules/cpu", "modules/cpu/tests/support", "modules/terminal", "modules/gpu", "modules/link", "modules/client", "modules/display", "modules/audio"]
 
 [workspace.toolchain]
 default = "gcc@16.1.0"
@@ -21,7 +21,7 @@ toolchain = "llvm@23.1.3"
 namespace   = "luban"
 name        = "ohal"
 version     = "0.1.0"
-description = "Luban OS's openhal providers: the host's devices and a machine's emulated ones"
+description = "Luban OS's implementations of openhal: a host's devices given to programs, and a machine's"
 license     = "Apache-2.0"
 repo        = "https://github.com/luban-os/ohal"
 
@@ -30,11 +30,11 @@ programs = "directory"
 discover = ["tests/**/*.cpp"]
 
 [dev-dependencies]
+openlifa.openhal-conformance = { git = "https://github.com/openlifa/openhal.git", rev = "e669531208edc7b393b167c2f84e92fdc8a6183d" }
 mcpplibs.mtest   = "0.11.6"
 nlohmann.json    = "3.12.0"
-openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "f01f88cf97e794fbd82ccd961399808d0504c94a" }   # 0.6.0, until it is indexed (D70)
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "e669531208edc7b393b167c2f84e92fdc8a6183d" }
 openhal.host     = { path = "modules/host" }
-openhal.emu      = { path = "modules/emu" }
 # base, by commit (D84)
 opensal.opensal       = { git = "https://github.com/luban-os/base.git", rev = "2ad8b2ba1fb936ed017a5ae544cc93c503692e82" }
 luban.testkit = { git = "https://github.com/luban-os/base.git", rev = "2ad8b2ba1fb936ed017a5ae544cc93c503692e82" }

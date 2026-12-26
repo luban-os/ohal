@@ -1,11 +1,11 @@
-// openhal.virtio.gpu: a display as virtio-gpu in two dimensions (virtio 1.2 §5.7; openhal 0.6 §9.18): one
+// openhal.virtio.gpu: a display as virtio-gpu in two dimensions (virtio 1.2 §5.7; openhal §9.18): one
 // screen. The guest keeps pictures, which the device holds in one order of bytes whatever the guest's, fills
 // them from its memory and says which of them the screen shows. What the guest names is looked up and what it
 // asks to be held is bounded.
 export module openhal.virtio.gpu;
 
 import std;
-import openhal.device;
+import openhal.machine;
 import openhal.virtio;
 
 export namespace openhal::virtio {
@@ -20,7 +20,7 @@ public:
 
     // A screen of `width` by `height` pixels. `show` and `point` are called while the device is held: they
     // read what they are given and return, and do not call the device.
-    Gpu(std::uint32_t width, std::uint32_t height, device::Show show, device::Point point = {});
+    Gpu(std::uint32_t width, std::uint32_t height, machine::Show show, machine::Point point = {});
 
     // The screen's size from now on: the guest is told, and asks again. False where no screen has that size.
     bool resize(std::uint32_t width, std::uint32_t height);
@@ -51,19 +51,19 @@ private:
     std::uint32_t cursor(std::uint32_t type, std::span<const std::byte> rest);
     void          release(std::uint32_t id);
     void          blank();
-    device::Picture part(const Picture& picture, const device::Area& area) const;
+    machine::Picture part(const Picture& picture, const machine::Area& area) const;
     bool          fetch(const Picture& picture, std::uint64_t at, std::span<std::byte> into) const;
 
     std::uint32_t                    width_, height_;
-    device::Show                     show_;
-    device::Point                    point_;
+    machine::Show                     show_;
+    machine::Point                    point_;
     std::map<std::uint32_t, Picture> pictures_;
     std::uint64_t                    held_ { 0 };
     std::size_t                      runs_ { 0 };    // of the guest's memory, over all pictures
     std::uint32_t                    scanout_ { 0 };    // the picture shown; 0 for none
-    device::Area                     shown_;            // what of it
+    machine::Area                     shown_;            // what of it
     std::uint32_t                    pointer_ { 0 };
-    device::Cursor                   at_;
+    machine::Cursor                   at_;
 };
 
 }  // namespace openhal::virtio
@@ -111,8 +111,8 @@ std::optional<std::array<int, 4>> order(std::uint32_t format) {
 }
 
 // The rectangle at `at` of a command, where it lies in a picture of this size.
-std::optional<device::Area> area(std::span<const std::byte> b, std::size_t at, std::uint32_t width, std::uint32_t height) {
-    const device::Area a{le32(b, at), le32(b, at + 4), le32(b, at + 8), le32(b, at + 12)};
+std::optional<machine::Area> area(std::span<const std::byte> b, std::size_t at, std::uint32_t width, std::uint32_t height) {
+    const machine::Area a{le32(b, at), le32(b, at + 4), le32(b, at + 8), le32(b, at + 12)};
     if (a.x > width || a.width > width - a.x || a.y > height || a.height > height - a.y) return std::nullopt;
     return a;
 }
@@ -148,7 +148,7 @@ std::array<std::uint8_t, 128> edid(std::uint32_t width, std::uint32_t height) {
 
 }  // namespace
 
-Gpu::Gpu(std::uint32_t width, std::uint32_t height, device::Show show, device::Point point)
+Gpu::Gpu(std::uint32_t width, std::uint32_t height, machine::Show show, machine::Point point)
     : Mmio("gpu", 16, 2, kEdid), width_(std::clamp(width, 1u, kLargestSide)), height_(std::clamp(height, 1u, kLargestSide)),
       show_(std::move(show)), point_(std::move(point)) {
     config_.resize(16);
@@ -321,7 +321,7 @@ std::uint32_t Gpu::transfer(std::span<const std::byte> rest) {
     return kDone;
 }
 
-device::Picture Gpu::part(const Picture& picture, const device::Area& area) const {
+machine::Picture Gpu::part(const Picture& picture, const machine::Area& area) const {
     const std::uint32_t stride = picture.width * 4;
     if (!area.width || !area.height) return {};
     const auto from = std::size_t{area.y} * stride + std::size_t{area.x} * 4;
@@ -372,7 +372,7 @@ std::uint32_t Gpu::cursor(std::uint32_t type, std::span<const std::byte> rest) {
         at_.hot_x = le32(rest, 20), at_.hot_y = le32(rest, 24);
     }
     const auto found = pictures_.find(pointer_);
-    at_.picture = found == pictures_.end() ? device::Picture{}
+    at_.picture = found == pictures_.end() ? machine::Picture{}
                                            : part(found->second, {0, 0, found->second.width, found->second.height});
     if (point_) point_(at_);
     at_.picture = {};    // the picture may be gone before the pointer moves again

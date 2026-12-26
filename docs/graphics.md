@@ -30,6 +30,26 @@ system uses the card through a process that does: `openhal-gpu` (openhal §11).
 
 So what a program maps is always its own file. Images a driver lays out as it likes are never put there.
 
+Memory of a type visible to the host for which a program sends no file the provider makes itself, and gives the file when it
+is asked for (`lend`). That is what a machine needs, whose program cannot say beforehand where such memory is to lie.
+
+## A machine's card
+
+```text
+ program ── Vulkan ── Mesa's venus ── the guest's kernel │ virtio-gpu: openhal.virtio.render ─── openhal-gpu, one for each program
+                            └─ rings and mapped memory ──┼── the same memory, placed among the guest's addresses ──┘
+```
+
+`openhal.virtio.render` is the device of openhal §9.20: virtio-gpu with contexts of Venus and no screen, which Linux has had the
+driver of since 5.16 and Mesa the Vulkan. It carries the format and does not look into it. Each context is a conversation of
+its own. Memory shows up in a range of addresses beside the guest's memory, where the processors' provider places its file while
+the machine runs (`place`, §9.10). The device does one command after another; none waits for work of the card, which is what
+fences are for.
+
+Mesa's client counts on more than openhal's own does, and the provider keeps to it: rings that say they are there (`ALIVE`), a
+ring that is woken looks for its whole time again, fences and semaphores that change hands by a file of a fence that has been
+waited for, and no extension listed whose commands it does not know.
+
 ## What is not trusted
 
 - Bytes are copied out of shared memory before anything in them is looked at, since the program may change them meanwhile.
@@ -56,3 +76,7 @@ On a Linux with an RTX 4080, a frame of 256 x 256 pixels, recorded, submitted an
   Mesa's format has no name for: a program is not told, and draws with what is there.
 - The provider keeps the rights of its user; which it can give up without a driver failing is not settled.
 - A window: a program shows a picture itself, from the memory it mapped.
+- In a machine: no memory or fence leaves it for another program of the system, a submission that lies outside of a ring and is
+  longer than a message (4 KiB) is refused, and a system whose pages are larger than the guest's cannot place its memory.
+- A program of a guest whose ring waits in the driver holds the next command of the device, and so its neighbours in the same
+  machine; no other machine and nothing of the system.

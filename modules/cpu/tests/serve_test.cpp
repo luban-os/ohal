@@ -25,6 +25,8 @@ struct Nothing final : provider::Host {
     std::expected<std::uintptr_t, std::string> notify(const Notify&) override { return std::unexpected("none"); }
     std::expected<std::uintptr_t, std::string> interrupt(const Interrupt&) override { return std::unexpected("none"); }
     std::expected<void, std::string> share(const Register&) override { return std::unexpected("none"); }
+    std::expected<void, std::string> place(std::uint64_t, std::span<std::byte>) override { return {}; }
+    std::expected<void, std::string> withdraw(std::uint64_t, std::span<std::byte>) override { return {}; }
     void run() override {}
     void pause() override {}
     void answer(const Answer&) override {}
@@ -61,6 +63,8 @@ struct Late final : provider::Host {
     std::expected<std::uintptr_t, std::string> notify(const Notify&) override { return std::unexpected("none"); }
     std::expected<std::uintptr_t, std::string> interrupt(const Interrupt&) override { return std::unexpected("none"); }
     std::expected<void, std::string> share(const Register&) override { return std::unexpected("none"); }
+    std::expected<void, std::string> place(std::uint64_t, std::span<std::byte>) override { return {}; }
+    std::expected<void, std::string> withdraw(std::uint64_t, std::span<std::byte>) override { return {}; }
     void run() override { processors.run(); }
     void pause() override { processors.pause(); }
     void answer(const Answer& answer) override { processors.answer(answer); }

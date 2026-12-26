@@ -1,5 +1,5 @@
 // openhal-terminal: a program on a terminal that is left and joined again, offered on openbus
-// (openhal 0.6 §10).
+// (openhal §10).
 import std;
 import openhal.terminal;
 import openhal.terminal.pty.serve;

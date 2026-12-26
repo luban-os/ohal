@@ -3,8 +3,8 @@
 import std;
 import mcpplibs.mtest;
 import openhal.conformance;
-import openhal.conformance.device;
-import openhal.device;
+import openhal.conformance.machine;
+import openhal.machine;
 import openhal.virtio;
 import openhal.virtio.gpu;
 import openhal.virtio.harness;
@@ -40,19 +40,19 @@ std::uint32_t word(const std::string& s, std::size_t at) {
 struct Screen {
     int          shown{0};
     std::uint32_t width{0}, height{0};
-    device::Area changed;
+    machine::Area changed;
     std::string  pixels;    // row after row
     std::string  pointer;
-    device::Cursor at;
+    machine::Cursor at;
     virtio::Gpu  gpu{8, 4,
-                     [this](const device::Picture& p, const device::Area& area) {
+                     [this](const machine::Picture& p, const machine::Area& area) {
                          ++shown;
                          width = p.width, height = p.height, changed = area;
                          pixels.clear();
                          for (std::uint32_t y = 0; y < p.height; ++y)
                              pixels.append(reinterpret_cast<const char*>(p.pixels.data()) + std::size_t{y} * p.stride, std::size_t{p.width} * 4);
                      },
-                     [this](const device::Cursor& c) {
+                     [this](const machine::Cursor& c) {
                          at = c;
                          pointer.assign(reinterpret_cast<const char*>(c.picture.pixels.data()), c.picture.pixels.size());
                      }};
@@ -233,11 +233,11 @@ UTest Virtio__RandomInputOfADisplayNeitherFailsNorReachesOutside{"Virtio.RandomI
     std::mt19937_64 random{20261228};
     std::uint64_t shown = 0, sum = 0, finished = 0;
     virtio::Gpu gpu(32, 32,
-                    [&](const device::Picture& p, const device::Area& a) {
+                    [&](const machine::Picture& p, const machine::Area& a) {
                         shown += p.width > 0;
                         if (!p.pixels.empty()) sum += std::to_integer<int>(p.pixels.back()) + a.width;
                     },
-                    [&](const device::Cursor& c) {
+                    [&](const machine::Cursor& c) {
                         if (!c.picture.pixels.empty()) sum += std::to_integer<int>(c.picture.pixels.back());
                     });
     Guest guest(gpu);

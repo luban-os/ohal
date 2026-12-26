@@ -11,6 +11,7 @@ VK_DRIVER_FILES=<a driver's manifest> OPENHAL_GPU=<path of openhal-gpu> cards   
 |---|---|
 | `provider.cppm` | `serve`, the conversation of openhal §11; `program`, what `openhal-gpu` is |
 | `ring.cppm` | a ring of commands as its reader has it: a thread, how far it has come, and waiting |
+| `timeline.cppm` | a queue whose user asks when it has done what it was given |
 | `renderer.cppm` | the commands: most by the driver's function of their name; rings, devices and memory by code of their own |
 | `objects.cppm` | the program's objects by the numbers it gave them, and what it is shown of a card's memory |
 | `memory.cppm` | the files a program shares, each mapped once |

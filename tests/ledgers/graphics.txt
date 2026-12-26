@@ -3,13 +3,13 @@
 
 # a program that loads no driver uses the system's cards by a provider of its own: it says first what it takes, carries out
 # the commands of each ring in their order, holds no ring back for another that waits, and tells how far one has come
-# (openhal 0.6 §11.2 to §11.6)
+# (openhal §11.2 to §11.6)
 HAL-GPU-CONVERSATION
 
 # memory a program maps is a file it made and the driver has taken: the card writes there, and nothing is copied; the types
-# shown as visible to the host are those that can be given so; a number nothing was given for fails (openhal 0.6 §11.4)
+# shown as visible to the host are those that can be given so; a number nothing was given for fails (openhal §11.4)
 HAL-GPU-MEMORY
 
 # what a program writes is not trusted: a number names an object of the kind the command means or nothing, and what is no
-# command ends the conversation with its reason (openhal 0.6 §11.7)
+# command ends the conversation with its reason (openhal §11.7)
 HAL-GPU-UNTRUSTED

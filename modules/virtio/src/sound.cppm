@@ -1,10 +1,10 @@
-// openhal.virtio.sound: a sound device as virtio-snd (virtio 1.2 §5.14; openhal 0.6 §9.19) with one output
+// openhal.virtio.sound: a sound device as virtio-snd (virtio 1.2 §5.14; openhal §9.19) with one output
 // and one input of openhal's samples. The guest's buffers are held until the owner plays them or records into
 // them, and given back then, so the guest keeps time by the owner's clock. What the device holds is bounded.
 export module openhal.virtio.sound;
 
 import std;
-import openhal.device;
+import openhal.machine;
 import openhal.virtio;
 
 export namespace openhal::virtio {
@@ -14,7 +14,7 @@ public:
     // The bytes of one buffer at most; a stream holds as many buffers as its queue.
     static constexpr std::size_t kLargestBuffer = 1u << 18;
 
-    explicit Sound(device::Running running = {});
+    explicit Sound(machine::Running running = {});
 
     // Frames out: fills `into` with whole frames the guest has queued to be played; how many bytes.
     std::size_t play(std::span<std::byte> into);
@@ -45,7 +45,7 @@ private:
     void          give_back(std::uint32_t stream, std::uint32_t status);
     void          state_to(std::uint32_t stream, State state);
 
-    device::Running                        running_;
+    machine::Running                        running_;
     std::array<Stream, 2>                  streams_;
     std::vector<std::pair<audio::Direction, bool>> told_;    // to be told when `guard_` is released
 };
@@ -75,11 +75,11 @@ std::uint32_t le32(std::span<const std::byte> b, std::size_t at) {
 void add(std::vector<std::byte>& out, std::uint64_t value, std::size_t size) {
     for (std::size_t i = 0; i < size; ++i) out.push_back(static_cast<std::byte>(value >> (8 * i)));
 }
-std::size_t whole(std::size_t bytes) { return bytes - bytes % device::kSoundFormat.frame_bytes(); }
+std::size_t whole(std::size_t bytes) { return bytes - bytes % machine::kSoundFormat.frame_bytes(); }
 
 }  // namespace
 
-Sound::Sound(device::Running running) : Mmio("sound", 25, 4, 0), running_(std::move(running)) {
+Sound::Sound(machine::Running running) : Mmio("sound", 25, 4, 0), running_(std::move(running)) {
     config_.resize(12);
     config_[4] = std::byte{2};    // two streams; no jack and no map of channels
 }
@@ -98,8 +98,8 @@ std::uint32_t Sound::control(std::span<const std::byte> asked, std::vector<std::
             add(body, std::uint64_t{1} << kSigned16, 8);
             add(body, std::uint64_t{1} << kAt48000, 8);
             add(body, stream == kOutput ? 0 : 1, 1);
-            add(body, device::kSoundFormat.channels, 1);
-            add(body, device::kSoundFormat.channels, 1);
+            add(body, machine::kSoundFormat.channels, 1);
+            add(body, machine::kSoundFormat.channels, 1);
             body.resize(begin + std::min<std::size_t>(size, 256));
         }
         return kOk;
@@ -117,7 +117,7 @@ std::uint32_t Sound::pcm(std::uint32_t code, std::span<const std::byte> asked) {
         const auto buffer = le32(asked, 8), period = le32(asked, 12), features = le32(asked, 16);
         const auto channels = std::to_integer<std::uint32_t>(asked[20]), format = std::to_integer<std::uint32_t>(asked[21]),
                    rate = std::to_integer<std::uint32_t>(asked[22]);
-        if (features || channels != device::kSoundFormat.channels || format != kSigned16 || rate != kAt48000) return kNotSupported;
+        if (features || channels != machine::kSoundFormat.channels || format != kSigned16 || rate != kAt48000) return kNotSupported;
         if (!period || period > kLargestBuffer || !buffer || buffer % period) return kBad;
         state_to(id, State::set);
     } else if (code == kPrepare) {
