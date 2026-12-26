@@ -1,4 +1,4 @@
-// openhal.terminal.pty.serve: one terminal given on openbus (openhal 0.6 §10) by a program of its own. The
+// openhal.terminal.pty.serve: one terminal given on openbus (openhal §10) by a program of its own. The
 // program it is started with runs on the terminal from the start and outlives whoever looks; the terminal is a
 // stream at its path and its control beside it (§10.2, §10.3). The node connects again to a router that ended,
 // and the program notices nothing.

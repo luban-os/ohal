@@ -3,8 +3,8 @@
 import std;
 import mcpplibs.mtest;
 import openhal.conformance;
-import openhal.conformance.device;
-import openhal.device;
+import openhal.conformance.machine;
+import openhal.machine;
 import openhal.virtio;
 import openhal.virtio.sound;
 import openhal.virtio.harness;

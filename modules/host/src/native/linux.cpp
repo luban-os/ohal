@@ -208,7 +208,7 @@ Listing list(Kind kind) {
     case Kind::AudioInput: return audio_(kind);
     case Kind::Input: return inputs_();
     case Kind::Terminal: {
-        // The machine's console (openhal 0.5, §10.1); a virtual terminal exists once a
+        // The machine's console (openhal §10.1); a virtual terminal exists once a
         // provider makes one, and is not the machine's.
         std::error_code ec;
         if (!std::filesystem::exists("/dev/console", ec)) return std::vector<Device>{};

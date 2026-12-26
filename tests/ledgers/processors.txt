@@ -7,7 +7,7 @@
 
 # a machine's processors are given by a provider that holds the hypervisor, keeps openhal's conversation over
 # one connection, and runs the guest: every other access asked about, a written address an event, an event an
-# interrupt, the other processors started the architecture's way (openhal 0.6 §9)
+# interrupt, the other processors started the architecture's way (openhal §9)
 HAL-CPU-PROCESSORS
 
 # the provider, once it has the hypervisor open, keeps no right it can give up: on Linux no file, no network and

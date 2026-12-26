@@ -1,26 +1,29 @@
 # openhal.disk
 
-The disks a machine's block device is given: a file as it is, or a file that is only read under a second one that keeps
-what is written, so that many machines start from one image.
+The disks a machine's block device is given, whichever way they lie in a file (openhal §9.15): as they are, or in the room of what
+was written to them, with others beneath.
 
 ```cpp
-import openhal.disk;
+import openhal.disk.formats;
 import openhal.virtio.block;
 
-auto disk = openhal::disk::Overlay::over(image, changes);    // two files of openkal's, which stay the caller's
-if (!disk) return report(disk.error());
-openhal::virtio::Block device{**disk, false};
+namespace disk = openhal::disk;
+auto base = disk::qcow2().open(*disk::place_at("base.qcow2", false), false, nullptr);
+auto mine = disk::qcow2().derive(*base, *disk::place_at("mine.qcow2", true, true));    // what is written goes there
+openhal::virtio::Block device{**mine, false};
 ```
 
-| Type | What it is |
+| Module | What it holds |
 |---|---|
-| `Raw` | the file itself |
-| `Overlay` | the first file under the second, which holds a table and the clusters of 64 KiB that were written |
-| `Changes` | how an overlay reaches its second file; `Changes::of` for a file of openkal's |
+| `openhal.disk.format` | `Format`, a way to lie in a file, and `Open`, a disk that is open; `held`, `copy` and `compact`, the same for all |
+| `openhal.disk.raw` | the file is the disk |
+| `openhal.disk.qcow2` | a strict part of qcow2 version 3, which other tools read ([the format](../../docs/disk-format.md)) |
+| `openhal.disk.place` | where a disk lies: openkal's files, or a test's that lose their power |
+| `openhal.disk.formats` | all there are; a new one is a module and a line here |
 
-- What `flush` answered with true is durable. Data is durable before the table names it, so that an end midway loses
-  only what was not flushed.
-- The overlay's format is its own. It reads no qcow2 and takes no snapshots.
+- **What `flush` answered with success is durable**, and an end midway loses only what was not flushed.
+- **A disk knows the one beneath it by its identity**, which is another once that was written: it is refused then, and is no other
+  disk in silence.
+- **A file somebody else made is not believed**: what leads outside of it, or to itself, is refused.
 
-The package is apart from `virtio`, which reaches no file: any type that meets `openhal::device::Disk` can stand in its
-place. `mcpp test -p disk` runs its cases. More: [a machine's devices](../../docs/devices.md).
+`mcpp test -p disk` runs its cases. More: [a machine's devices](../../docs/devices.md).

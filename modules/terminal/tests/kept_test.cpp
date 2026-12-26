@@ -1,4 +1,4 @@
-// What a terminal keeps for who comes later (openhal 0.6 §10.6): no question to a terminal, and the modes
+// What a terminal keeps for who comes later (openhal §10.6): no question to a terminal, and the modes
 // that hold where what is kept begins, however the bytes were cut on their way.
 import std;
 import mcpplibs.mtest;

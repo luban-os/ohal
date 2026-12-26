@@ -1,0 +1,56 @@
+# Displays and sound
+
+A program that reaches no window system and no sound server, as an ok image or a program in a machine, has displays, input and sound
+from a provider: a program of its own at the other end of a connection (openhal §3, §5 to §7). This page states what the two
+here do, and what they leave to others.
+
+## Whose is what
+
+| | It decides | It does not |
+|---|---|---|
+| the program | what is drawn, which window it is, what a key means | where a window lies on a desktop |
+| `openhal-display`, `openhal-audio` | which displays and endpoints there are, when a picture is shown, how sound comes to its endpoint | what is in a picture; the rules of a clipboard or of an input method |
+| the system beneath | its desktop, its input methods, its sound server | |
+
+A window of this system is a display that is **lent**: the program asks for one, it has a size its person gives it, and it may be
+taken away. A monitor is there by itself. Both are one class, and a program that draws upon one draws upon the other.
+
+## `openhal-display`
+
+| | Windows | Monitors (`--monitors`) |
+|---|---|---|
+| Systems | Linux with X11, macOS, Windows, by SDL | Linux, by DRM and evdev; a machine's, which nobody else drives |
+| A picture is shown | by the window system, at its pace | at the next picture of the monitor's mode |
+| Input | of the window that has it, with the text an input method gives | every device that is there, as it reports |
+| Beside pictures | clipboard, what is dropped, the file chooser, menus, the pointer's shape | the pointer's shape |
+
+- **One program has one provider.** Nothing of one program's is seen by another's.
+- **What is not given is not there**: `--parts=display,hosted` is a provider without a clipboard and without files.
+- **Displays in memory may be many programs' in one.** Their memories are read there and not mapped: a file its owner makes shorter
+  under a mapping ends the program that reads it, and a read tells of it. `most_pixels` bounds the memory of one user's displays.
+- A key is told by its place on the keyboard (evdev's numbers), and what it writes is told apart from that as text.
+
+## `openhal-audio`
+
+| System | Sound is |
+|---|---|
+| Linux with a sound server | the server's, by PulseAudio's native protocol, version 14, at `PULSE_SERVER` or in the user's run-time directory. PipeWire answers it as well. No library is asked for, so a program that was built elsewhere has it too |
+| Linux without one, as a machine | the kernel's devices, `/dev/snd`, whose streams are mixed here: such a device is one program's at a time |
+| macOS, Windows | Core Audio and WASAPI, by SDL |
+
+- A stream has the form its program gives it. Where its endpoint has another, the server, SDL or `openhal.audio.mix` converts it.
+- A stream on the default endpoint moves with it. One on an endpoint that is taken away is closed, with its reason.
+- `delay` is told a few times a second, so that pictures can be shown when their sound is heard.
+
+## Tests
+
+The conversations are checked by openhal's own checks (`openhal.conformance`) over displays and sound in memory, over SDL's pretended
+systems, and in the CI over real ones: an X server without a monitor, a sound server with an endpoint nobody hears, and the desktops
+of macOS and Windows. A machine's monitors, input devices and sound devices are checked in a machine, by
+[mvm](https://github.com/luban-os/mvm)'s tests.
+
+## Limits
+
+- A desktop of Wayland alone is reached by Xwayland.
+- `openhal-display --monitors` draws by copying into memory of the card's, not by the card. It takes one card's monitors.
+- A window that draws its own frame has no snap menu of Windows over its button for the whole screen.

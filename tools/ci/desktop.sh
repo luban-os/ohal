@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Runs the cases of modules/display and modules/audio before a system's own windows and sound (CI job `desktop`). No case may be
+# skipped, and what a system lacks is made: on Linux an X server without a monitor, and sound servers with an endpoint nobody hears.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+# modules/terminal has mcpp build another plan of this workspace while its own is built, which mcpp says of itself fails at times.
+export MCPP_PLAN_LOCKS=configuration
+
+# cases <what it is> <program> <NAME=VALUE>...: what is taken is said by the environment.
+cases() {
+  echo "::group::$1"
+  local program=$2 env=() well=; shift 2
+  for one in "$@"; do env+=(--env "$one"); done
+  # Each builds what changed, which asks after dependencies: one that does not answer is asked again.
+  for _ in 1 2 3; do
+    if mtest run --set full --program "$program" "${env[@]}" 2>&1 | tee run.txt; then well=1; break; fi
+    grep -q 'mcpp test --no-run failed' run.txt || break
+    sleep 20
+  done
+  # Why a package did not build is said by mcpp alone.
+  [ -n "$well" ] || { ! grep -q 'mcpp test --no-run failed' run.txt || mcpp test --no-run --workspace 2>&1 | grep -v '^ \{2\}\(impact\|help\)' | tail -40; exit 1; }
+  grep -qE '^run .* 0 skipped' run.txt || { echo "::error::a case was skipped"; exit 1; }
+  echo "::endgroup::"
+}
+# there <file>: waits for what a server makes when it serves.
+there() { for _ in $(seq 100); do [ -e "$1" ] && return; sleep 0.1; done; echo "::error::$1 is not there"; exit 1; }
+
+if [ "$(uname -s)" != Linux ]; then
+  cases "this system's windows" '*display/*' OPENHAL_TEST_WINDOWS=nobody
+  exit
+fi
+
+sudo apt-get update
+sudo apt-get install -y xvfb pulseaudio pipewire pipewire-pulse wireplumber dbus
+Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
+there /tmp/.X11-unix/X99
+cases "windows of an X server" '*display/*' OPENHAL_TEST_WINDOWS=nobody DISPLAY=:99
+
+own="${RUNNER_TEMP:-/tmp}/sound"; mkdir -p "$own/pulse" "$own/pipewire"
+HOME="$own" XDG_RUNTIME_DIR="$own/pulse" pulseaudio -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no \
+  --load="module-null-sink sink_name=nobody" --load="module-remap-source source_name=microphone master=nobody.monitor" \
+  --load="module-native-protocol-unix auth-anonymous=1 socket=$own/pulse/native" >"$own/pulse.log" 2>&1 &
+there "$own/pulse/native"
+cases "sound of PulseAudio" '*audio/*' OPENHAL_TEST_SOUND=system "PULSE_SERVER=unix:$own/pulse/native"
+
+(
+  export HOME="$own" XDG_RUNTIME_DIR="$own/pipewire"
+  exec dbus-run-session -- sh -c 'pipewire -c "$0" & sleep 1; wireplumber & sleep 1; exec pipewire-pulse' "$PWD/tools/ci/pipewire.conf"
+) >"$own/pipewire.log" 2>&1 &
+there "$own/pipewire/pulse/native"; sleep 2
+cases "sound of PipeWire" '*audio/*' OPENHAL_TEST_SOUND=system "PULSE_SERVER=unix:$own/pipewire/pulse/native"
+
+if sudo apt-get install -y "linux-modules-extra-$(uname -r)" && sudo modprobe snd-dummy; then
+  sudo chmod a+rw /dev/snd/*
+  cases "the kernel's sound devices" '*audio/system_test' OPENHAL_TEST_SOUND=devices
+else
+  echo "::notice::this kernel has no snd-dummy: its sound devices are checked in a machine, by mvm"
+fi

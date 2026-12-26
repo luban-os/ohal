@@ -1,4 +1,4 @@
-// openhal.terminal.pty: virtual terminals (openhal 0.6 §10) on the system's pseudo-terminals. A terminal
+// openhal.terminal.pty: virtual terminals (openhal §10) on the system's pseudo-terminals. A terminal
 // keeps what was written last (kept.cppm) and its program, whoever looks or does not.
 export module openhal.terminal.pty;
 

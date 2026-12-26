@@ -1,6 +1,6 @@
 # A machine's devices
 
-Each is virtio over mmio (openhal §9.11 to §9.19). What a guest writes is not trusted: a queue is followed only as
+Each is virtio over mmio (openhal §9.11 to §9.20). What a guest writes is not trusted: a queue is followed only as
 far as it lies in the guest's memory, and what does not fit is refused or dropped.
 
 | Module | Device | Its owner gives it |
@@ -10,7 +10,9 @@ far as it lies in the guest's memory, and what does not fit is refused or droppe
 | `openhal.virtio.net` | a network card | a function that takes each frame; frames for the guest by `receive`, which says whether there was room |
 | `openhal.virtio.input` | a keyboard, a pointer or a touch screen | events, by the report |
 | `openhal.virtio.gpu` | a display of one screen | functions that are given the screen, what of it changed, and the pointer |
+| `openhal.virtio.render` | a graphics card without a screen | what a provider of cards says of itself, a conversation with one for each program of the guest, and memory ([graphics](graphics.md#a-machines-card)) |
 | `openhal.virtio.sound` | one stereo output and one input, signed 16-bit samples at 48000 frames a second | what plays and records, at the pace of its own clock |
 
 `openhal.net.user` stands behind a network card: `send` goes to its `from_guest`, `room` to its `room`, and its
-frames to the card's `receive`. `openhal.emu.evdev` makes an input device's reports of a window's events.
+frames to the card's `receive`. The events openhal's displays report (openhal §7) are evdev's, as an input device's are: what a person does
+at a window goes to a machine as it is.

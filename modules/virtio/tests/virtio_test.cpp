@@ -3,8 +3,8 @@
 import std;
 import mcpplibs.mtest;
 import openhal.conformance;
-import openhal.conformance.device;
-import openhal.device;
+import openhal.conformance.machine;
+import openhal.machine;
 import openhal.virtio;
 import openhal.virtio.harness;
 
@@ -17,7 +17,7 @@ namespace {
 // A file service that answers a request with its own bytes, reversed.
 struct Reversing {
     int calls{0};
-    std::size_t answer(std::span<const device::Bytes> request, std::span<const device::MutableBytes> reply) {
+    std::size_t answer(std::span<const machine::Bytes> request, std::span<const machine::MutableBytes> reply) {
         ++calls;
         std::vector<std::byte> all;
         for (const auto part : request) all.insert(all.end(), part.begin(), part.end());
@@ -31,7 +31,7 @@ struct Reversing {
         return done;
     }
 };
-static_assert(device::FileService<Reversing>);
+static_assert(machine::FileService<Reversing>);
 
 
 }  // namespace
@@ -43,7 +43,7 @@ UTest Virtio__TheDevicesHoldOpenhalsChecks{"Virtio.TheDevicesHoldOpenhalsChecks"
     virtio::Random random([](std::span<std::byte> b) { std::ranges::fill(b, std::byte{7}); });
     virtio::Control control("org.openlifa.openhal.control", into(out));
     virtio::Share share("work", service);
-    for (device::Device* device : std::initializer_list<device::Device*>{&console, &random, &control, &share}) {
+    for (machine::Device* device : std::initializer_list<machine::Device*>{&console, &random, &control, &share}) {
         const auto report = conformance::check_device(*device);
         expect(report.ok()) << device->describe().name << ": " << told(report);
     }
@@ -144,13 +144,13 @@ UTest Virtio__ASharedDirectoryIsAFileServicesToAnswer{"Virtio.ASharedDirectoryIs
 // A service that answers when told to, as contexts of their own do.
 struct Later {
     struct Asked {
-        std::span<const device::Bytes>        request;
-        std::span<const device::MutableBytes> reply;
-        device::Done                          done;
+        std::span<const machine::Bytes>        request;
+        std::span<const machine::MutableBytes> reply;
+        machine::Done                          done;
     };
     std::vector<Asked> asked;
-    device::Submit submit() {
-        return [this](std::span<const device::Bytes> q, std::span<const device::MutableBytes> r, device::Done done) {
+    machine::Submit submit() {
+        return [this](std::span<const machine::Bytes> q, std::span<const machine::MutableBytes> r, machine::Done done) {
             asked.push_back({q, r, std::move(done)});
         };
     }
@@ -210,7 +210,7 @@ UTest Virtio__WhatIsAnsweredAfterAResetOrADetachIsDropped{"Virtio.WhatIsAnswered
     expect(untouched());
     expect(eq(guest.raised, 0));
     // The guest takes the queue down and leaves it without a size, or with its rings anywhere.
-    share->attach(device::Memory(guest.memory()), device::Line{&guest.status, [&guest] { ++guest.raised; }});
+    share->attach(machine::Memory(guest.memory()), machine::Line{&guest.status, [&guest] { ++guest.raised; }});
     for (const auto ring : {std::uint32_t{0}, std::uint32_t{0x10001}}) {
         ask();
         guest.write_register(0x30, 1);
@@ -249,7 +249,7 @@ UTest Virtio__AnswersFromWithinTheSubmissionDoNotNest{"Virtio.AnswersFromWithinT
     std::uint32_t calls = 0;
     std::uintptr_t low = ~std::uintptr_t{0}, high = 0;
     const auto offer = [&] { driver->put(Guest::base(1) + 0x1002, ++offered, 2); };
-    virtio::Share share("work", device::Submit([&](std::span<const device::Bytes>, std::span<const device::MutableBytes>, device::Done done) {
+    virtio::Share share("work", machine::Submit([&](std::span<const machine::Bytes>, std::span<const machine::MutableBytes>, machine::Done done) {
         const char here = 0;
         low = std::min(low, reinterpret_cast<std::uintptr_t>(&here));
         high = std::max(high, reinterpret_cast<std::uintptr_t>(&here));
@@ -323,7 +323,7 @@ UTest Virtio__RandomInputNeitherFailsNorReachesOutside{"Virtio.RandomInputNeithe
     virtio::Control control("control", into(out));
     // The shared directory is answered at once or some rounds later, in any order.
     std::vector<std::function<void()>> later;
-    virtio::Share share("work", device::Submit([&](std::span<const device::Bytes> q, std::span<const device::MutableBytes> r, device::Done done) {
+    virtio::Share share("work", machine::Submit([&](std::span<const machine::Bytes> q, std::span<const machine::MutableBytes> r, machine::Done done) {
         if (random() % 2) done(service.answer(q, r));
         else later.push_back([&service, q, r, done = std::move(done)] { done(service.answer(q, r)); });
     }));

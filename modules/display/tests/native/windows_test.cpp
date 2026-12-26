@@ -1,0 +1,256 @@
+// Displays that are windows, against openhal's check, on a system of SDL's that shows them to nobody, so that these cases run
+// where no person sits. OPENHAL_TEST_WINDOWS=1 takes the system's own, before the person who is there, and `nobody` where there is none.
+//
+// The windows are of the case's own thread, as some systems want it; the user is on another.
+#define SDL_MAIN_HANDLED 1
+#include <SDL3/SDL.h>
+import std;
+import mcpplibs.mtest;
+import openhal.client.displays;
+import openhal.conformance;
+import openhal.conformance.display;
+import openhal.display.system;
+import openhal.input;
+import openhal.provider;
+
+using namespace mcpplibs::mtest;
+using namespace openhal;
+using namespace openhal::display;
+using namespace std::chrono_literals;
+
+namespace {
+
+bool said(std::string_view what) {
+    static const std::string is = [] { const auto* v = std::getenv("OPENHAL_TEST_WINDOWS"); return std::string(v ? v : ""); }();
+    return is == what;
+}
+bool the_systems() { return said("1") || said("nobody"); }
+
+// Runs on the windows' thread, and is waited for.
+void there(const std::function<void()>& act) {
+    SDL_RunOnMainThread([](void* of) { (*static_cast<const std::function<void()>*>(of))(); }, const_cast<std::function<void()>*>(&act), true);
+}
+SDL_Window* window_of(std::uint32_t display) {
+    int               count = 0;
+    SDL_Window** const all  = SDL_GetWindows(&count);
+    SDL_Window*        found = nullptr;
+    for (int i = 0; i < count; ++i)
+        if (SDL_GetNumberProperty(SDL_GetWindowProperties(all[i]), "openhal.display", 0) == display) found = all[i];
+    SDL_free(all);
+    return found;
+}
+
+// openhal's harness; what a person does is given to SDL as its system would give it.
+struct Checked {
+    std::shared_ptr<client::Displays>          user;
+    std::vector<std::shared_ptr<link::Shared>> made;
+    bool                                       first { true };
+
+    std::span<std::byte> memory(std::uint64_t bytes) {
+        auto shared = link::Shared::make(bytes);
+        return shared ? made.emplace_back(*std::move(shared))->bytes() : std::span<std::byte>{};
+    }
+    void send(const display::Message& m) { user->say(m, handles_of(m) ? std::span(&made.back()->file(), 1) : std::span<const link::Held>{}); }
+    std::optional<display::Message> receive() {
+        if (std::exchange(first, false)) return user->hello();
+        return user->wait(10s);
+    }
+    std::optional<conformance::Sight> sees(std::uint32_t display) {
+        if (the_systems()) return std::nullopt;
+        std::optional<conformance::Sight> out;
+        there([&] {
+            auto* const window   = window_of(display);
+            auto* const renderer = window ? SDL_GetRenderer(window) : nullptr;
+            auto* const read     = renderer ? SDL_RenderReadPixels(renderer, nullptr) : nullptr;
+            auto* const surface  = read ? SDL_ConvertSurface(read, SDL_PIXELFORMAT_ARGB8888) : nullptr;
+            if (surface) {
+                out.emplace(static_cast<std::uint32_t>(surface->w), static_cast<std::uint32_t>(surface->h));
+                for (int y = 0; y < surface->h; ++y) {
+                    const auto* const row = reinterpret_cast<const std::uint32_t*>(static_cast<const std::byte*>(surface->pixels) + static_cast<std::ptrdiff_t>(y) * surface->pitch);
+                    out->pixels.insert(out->pixels.end(), row, row + surface->w);
+                }
+            }
+            SDL_DestroySurface(surface), SDL_DestroySurface(read);
+        });
+        return out;
+    }
+    template <class F>
+    static bool happens(std::uint32_t display, F with) {
+        there([&] {
+            auto* const window = window_of(display);
+            if (!window) return;
+            SDL_Event e{};
+            with(e, window, SDL_GetWindowID(window));
+            if (e.type != 0) SDL_PushEvent(&e);
+        });
+        return true;
+    }
+    bool types(std::uint32_t display, const std::vector<input::Event>& events) {
+        for (const auto& one : events)
+            happens(display, [&](SDL_Event& e, SDL_Window*, SDL_WindowID id) {
+                e.key.type = one.value ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP, e.key.windowID = id, e.key.down = one.value != 0;
+                e.key.scancode = one.code == 30 ? SDL_SCANCODE_A : SDL_SCANCODE_UNKNOWN;
+            });
+        return true;
+    }
+    bool points(std::uint32_t display, std::uint32_t x, std::uint32_t y) {
+        return happens(display, [&](SDL_Event& e, SDL_Window* window, SDL_WindowID id) {
+            int width = 0, height = 0;
+            SDL_GetWindowSize(window, &width, &height);
+            e.motion.type = SDL_EVENT_MOUSE_MOTION, e.motion.windowID = id;
+            e.motion.x = float(x) * float(width) / 32768.f, e.motion.y = float(y) * float(height) / 32768.f;
+        });
+    }
+    bool resizes(std::uint32_t display, std::uint32_t width, std::uint32_t height) {
+        return happens(display, [&](SDL_Event&, SDL_Window* window, SDL_WindowID) { SDL_SetWindowSize(window, static_cast<int>(width), static_cast<int>(height)); });
+    }
+    bool closes(std::uint32_t display) {
+        return happens(display, [&](SDL_Event& e, SDL_Window*, SDL_WindowID id) { e.window.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED, e.window.windowID = id; });
+    }
+};
+static_assert(conformance::DisplayHarness<Checked>);
+
+// `does` with a user at windows; the windows go when it is done.
+void with_windows(const std::function<void(Checked&)>& does) {
+    if (!the_systems()) {
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+        SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
+    }
+    auto had = windows();
+    if (!had && the_systems()) skip(had.error());
+    expect(fatal(had.has_value())) << (had ? "" : had.error());
+    auto ends = link::End::pair();
+    expect(fatal(ends.has_value()));
+    std::jthread user{[&, end = ends->first] {
+        auto met = client::Displays::at({end, nullptr});
+        if (!met) return;
+        Checked checked{*std::move(met)};
+        does(checked);
+    }};
+    ends->first.reset();
+    display::serve(std::move(ends->second), **had);
+}
+
+template <class M>
+std::optional<M> until(Checked& c, auto is) {
+    while (auto said = c.receive())
+        if (auto* m = std::get_if<M>(&*said); m && is(*m)) return std::move(*m);
+    return std::nullopt;
+}
+constexpr std::uint32_t kOne = kAskedFor + 1;
+
+}  // namespace
+
+UTest Windows__HoldWhatOpenhalAsks{"Windows.HoldWhatOpenhalAsks", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
+    conformance::Report every, own;
+    with_windows([&](Checked& c) { every = conformance::check_provider<display::Message>(c, display::kInterface); });
+    with_windows([&](Checked& c) { own = conformance::check_display(c); });
+    for (const auto& r : {every, own})
+        for (const auto& line : r.failed) expect(false) << line;
+    expect(own.held >= 18) << own.held;
+}};
+
+UTest Windows__WhatAPersonDoesIsTold{"Windows.WhatAPersonDoesIsTold", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
+    using input::Event, input::Report;
+    namespace ev = input::ev;
+    std::vector<std::string> wrong;
+    with_windows([&](Checked& c) {
+        const auto held = [&](bool b, std::string_view what) { if (!b) wrong.emplace_back(what); };
+        const auto reported = [&](std::vector<Event> what) {
+            return until<Report>(c, [&](const Report& r) { return std::ranges::equal(r.events | std::views::transform(Event::of), what); }).has_value();
+        };
+        c.send(Open{.display = kOne, .title = "one", .width = 200, .height = 100});
+        until<Display>(c, [](const Display&) { return true; });
+        // A pointer comes to a display before anything is said of where it is upon it.
+        c.points(kOne, 0, 0);
+        held(until<input::Capabilities>(c, [](const input::Capabilities& k) { return k.kinds == input::kind::pointer && k.display == kOne; }).has_value(), "the pointer comes over the display");
+        held(reported({{ev::key, ev::here, 1}}), "and says so");
+        Checked::happens(kOne, [](SDL_Event& e, SDL_Window*, SDL_WindowID id) { e.button.type = SDL_EVENT_MOUSE_BUTTON_DOWN, e.button.windowID = id, e.button.button = SDL_BUTTON_RIGHT, e.button.down = true; });
+        held(reported({{ev::abs, ev::abs_x, 0}, {ev::abs, ev::abs_y, 0}, {ev::key, ev::right, 1}}), "a button, and where");
+        Checked::happens(kOne, [](SDL_Event& e, SDL_Window*, SDL_WindowID id) { e.wheel.type = SDL_EVENT_MOUSE_WHEEL, e.wheel.windowID = id, e.wheel.y = -0.5f; });
+        held(reported({{ev::rel, ev::rel_wheel_hi, -60}}), "half a notch of a wheel");
+        // Text, where it is wanted: composed, and then typed; places in it are bytes.
+        c.send(Typing{.display = kOne, .wanted = true, .width = 10, .height = 20});
+        there([] {});
+        Checked::happens(kOne, [](SDL_Event& e, SDL_Window*, SDL_WindowID id) { e.edit.type = SDL_EVENT_TEXT_EDITING, e.edit.windowID = id, e.edit.text = "zì di", e.edit.start = 2, e.edit.length = 1; });
+        held(until<Text>(c, [](const Text& t) { return !t.typed && t.text == "zì di" && t.begin == 3 && t.end == 4; }).has_value(), "text that is composed");
+        static const std::string long_text = [] { std::string s; for (int i = 0; i < 3000; ++i) s += "字"; return s; }();
+        Checked::happens(kOne, [](SDL_Event& e, SDL_Window*, SDL_WindowID id) { e.text.type = SDL_EVENT_TEXT_INPUT, e.text.windowID = id, e.text.text = long_text.c_str(); });
+        std::string typed;
+        while (typed.size() < long_text.size())
+            if (const auto t = until<Text>(c, [](const Text&) { return true; })) typed += t->text;
+            else break;
+        held(typed == long_text, "text of any length");
+        // A menu over its edge goes when a person presses upon the window.
+        c.send(Open{.display = kOne + 1, .width = 50, .height = 80, .framed = false, .as = As::menu, .of = kOne, .x = 180, .y = 90});
+        held(until<Display>(c, [](const Display& d) { return d.display == kOne + 1; }).has_value(), "a display beside another");
+        Checked::happens(kOne, [](SDL_Event& e, SDL_Window*, SDL_WindowID id) { e.button.type = SDL_EVENT_MOUSE_BUTTON_DOWN, e.button.windowID = id, e.button.button = SDL_BUTTON_LEFT, e.button.down = true; });
+        held(until<provider::Gone>(c, [](const provider::Gone& g) { return g.number == kOne + 1; }).has_value(), "it goes when a person presses elsewhere");
+        // Files dropped upon it.
+        const auto file = std::filesystem::temp_directory_path() / std::format("openhal dropped {}", std::random_device{}());
+        std::ofstream{file} << "x";
+        static std::string path;
+        path = file.string();
+        for (const auto type : {SDL_EVENT_DROP_BEGIN, SDL_EVENT_DROP_POSITION, SDL_EVENT_DROP_FILE, SDL_EVENT_DROP_COMPLETE})
+            Checked::happens(kOne, [&](SDL_Event& e, SDL_Window*, SDL_WindowID id) { e.drop.type = type, e.drop.windowID = id, e.drop.data = type == SDL_EVENT_DROP_FILE ? path.c_str() : nullptr; });
+        const auto offer = until<Offer>(c, [](const Offer& o) { return o.place == Place::over && o.dropped; });
+        held(offer && offer->types == std::vector<std::string>{"text/uri-list"}, "files are offered");
+        if (offer) c.send(Ask{offer->number, "text/uri-list"});
+        const auto files = until<Files>(c, [](const Files&) { return true; });
+        held(files && files->names == std::vector{file.filename().string()} && !files->more, "and given");
+        std::filesystem::remove(file);
+    });
+    for (const auto& line : wrong) expect(false) << line;
+}};
+
+UTest Windows__TheClipboardIsCarriedBothWays{"Windows.TheClipboardIsCarriedBothWays", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
+    if (said("1")) skip("a person's clipboard is left alone");
+    std::string        pasted;
+    std::optional<Give> given;
+    bool               offered = false;
+    std::string        came;    // what was said once another program had the clipboard, for whoever reads that it was not this
+    with_windows([&](Checked& c) {
+        c.send(Open{.display = kOne, .title = "one", .width = 200, .height = 100});
+        until<Display>(c, [](const Display&) { return true; });
+        // What our user has is asked for when another program pastes it, each time that one does.
+        c.send(Offer{.place = Place::clipboard, .number = 9, .types = {"text/plain;charset=utf-8"}});
+        std::atomic<bool> done{false};
+        std::jthread pastes{[&] {
+            // Until then the clipboard may hold what somebody copied before.
+            for (int i = 0; i < 200 && pasted != "ours"; ++i) {
+                there([&] {
+                    std::size_t size = 0;
+                    if (void* const data = SDL_GetClipboardData("text/plain;charset=utf-8", &size)) pasted.assign(static_cast<const char*>(data), size), SDL_free(data);
+                });
+                std::this_thread::sleep_for(10ms);
+            }
+            done = true;
+        }};
+        while (!done) {
+            const auto said = c.user->wait(50ms);
+            const auto* ask = said ? std::get_if<Ask>(&*said) : nullptr;
+            if (!ask) continue;
+            auto shared = link::Shared::make(link::Shared::unit());
+            std::ranges::copy(std::as_bytes(std::span(std::string_view("ours"))), (*shared)->bytes().begin());
+            c.user->say(Give{ask->number, ask->type, true, 4}, std::span(&(*shared)->file(), 1));
+        }
+        pastes.join();
+        // And what another program has, when our user pastes.
+        there([] { SDL_SetClipboardText("theirs"); });
+        SDL_Event other{};
+        other.clipboard.type = SDL_EVENT_CLIPBOARD_UPDATE;
+        SDL_PushEvent(&other);
+        // The system may say it more than once, and each time it is another offer: what was asked of the one before is not there.
+        for (const auto end = std::chrono::steady_clock::now() + 10s; !(given && given->there) && std::chrono::steady_clock::now() < end;) {
+            const auto said = c.user->wait(50ms);
+            if (const auto* const o = said ? std::get_if<Offer>(&*said) : nullptr) came += std::format("an offer of {} types; ", o->types.size());
+            else if (said) came += std::format("{}; ", said->index());
+            if (const auto* const o = said ? std::get_if<Offer>(&*said) : nullptr; o && o->place == Place::clipboard && !o->types.empty()) {
+                offered = true;
+                c.send(Ask{o->number, "text/plain;charset=utf-8"});
+            } else if (const auto* const g = said ? std::get_if<Give>(&*said) : nullptr) given = *g;
+        }
+    });
+    expect(pasted == "ours") << pasted;
+    expect((offered && given && given->there && given->bytes == 6u)) << came << (given ? std::format("given {} bytes", given->bytes) : "nothing given") << SDL_GetError();
+}};

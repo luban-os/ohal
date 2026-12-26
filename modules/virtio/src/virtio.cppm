@@ -1,11 +1,11 @@
 // openhal.virtio: openhal's devices as a guest kernel drives them, virtio over mmio (virtio 1.2, the
 // split queue). Everything the guest writes is untrusted: a queue is followed only as far as it lies
 // wholly in the guest's memory, and one that cannot be followed stops the device until the guest resets
-// it (openhal 0.6 §9.12).
+// it (openhal §9.12).
 export module openhal.virtio;
 
 import std;
-import openhal.device;
+import openhal.machine;
 
 export namespace openhal::virtio {
 
@@ -21,10 +21,11 @@ struct Chain {
 
 // The registers, the queues and the interrupt of one device. A kind of device derives from it and serves
 // its queues.
-class Mmio : public device::Device {
+class Mmio : public machine::Device {
 public:
-    device::Description describe() const final;
-    void attach(device::Memory memory, device::Line line) final;
+    machine::Description describe() const final;
+    void window(machine::Window window) final;
+    void attach(machine::Memory memory, machine::Line line) final;
     void read(std::uint64_t offset, std::span<std::byte> into) final;
     void write(std::uint64_t offset, std::span<const std::byte> from) final;
     void notify() final;
@@ -50,6 +51,9 @@ protected:
     void finish(std::uint32_t queue, const Chain& chain, std::uint32_t written);
     // `length` bytes of the guest's memory at `address`, where they lie wholly in it. Under `guard_`.
     std::optional<std::span<std::byte>> guest(std::uint64_t address, std::uint64_t length) const { return memory_.at(address, length); }
+    // The device places memory at so many bytes of addresses, which its driver knows by this number (a shared memory region,
+    // virtio 1.2 §2.10). In the constructor.
+    void shares(std::uint8_t region, std::uint64_t bytes) { region_ = region, shared_ = bytes; }
     // The device's configuration space, as its kind lays it out.
     std::vector<std::byte> config_;
     // The configuration space has changed: the guest is told. Under `guard_`.
@@ -84,6 +88,9 @@ private:
     // does not keep it forever (what it adds meanwhile is notified again).
     virtual void serve(std::uint32_t queue) = 0;
     virtual void reset() {}
+    // The addresses it was given, and that they are not its own any more. Under `guard_`.
+    virtual void placing(const machine::Window&) {}
+    virtual void gone() {}
     // The guest wrote the configuration space, of which a kind of device keeps what it lets be written.
     // Under `guard_`.
     virtual void configure(std::uint64_t, std::span<const std::byte>) {}
@@ -101,10 +108,12 @@ private:
     std::string        name_;
     std::uint32_t      kind_;
     std::uint64_t      features_;
-    device::Memory     memory_;
-    device::Line       line_;
+    machine::Memory     memory_;
+    machine::Line       line_;
     std::vector<Queue> queues_;
-    std::uint32_t      status_ { 0 }, selected_queue_ { 0 }, feature_word_ { 0 };
+    std::uint32_t      status_ { 0 }, selected_queue_ { 0 }, feature_word_ { 0 }, selected_region_ { 0 };
+    std::uint32_t      region_ { 0 };                    // which the shared memory region is
+    std::uint64_t      shared_ { 0 }, shared_at_ { 0 };  // its bytes and its address; 0 for none
     std::uint64_t      setups_ { 0 };
 };
 
@@ -154,7 +163,7 @@ private:
     bool                               open_ { false };
 };
 
-// A device whose requests are another's to answer (openhal 0.6 §9.14): each is copied out of the guest's
+// A device whose requests are another's to answer (openhal §9.14): each is copied out of the guest's
 // memory, submitted with no lock held, and finished when that is told, from any context. The one that
 // answers never touches the guest's memory, and what is answered after a reset, a detach, or the guest
 // taking the queue down is dropped. The requests not yet answered are bounded: a guest that offers more
@@ -211,22 +220,22 @@ private:
     static constexpr std::size_t          kHeldAtMost = 32u << 20;
 };
 
-// A directory shared as virtio-fs: every request is a file service's to answer (openhal 0.6 §9.14).
+// A directory shared as virtio-fs: every request is a file service's to answer (openhal §9.14).
 class Share final : public Submitting {
 public:
     // `tag` is what the guest mounts it by, at most 36 bytes.
-    Share(std::string_view tag, device::Submit submit);
+    Share(std::string_view tag, machine::Submit submit);
     // A service that answers where it is asked.
-    template <device::FileService S>
+    template <machine::FileService S>
     Share(std::string_view tag, S& service)
-        : Share(tag, device::Submit([&service](std::span<const device::Bytes> q, std::span<const device::MutableBytes> r,
-                                               device::Done done) { done(service.answer(q, r)); })) {}
+        : Share(tag, machine::Submit([&service](std::span<const machine::Bytes> q, std::span<const machine::MutableBytes> r,
+                                               machine::Done done) { done(service.answer(q, r)); })) {}
     ~Share() override { abandon(); }
 
 private:
     class Fuse;
     std::shared_ptr<Request> prepare(std::uint32_t queue, const Chain& chain) override;
-    device::Submit submit_;
+    machine::Submit submit_;
 };
 
 }  // namespace openhal::virtio
@@ -281,11 +290,19 @@ constexpr std::uint64_t kVersion1 = 1ull << 32, kMultiport = 1ull << 1;
 Mmio::Mmio(std::string name, std::uint32_t kind, std::uint32_t queues, std::uint64_t features)
     : name_(std::move(name)), kind_(kind), features_(features | kVersion1), queues_(queues) {}
 
-device::Description Mmio::describe() const {
-    return {.name = name_, .hardware_id = "LNRO0005", .window = 0x1000, .notify = 0x50, .interrupt_status = 0x60, .interrupt_ack = 0x64};
+machine::Description Mmio::describe() const {
+    return {.name = name_, .hardware_id = "LNRO0005", .window = 0x1000, .notify = 0x50, .interrupt_status = 0x60, .interrupt_ack = 0x64,
+            .shared = shared_};
 }
 
-void Mmio::attach(device::Memory memory, device::Line line) {
+void Mmio::window(machine::Window window) {
+    const std::scoped_lock held{guard_};
+    if (!shared_ || window.bytes < shared_) return;
+    shared_at_ = window.address;
+    placing(window);
+}
+
+void Mmio::attach(machine::Memory memory, machine::Line line) {
     const std::scoped_lock held{guard_};
     memory_ = memory;
     line_ = std::move(line);
@@ -301,10 +318,14 @@ void Mmio::detach() {
     memory_ = {};
     line_ = {};
     status_ = 0;
+    shared_at_ = 0;
+    gone();
 }
 
 std::uint32_t Mmio::register_read(std::uint64_t offset) const {
     const Queue* queue = selected_queue_ < queues_.size() ? &queues_[selected_queue_] : nullptr;
+    // A region that is not there has a length of all ones.
+    const bool there = shared_at_ && selected_region_ == region_;
     switch (offset) {
         case 0x000: return 0x74726976;    // "virt"
         case 0x004: return 2;
@@ -315,8 +336,10 @@ std::uint32_t Mmio::register_read(std::uint64_t offset) const {
         case 0x044: return queue && queue->ready;
         case 0x060: return line_.status ? line_.status->load() : 0;
         case 0x070: return status_;
-        case 0x0b0:
-        case 0x0b4: return ~0u;           // no shared memory region
+        case 0x0b0: return static_cast<std::uint32_t>(there ? shared_ : ~0ull);
+        case 0x0b4: return static_cast<std::uint32_t>((there ? shared_ : ~0ull) >> 32);
+        case 0x0b8: return static_cast<std::uint32_t>(there ? shared_at_ : ~0ull);
+        case 0x0bc: return static_cast<std::uint32_t>((there ? shared_at_ : ~0ull) >> 32);
         default:    return 0;
     }
 }
@@ -347,6 +370,7 @@ void Mmio::register_write(std::uint64_t offset, std::uint32_t value) {
         case 0x080: case 0x084: half(&Queue::descriptors, offset == 0x084); break;
         case 0x090: case 0x094: half(&Queue::available, offset == 0x094); break;
         case 0x0a0: case 0x0a4: half(&Queue::used, offset == 0x0a4); break;
+        case 0x0ac: selected_region_ = value; break;
         default: break;
     }
 }
@@ -391,7 +415,7 @@ void Mmio::serve_all() {
 
 void Mmio::reset_all() {
     take_down();
-    status_ = selected_queue_ = feature_word_ = 0;
+    status_ = selected_queue_ = feature_word_ = selected_region_ = 0;
     if (line_.status) line_.status->store(0);
     reset();
 }
@@ -741,7 +765,7 @@ constexpr std::size_t kLargest = (1u << 20) + 4096;
 // A FUSE request: what the guest asks, and room for the reply as large as the guest's.
 class Share::Fuse final : public Share::Request {
 public:
-    Fuse(device::Submit submit, std::size_t asked, std::size_t room) : submit_(std::move(submit)), asked(asked), reply(room) {}
+    Fuse(machine::Submit submit, std::size_t asked, std::size_t room) : submit_(std::move(submit)), asked(asked), reply(room) {}
     std::size_t bytes() const override { return asked.size() + reply.size(); }
     void submit(std::function<void(std::size_t)> done) override {
         asked_part_ = asked;
@@ -753,15 +777,15 @@ public:
     }
 
 private:
-    device::Submit      submit_;
-    device::Bytes       asked_part_;    // the one piece each, as the service is given them
-    device::MutableBytes reply_part_;
+    machine::Submit      submit_;
+    machine::Bytes       asked_part_;    // the one piece each, as the service is given them
+    machine::MutableBytes reply_part_;
 
 public:
     std::vector<std::byte> asked, reply;
 };
 
-Share::Share(std::string_view tag, device::Submit submit) : Submitting("share", 26, 2, 0), submit_(std::move(submit)) {
+Share::Share(std::string_view tag, machine::Submit submit) : Submitting("share", 26, 2, 0), submit_(std::move(submit)) {
     config_.resize(40);
     for (std::size_t i = 0; i < std::min<std::size_t>(tag.size(), 36); ++i) config_[i] = static_cast<std::byte>(tag[i]);
     config_[36] = std::byte{1};    // one queue of requests, beside the one for urgent ones

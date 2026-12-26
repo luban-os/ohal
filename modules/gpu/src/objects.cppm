@@ -27,6 +27,22 @@ struct Types {
     }
 };
 
+// A device's queues, to which the connection gives something beside a program's rings: one at a time.
+struct Queues {
+    VkQueue first {};
+
+    std::shared_ptr<std::mutex> giving(VkQueue queue) {
+        const std::lock_guard lock(mutex_);
+        auto& at = all_[queue];
+        if (!at) at = std::make_shared<std::mutex>();
+        return at;
+    }
+
+private:
+    std::mutex                                     mutex_;
+    std::map<VkQueue, std::shared_ptr<std::mutex>> all_;
+};
+
 // What the commands of an instance, a card or a device are carried out with.
 struct Side {
     luban::venus::Functions vk;
@@ -35,6 +51,7 @@ struct Side {
     Types                   types;
     std::shared_ptr<const Side> of;    // a device's card, which answers what is asked of a card
     std::vector<std::shared_ptr<const Side>> cards;    // an instance's, those a program can use
+    std::shared_ptr<Queues> queues;    // a device's
 };
 
 template <class H> std::uint64_t bits_of(H handle) {
@@ -52,6 +69,8 @@ struct Entry {
     std::shared_ptr<const Side> side;            // of the kinds commands are given to
     std::shared_ptr<Shared>     memory;          // which it uses
     bool                        shares { true }; // an image or a buffer that may lie in shared memory
+    std::shared_ptr<std::mutex> giving;          // of a queue two may give something to: held while one does
+    std::uint64_t               pool { 0 };      // the number of what it goes with
 };
 
 // All of them, for all threads.
@@ -62,6 +81,12 @@ public:
         const auto at = all_.find(number);
         return at == all_.end() ? std::nullopt : std::optional(at->second);
     }
+    // The number of one, by what the driver calls it; 0 where it has none.
+    std::uint64_t number(std::uint64_t handle, VkObjectType type) const {
+        const std::shared_lock lock(mutex_);
+        const auto at = std::ranges::find_if(all_, [&](const auto& e) { return e.second.type == type && e.second.handle == handle; });
+        return at == all_.end() ? 0 : at->first;
+    }
     // Of a kind commands are not given to: its handle, or 0.
     std::uint64_t handle(std::uint64_t number, VkObjectType type) const {
         const std::shared_lock lock(mutex_);
@@ -70,18 +95,18 @@ public:
     }
     // `pool` is the number of what it goes with, or 0.
     void put(std::uint64_t number, Entry entry, std::uint64_t pool = 0) {
+        std::optional<Entry> last;    // what it held goes after the lock
         const std::unique_lock lock(mutex_);
-        all_[number] = std::move(entry);
-        if (pool) pools_[pool].push_back(number);
+        last = take(number);
+        entry.pool = pool;
+        all_.emplace(number, std::move(entry));
+        if (pool) pools_[pool].insert(number);
         ++changes_;
     }
     void remove(std::uint64_t number) {
-        std::optional<Entry> last;    // what it held goes after the lock
+        std::optional<Entry> last;
         const std::unique_lock lock(mutex_);
-        if (const auto at = all_.find(number); at != all_.end()) {
-            last = std::move(at->second);
-            all_.erase(at);
-        }
+        last = take(number);
         empty(number);
         pools_.erase(number);
         ++changes_;
@@ -95,6 +120,15 @@ public:
     std::uint64_t changes() const { return changes_.load(std::memory_order_acquire); }
 
 private:
+    // A number may be given again once what it named has gone: nothing of that stays.
+    std::optional<Entry> take(std::uint64_t number) {
+        const auto at = all_.find(number);
+        if (at == all_.end()) return std::nullopt;
+        std::optional<Entry> entry(std::move(at->second));
+        all_.erase(at);
+        if (const auto in = pools_.find(entry->pool); entry->pool && in != pools_.end()) in->second.erase(number);
+        return entry;
+    }
     void empty(std::uint64_t pool) {
         const auto in = pools_.find(pool);
         if (in == pools_.end()) return;
@@ -104,7 +138,7 @@ private:
 
     mutable std::shared_mutex                                    mutex_;
     std::unordered_map<std::uint64_t, Entry>                     all_;
-    std::unordered_map<std::uint64_t, std::vector<std::uint64_t>> pools_;
+    std::unordered_map<std::uint64_t, std::unordered_set<std::uint64_t>> pools_;
     std::atomic<std::uint64_t>                                   changes_ { 0 };
 };
 

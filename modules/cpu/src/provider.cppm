@@ -1,4 +1,4 @@
-// openhal.cpu.provider: what every processors' provider shares (openhal 0.6 §9).
+// openhal.cpu.provider: what every processors' provider shares (openhal §9).
 //
 // `serve` is the conversation with whoever runs a machine: it says what can be given, takes the memory the
 // machine made, and asks the system's `Host` for the rest. `Processors` is what the processors' threads do
@@ -24,6 +24,10 @@ public:
     virtual std::expected<std::uintptr_t, std::string> notify(const Notify& notify) = 0;
     virtual std::expected<std::uintptr_t, std::string> interrupt(const Interrupt& interrupt) = 0;
     virtual std::expected<void, std::string> share(const Register& shared) = 0;
+    // `memory`, mapped here, is the guest's at `address` from now on, and no longer: also while its processors run. Whether
+    // there is some already was looked at.
+    virtual std::expected<void, std::string> place(std::uint64_t address, std::span<std::byte> memory) = 0;
+    virtual std::expected<void, std::string> withdraw(std::uint64_t address, std::span<std::byte> memory) = 0;
     virtual void run() = 0;
     virtual void pause() = 0;                       // returns when no processor runs guest code
     virtual void answer(const Answer& answer) = 0;
@@ -208,6 +212,47 @@ std::expected<std::span<std::byte>, std::string> mapped(const Create& create, co
     return std::span(static_cast<std::byte*>(region), static_cast<std::size_t>(bytes));
 }
 
+// The machine as the conversation has it: how much memory it began with, and what was placed beside that since.
+struct Held {
+    bool                                          created { false };
+    std::uint64_t                                 memory_bytes { 0 };
+    std::map<std::uint64_t, std::span<std::byte>> placed;
+
+    // Whether some of the guest's memory lies there.
+    bool taken(std::uint64_t address, std::uint64_t bytes) const {
+        const auto low  = std::min(memory_bytes, kLowMemoryEnd);
+        const auto over = [&](std::uint64_t from, std::uint64_t size) { return address < from + size && from < address + bytes; };
+        return over(0, low) || over(kHighMemoryStart, memory_bytes - low) || std::ranges::any_of(placed, [&](const auto& p) { return over(p.first, p.second.size()); });
+    }
+    std::expected<void, std::string> place(Host& host, const Place& asked, const kal_handle& file);
+    std::expected<void, std::string> withdraw(Host& host, const Withdraw& asked);
+};
+
+std::expected<void, std::string> Held::place(Host& host, const Place& asked, const kal_handle& file) {
+    constexpr std::uint64_t kMost = 1ull << 40;
+    if (!created) return std::unexpected("memory is placed in a machine");
+    if (asked.bytes == 0 || asked.bytes > kMost || asked.address > ~0ull - asked.bytes || taken(asked.address, asked.bytes))
+        return std::unexpected(std::format("{} bytes cannot be placed at 0x{:x}: there is memory, or no such address", asked.bytes, asked.address));
+    void* region = nullptr;
+    if (file.kind != kal::kind::file || kal_map_file(kal_file{file.h}, 0, asked.bytes, (kal::map::write | kal::map::shared).bits, &region) != kal_ok)
+        return std::unexpected("the file cannot be mapped at the size asked");
+    const std::span memory(static_cast<std::byte*>(region), static_cast<std::size_t>(asked.bytes));
+    const auto made = host.place(asked.address, memory);
+    if (made) placed.emplace(asked.address, memory);
+    else kal_map_release(region, asked.bytes);
+    return made;
+}
+
+std::expected<void, std::string> Held::withdraw(Host& host, const Withdraw& asked) {
+    const auto at = placed.find(asked.address);
+    if (at == placed.end()) return std::unexpected(std::format("no memory was placed at 0x{:x}", asked.address));
+    const auto gone = host.withdraw(at->first, at->second);
+    if (!gone) return gone;
+    kal_map_release(at->second.data(), at->second.size());
+    placed.erase(at);
+    return {};
+}
+
 // Whether the machine was made.
 bool create(const Link& link, Host& host, const Create& asked, std::span<const kal_handle> handles) {
     auto why = beyond(asked, host.describe());
@@ -228,15 +273,17 @@ bool create(const Link& link, Host& host, const Create& asked, std::span<const k
 }
 
 // One message of the machine's; false when it is not one a machine says.
-bool heard(const Link& link, Host& host, bool& created, const Message& message, std::span<const kal_handle> handles) {
+bool heard(const Link& link, Host& host, Held& held, const Message& message, std::span<const kal_handle> handles) {
     if (const auto* m = std::get_if<Create>(&message)) {
-        if (created) link.say(Refused{{"this provider already holds a machine"}});
-        else created = create(link, host, *m, handles);
+        if (held.created) link.say(Refused{{"this provider already holds a machine"}});
+        else if ((held.created = create(link, host, *m, handles))) held.memory_bytes = m->memory_bytes;
         return true;
     }
     if (const auto* m = std::get_if<Notify>(&message)) link.event(host.notify(*m));
     else if (const auto* m = std::get_if<Interrupt>(&message)) link.event(host.interrupt(*m));
     else if (const auto* m = std::get_if<Register>(&message)) link.done(host.share(*m));
+    else if (const auto* m = std::get_if<Place>(&message)) link.done(held.place(host, *m, handles.front()));
+    else if (const auto* m = std::get_if<Withdraw>(&message)) link.done(held.withdraw(host, *m));
     else if (std::holds_alternative<Run>(message)) host.run();
     else if (std::holds_alternative<Pause>(message)) { host.pause(); link.say(Paused{}); }
     else if (std::holds_alternative<Stop>(message)) { if (host.stop()) link.say(Ended{End::stopped, "asked to stop"}); }
@@ -269,7 +316,7 @@ int serve(std::uintptr_t connection, Open open) {
     link.say((*host)->describe());
     std::array<std::byte, kMaxMessage> bytes;
     std::array<kal_handle, 4> handles;
-    bool created = false;
+    Held held;
     for (;;) {
         kal_message in{sizeof(kal_message), bytes.data(), bytes.size(), handles.data(), handles.size()};
         const int received = kal_conn_recv(link.connection, &in);
@@ -277,7 +324,7 @@ int serve(std::uintptr_t connection, Open open) {
         if (received != kal_ok) return 1;
         const auto message = decode(std::span(bytes).first(in.len));
         const auto carried = std::span<const kal_handle>(handles).first(in.count);
-        const bool taken = message && carried.size() == handles_of(*message) && heard(link, **host, created, *message, carried);
+        const bool taken = message && carried.size() == handles_of(*message) && heard(link, **host, held, *message, carried);
         // Nothing a message carries outlives it (the memory file is mapped by then), whatever became of it.
         for (const auto& handle : carried) kal_close(handle);
         if (!taken) return 1;

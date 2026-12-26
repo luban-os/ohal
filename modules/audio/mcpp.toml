@@ -1,0 +1,52 @@
+# openhal.audio: sound, played and recorded for a program over a connection (openhal §5). The library is the conversation,
+# and sound nobody hears, over openkal alone; the program `openhal-audio` has the system's.
+[package]
+namespace   = "openhal"
+name        = "audio"
+version     = "0.1.0"
+description = "Sound for programs that reach no sound system: played and recorded by the system's own, or by nobody"
+license     = "Apache-2.0"
+
+[targets.audio]
+kind = "lib"
+
+[targets.openhal-audio]
+kind = "bin"
+main = "src/main.cpp"
+required_features = ["program"]
+
+# The system's own sound. `program`: a sound server's and the kernel's devices, which is all of it on Linux and in a machine. `sdl`: Core
+# Audio and WASAPI, without which there is none on macOS and Windows. A program that only talks to a provider, or has sound in memory,
+# takes neither (`default-features = false`).
+[features]
+default = ["program"]
+program = { sources = ["src/system.cppm", "src/native/native.cppm", "src/native/alsa.cpp", "src/native/program.cpp"] }
+sdl     = { implies = ["program"], sources = ["src/native/sdl.cpp"], defines = ["OPENHAL_AUDIO_SDL"] }
+
+[feature-deps.sdl]
+compat.sdl3 = "3.4.18"
+
+[dependencies]
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "e669531208edc7b393b167c2f84e92fdc8a6183d" }
+openhal.link     = { path = "../link" }
+mcpplibs.openkal = ">=0.27.1, <0.28.0"
+
+[target.linux.dependencies]
+mcpplibs.openkal-linux = ">=0.28.6, <0.29.0"
+[target.macos.dependencies]
+mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
+[target.windows.dependencies]
+mcpplibs.openkal-windows = { git = "https://github.com/openkal-org/openkal-windows.git", rev = "22b8d0c1ea6a503556b52e9049295235e2e6d78e" }
+
+[build]
+sources = ["src/provider.cppm", "src/headless.cppm", "src/mix.cppm", "src/server.cppm"]
+
+[dev-dependencies]
+openlifa.openhal-conformance = { git = "https://github.com/openlifa/openhal.git", rev = "e669531208edc7b393b167c2f84e92fdc8a6183d" }
+mcpplibs.mtest = "0.11.6"
+openhal.client = { path = "../client" }
+
+[test]
+features = ["sdl"]
+programs = "directory"
+discover = ["tests/*.cpp"]

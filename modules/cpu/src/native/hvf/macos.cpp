@@ -127,6 +127,16 @@ public:
         return registers_.share(shared);
     }
 
+    std::expected<void, std::string> place(std::uint64_t address, std::span<std::byte> memory) override {
+        const auto r = ::hv_vm_map(memory.data(), address, memory.size(), HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC);
+        if (r != HV_SUCCESS) return std::unexpected(failed("hv_vm_map", r));
+        return {};
+    }
+    std::expected<void, std::string> withdraw(std::uint64_t address, std::span<std::byte> memory) override {
+        if (const auto r = ::hv_vm_unmap(address, memory.size()); r != HV_SUCCESS) return std::unexpected(failed("hv_vm_unmap", r));
+        return {};
+    }
+
     void run() override { processors_.run(); }
     void pause() override { processors_.pause(); }
     void answer(const Answer& answer) override { processors_.answer(answer); }

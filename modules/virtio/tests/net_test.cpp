@@ -3,8 +3,8 @@
 import std;
 import mcpplibs.mtest;
 import openhal.conformance;
-import openhal.conformance.device;
-import openhal.device;
+import openhal.conformance.machine;
+import openhal.machine;
 import openhal.virtio;
 import openhal.virtio.net;
 import openhal.virtio.harness;
@@ -22,7 +22,7 @@ struct Card {
     std::vector<std::string> sent;
     int                      room{0};
     virtio::Net              net{kAddress,
-                                 [this](device::Bytes f) { sent.emplace_back(reinterpret_cast<const char*>(f.data()), f.size()); },
+                                 [this](machine::Bytes f) { sent.emplace_back(reinterpret_cast<const char*>(f.data()), f.size()); },
                                  [this] { ++room; }};
 };
 
@@ -93,7 +93,7 @@ UTest Virtio__ANetworkCardCarriesFramesBothWays{"Virtio.ANetworkCardCarriesFrame
 UTest Virtio__AFrameMayBeAnsweredFromWithinItsSending{"Virtio.AFrameMayBeAnsweredFromWithinItsSending", tag{"virtio"}, clause{"HAL-VIRTIO-NET"}, [] {
     virtio::Net* card = nullptr;
     int answered = 0;
-    virtio::Net echo(kAddress, [&](device::Bytes f) { answered += card->receive(f); });
+    virtio::Net echo(kAddress, [&](machine::Bytes f) { answered += card->receive(f); });
     card = &echo;
     Guest guest(echo);
     guest.start(2);
@@ -110,7 +110,7 @@ UTest Virtio__RandomInputOfANetworkCardNeitherFailsNorReachesOutside{"Virtio.Ran
     const auto rounds = asked ? std::stoull(asked) : 100'000ull;
     std::mt19937_64 random{20261225};
     std::uint64_t sent = 0, longest = 0, finished = 0;
-    virtio::Net net(kAddress, [&](device::Bytes f) {
+    virtio::Net net(kAddress, [&](machine::Bytes f) {
         ++sent;
         longest = std::max<std::uint64_t>(longest, f.size());
     });

@@ -4,7 +4,7 @@ export module openhal.virtio.harness;
 
 import std;
 import openhal.conformance;
-import openhal.device;
+import openhal.machine;
 
 export namespace openhal::virtio::harness {
 
@@ -16,13 +16,13 @@ struct Guest {
     std::vector<std::byte>     bytes;
     std::atomic<std::uint32_t> status{0};
     int                        raised{0};
-    device::Device&            device;
+    machine::Device&            device;
     std::array<std::uint16_t, 8> descriptor{}, offered{}, seen{};
 
-    explicit Guest(device::Device& d, std::size_t memory_size = kMemory)
+    explicit Guest(machine::Device& d, std::size_t memory_size = kMemory)
         : bytes(kGuard + memory_size + kGuard, std::byte{0xa5}), device(d) {
         std::ranges::fill(memory(), std::byte{0});
-        device.attach(device::Memory(memory()), device::Line{&status, [this] { ++raised; }});
+        device.attach(machine::Memory(memory()), machine::Line{&status, [this] { ++raised; }});
     }
     std::span<std::byte> memory() { return std::span(bytes).subspan(kGuard, bytes.size() - 2 * kGuard); }
     bool guards_untouched() const {

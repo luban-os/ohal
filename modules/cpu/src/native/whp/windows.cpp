@@ -55,6 +55,7 @@ struct Api {
     decltype(&::WHvDeletePartition)               delete_partition;
     decltype(&::WHvSetPartitionProperty)          set_property;
     decltype(&::WHvMapGpaRange)                   map_range;
+    decltype(&::WHvUnmapGpaRange)                 unmap_range;
     decltype(&::WHvTranslateGva)                  translate;
     decltype(&::WHvCreateVirtualProcessor)        create_processor;
     decltype(&::WHvDeleteVirtualProcessor)        delete_processor;
@@ -86,6 +87,7 @@ std::optional<Api> load() {
                      && found(platform, "WHvDeletePartition", a.delete_partition)
                      && found(platform, "WHvSetPartitionProperty", a.set_property)
                      && found(platform, "WHvMapGpaRange", a.map_range)
+                     && found(platform, "WHvUnmapGpaRange", a.unmap_range)
                      && found(platform, "WHvTranslateGva", a.translate)
                      && found(platform, "WHvCreateVirtualProcessor", a.create_processor)
                      && found(platform, "WHvDeleteVirtualProcessor", a.delete_processor)
@@ -160,6 +162,8 @@ struct Segment {
 };
 constexpr std::uint16_t kCode64 = 0xa09b, kCode32 = 0xc09b, kData = 0xc093;
 
+const auto kAll = static_cast<WHV_MAP_GPA_RANGE_FLAGS>(WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute);
+
 WHV_REGISTER_VALUE number(std::uint64_t value) {
     WHV_REGISTER_VALUE v{};
     v.Reg64 = value;
@@ -232,6 +236,15 @@ public:
     std::expected<void, std::string> share(const Register& shared) override {
         if (memory_.empty() || processors_.ran()) return std::unexpected("a shared register is named after a machine and before it runs");
         return registers_.share(shared);
+    }
+
+    std::expected<void, std::string> place(std::uint64_t address, std::span<std::byte> memory) override {
+        if (const HRESULT r = api_.map_range(partition_, memory.data(), address, memory.size(), kAll); FAILED(r)) return std::unexpected(failed("WHvMapGpaRange", r));
+        return {};
+    }
+    std::expected<void, std::string> withdraw(std::uint64_t address, std::span<std::byte> memory) override {
+        if (const HRESULT r = api_.unmap_range(partition_, address, memory.size()); FAILED(r)) return std::unexpected(failed("WHvUnmapGpaRange", r));
+        return {};
     }
 
     void run() override { processors_.run(); }
@@ -471,10 +484,9 @@ private:
                              && host.ProcessorFeaturesBanks.Bank1.TscInvariantSupport;
         const std::uint64_t low = std::min(create.memory_bytes, kLowMemoryEnd);
         const std::array<std::array<std::uint64_t, 3>, 2> regions{{{0, low, 0}, {kHighMemoryStart, create.memory_bytes - low, low}}};
-        const auto all = static_cast<WHV_MAP_GPA_RANGE_FLAGS>(WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute);
         for (const auto& [guest, bytes, offset] : regions) {
             if (bytes == 0) continue;
-            if (const HRESULT mapped = api_.map_range(partition_, memory_.data() + offset, guest, bytes, all); FAILED(mapped))
+            if (const HRESULT mapped = api_.map_range(partition_, memory_.data() + offset, guest, bytes, kAll); FAILED(mapped))
                 return std::unexpected(failed("WHvMapGpaRange", mapped));
         }
         return {};

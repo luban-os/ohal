@@ -1,4 +1,4 @@
-// openhal.terminal.pty.kept: what a terminal keeps for who comes later (openhal 0.6 §10.6): what was written
+// openhal.terminal.pty.kept: what a terminal keeps for who comes later (openhal §10.6): what was written
 // last without the questions to a terminal in it, which whoever is given them would answer into the program's
 // input, and before it the modes that hold where it begins and were set by what is no longer kept.
 export module openhal.terminal.pty.kept;
