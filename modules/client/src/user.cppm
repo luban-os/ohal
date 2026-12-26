@@ -13,7 +13,9 @@ public:
     const provider::Hello& hello() const { return hello_; }
     const std::vector<std::string>& parts() const { return hello_.parts; }
     bool does(std::string_view part) const { return std::ranges::contains(hello_.parts, part); }
+    // The provider is gone, and all it said was heard; or was said, whether anybody heard it or not.
     bool over() const { return inbox_->over(); }
+    bool ended() const { return inbox_->ended(); }
     // Ends the conversation: whoever waits is let go.
     void end() { provider_.end->shut(); }
     // False when the provider is gone. The handles stay the caller's.

@@ -74,6 +74,10 @@ UTest Link__WhatComesIsSeenBeforeItIsTaken{"Link.WhatComesIsSeenBeforeItIsTaken"
     expect((sees() == std::vector<std::string>{"one", "two"}));
     const auto got = inbox.wait(10s);
     expect((got && text(got->bytes) == "one"));
+    // The other side goes while something has not been taken.
+    mine.reset();
+    for (int i = 0; i < 1000 && !inbox.ended(); ++i) std::this_thread::sleep_for(10ms);
+    expect(inbox.ended() && !inbox.over());
 }};
 
 UTest Link__AnInboxNobodyHearsEnds{"Link.AnInboxNobodyHearsEnds", tag{"link"}, clause{"HAL-LINK"}, [] {

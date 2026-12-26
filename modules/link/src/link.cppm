@@ -106,6 +106,8 @@ public:
     std::optional<Received> wait(std::chrono::nanoseconds most);
     // Nothing is left and nothing more comes.
     bool over() const;
+    // Nothing more comes; what did may not have been taken.
+    bool ended() const;
 
 private:
     // What one side may have waiting that nobody has taken: a side that says more is read no further until some is.
@@ -289,6 +291,10 @@ std::optional<Received> Inbox::wait(std::chrono::nanoseconds most) {
 bool Inbox::over() const {
     const std::lock_guard held{mutex_};
     return over_ && come_.empty();
+}
+bool Inbox::ended() const {
+    const std::lock_guard held{mutex_};
+    return over_;
 }
 
 namespace {
