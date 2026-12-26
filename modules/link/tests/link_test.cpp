@@ -93,6 +93,19 @@ UTest Link__AnInboxNobodyHearsEnds{"Link.AnInboxNobodyHearsEnds", tag{"link"}, c
     speaks.request_stop();
 }};
 
+UTest Link__AProviderIsFoundByItsNameWhateverItIs{"Link.AProviderIsFoundByItsNameWhateverItIs", tag{"link"}, clause{"HAL-LINK"}, [] {
+    namespace fs = std::filesystem;
+    const auto at = fs::temp_directory_path() / std::format("openhal-link-{:x}", std::random_device{}());
+    const std::array in{at / "first", at / "second"};
+    for (const auto& directory : in) fs::create_directories(directory);
+    fs::create_directories(in[0] / "one");    // no program
+    for (const auto* file : {"first/two.oke", "second/one.oke", "second/two", "second/three.exe"}) std::ofstream{at / file} << "a program\n";
+    expect(program_in(in, "one") == in[1] / "one.oke" && program_in(in, "two") == in[0] / "two.oke" && program_in(in, "three") == in[1] / "three.exe");
+    expect(program_in(in, "four").empty());
+    std::error_code ignored;
+    fs::remove_all(at, ignored);
+}};
+
 UTest Link__AProviderThatIsMissingIsSaidToBe{"Link.AProviderThatIsMissingIsSaidToBe", tag{"link"}, clause{"HAL-LINK"}, [] {
     expect(!meet("no-directory-in-this").has_value());
     const auto met = meet((std::filesystem::temp_directory_path() / "openhal-link-nobody" / "at").string());

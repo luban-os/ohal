@@ -131,8 +131,11 @@ struct Provider {
     ~Provider() { end.reset(), program.reset(); }
 };
 
-// The provider the variable names, or the program `name` beside this one or on PATH, started with a connection as its input
-// and `words`; or, where the variable says `local:<path>`, whoever listens there (openhal §3.5). `named`, where it says
+// The program `name` in the first of these directories that has it: a file of that name, or with the ending of a program for Windows
+// or of an image. A system's own search knows no image where it knows programs by their endings. Empty where none has it.
+std::filesystem::path program_in(std::span<const std::filesystem::path> directories, std::string_view name);
+// The provider the variable names, or the program `name` beside this one, beside the loader of images that runs this one, or on
+// PATH, started with a connection as its input and `words`; or, where the variable says `local:<path>`, whoever listens there (openhal §3.5). `named`, where it says
 // anything, is what the variable would.
 std::expected<Provider, std::string> reach(std::string_view variable, std::string_view name, std::span<const std::string> words = {}, std::string named = {});
 // One of a connection's ends at the path `at`; the error says that nobody is there.
@@ -326,6 +329,14 @@ std::expected<Held, std::string> dial(std::string_view path) {
     return connects(path, 0).transform([](kal_conn c) { return Held{kal_handle{kal::kind::conn, c.h}}; });
 }
 
+std::filesystem::path program_in(std::span<const std::filesystem::path> directories, std::string_view name) {
+    std::error_code ignored;
+    for (const auto& directory : directories)
+        for (const std::string_view ending : {"", ".exe", ".oke"})
+            if (auto file = directory / std::format("{}{}", name, ending); std::filesystem::is_regular_file(file, ignored)) return file;
+    return {};
+}
+
 std::expected<Provider, std::string> reach(std::string_view variable, std::string_view name, std::span<const std::string> words, std::string named) {
     constexpr std::string_view kAtAName = "local:";
     if (named.empty())
@@ -333,13 +344,13 @@ std::expected<Provider, std::string> reach(std::string_view variable, std::strin
     if (named.starts_with(kAtAName))
         return meet(std::string_view{named}.substr(kAtAName.size())).transform([](auto end) { return Provider{std::move(end), nullptr}; });
     std::filesystem::path program = named;
-    const std::array<std::string, 3> names{std::string(name), std::format("{}.exe", name), std::format("{}.oke", name)};
-    std::error_code ignored;
-    if (const auto image = os::env::image(); image && program.empty())
-        for (const auto& one : names)
-            if (auto beside = image->parent_path() / one; program.empty() && std::filesystem::exists(beside, ignored)) program = std::move(beside);
-    for (const auto& one : names)
-        if (const auto found = program.empty() ? os::env::find_executable(one) : std::nullopt) program = *found;
+    if (program.empty()) {
+        std::vector<std::filesystem::path> directories;
+        if (const auto image = os::env::image()) directories.push_back(image->parent_path());
+        if (const auto loader = os::env::loader()) directories.push_back(loader->parent_path());
+        directories.append_range(os::env::search_path());
+        program = program_in(directories, name);
+    }
     if (program.empty()) return std::unexpected(std::format("{} is neither beside this program nor on PATH", name));
     kal_conn mine{}, theirs{};
     if (kal_conn_pair(kal::conn::messages_with_handles.bits, &mine, &theirs) != kal_ok) return std::unexpected("no connection can be made");
