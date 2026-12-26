@@ -56,6 +56,7 @@ UTest Link__AnInboxGathersWhatComes{"Link.AnInboxGathersWhatComes", tag{"link"},
     mine.reset();
     expect(!inbox.wait(10s).has_value());
     expect(inbox.over());
+    for (int i = 0; i < 1000 && woken < 101; ++i) std::this_thread::sleep_for(10ms);    // it is called after what it tells of
     expect(woken >= 101);
 }};
 

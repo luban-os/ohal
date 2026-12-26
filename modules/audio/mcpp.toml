@@ -26,7 +26,7 @@ sdl     = { implies = ["program"], sources = ["src/native/sdl.cpp"], defines = [
 compat.sdl3 = "3.4.18"
 
 [dependencies]
-openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "21cf4cd24ef107c0f5acaf4a0f12dadcc9ceb737" }
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "1ef574dda4ed4587c9c56a3338cdec6a02206b8b" }
 openhal.link     = { path = "../link" }
 mcpplibs.openkal = ">=0.27.1, <0.28.0"
 
@@ -35,13 +35,13 @@ mcpplibs.openkal-linux = ">=0.28.6, <0.29.0"
 [target.macos.dependencies]
 mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
 [target.windows.dependencies]
-mcpplibs.openkal-windows = { git = "https://github.com/openkal-org/openkal-windows.git", rev = "ae835e9895000dc715efebd2eff42bddbddb5219" }
+mcpplibs.openkal-windows = { git = "https://github.com/openkal-org/openkal-windows.git", rev = "589d172111fd21ca33825e134ee9c887e0a7008b" }
 
 [build]
 sources = ["src/provider.cppm", "src/headless.cppm", "src/mix.cppm", "src/server.cppm"]
 
 [dev-dependencies]
-openlifa.openhal-conformance = { git = "https://github.com/openlifa/openhal.git", rev = "21cf4cd24ef107c0f5acaf4a0f12dadcc9ceb737" }
+openlifa.openhal-conformance = { git = "https://github.com/openlifa/openhal.git", rev = "1ef574dda4ed4587c9c56a3338cdec6a02206b8b" }
 mcpplibs.mtest = "0.11.6"
 openhal.client = { path = "../client" }
 

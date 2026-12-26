@@ -17,7 +17,7 @@ cases() {
 there() { for _ in $(seq 100); do [ -e "$1" ] && return; sleep 0.1; done; echo "::error::$1 is not there"; exit 1; }
 
 if [ "$(uname -s)" != Linux ]; then
-  cases "this system's windows" '*display/*' OPENHAL_TEST_WINDOWS=1
+  cases "this system's windows" '*display/*' OPENHAL_TEST_WINDOWS=nobody
   exit
 fi
 
@@ -25,7 +25,7 @@ sudo apt-get update
 sudo apt-get install -y xvfb pulseaudio pipewire pipewire-pulse wireplumber dbus
 Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
 there /tmp/.X11-unix/X99
-cases "windows of an X server" '*display/*' OPENHAL_TEST_WINDOWS=1 DISPLAY=:99
+cases "windows of an X server" '*display/*' OPENHAL_TEST_WINDOWS=nobody DISPLAY=:99
 
 own="${RUNNER_TEMP:-/tmp}/sound"; mkdir -p "$own/pulse" "$own/pipewire"
 HOME="$own" XDG_RUNTIME_DIR="$own/pulse" pulseaudio -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no \

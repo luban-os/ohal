@@ -25,6 +25,7 @@ public:
         std::vector<Fixed> displays;             // there from the beginning, kind `virtual`
         bool               lends { false };      // displays are asked for, kind `hosted`
         std::uint32_t      density { kDensity }; // of those
+        std::uint32_t      screen_width { 0 }, screen_height { 0 };    // the one they lie on, each at its top left until it is moved; 0: none is told
         bool               paced { true };       // a frame is shown at its mode's next picture, and not at once
     };
     explicit Headless(Options options);
@@ -40,6 +41,7 @@ public:
     void resizes(std::uint32_t display, std::uint32_t width, std::uint32_t height);
     void closes(std::uint32_t display);
     void puts_away(std::uint32_t display, bool away);
+    void moves(std::uint32_t display, std::int32_t x, std::int32_t y);           // upon the screen
     void looks_at(std::uint32_t display);                                        // it is typed to from now on; 0: none is
     void writes(std::uint32_t display, std::string text, bool typed = true);     // by an input method, where text is wanted
     // The clipboard of the system beneath, what is dropped upon a display, and what a chooser answers.
@@ -90,7 +92,9 @@ struct Headless::State {
         Display                is;
         Seen                   seen;
         std::string            title;
-        std::uint32_t          flags { 0 }, beside { 0 };
+        std::uint32_t          flags { 0 }, of { 0 };
+        As                     as { As::window };
+        std::int32_t           x { 0 }, y { 0 };       // upon the screen
         bool                   wants_text { false };
         std::optional<Pending> waits;
         std::uint64_t          last { 0 };    // when the last picture was shown
@@ -140,7 +144,13 @@ struct Headless::State {
     void flagged(Shape& s, std::uint32_t flags) {
         if (s.flags == flags) return;
         s.flags = flags;
-        talk->say(display::State{s.is.display, flags});
+        stands(s);
+    }
+    void stands(const Shape& s) {
+        display::State state{.display = s.is.display, .flags = s.flags};
+        if (s.is.origin == Origin::hosted && options.screen_width != 0)
+            state.room_x = static_cast<std::uint32_t>(-s.x), state.room_y = static_cast<std::uint32_t>(-s.y), state.room_width = options.screen_width, state.room_height = options.screen_height;
+        talk->say(state);
     }
     void lead_typing(std::uint32_t display) {
         if (display == typed_to) return;
@@ -149,17 +159,17 @@ struct Headless::State {
         if (auto* s = at(before)) flagged(*s, s->flags & ~is::typed_to);
         if (auto* s = at(display)) flagged(*s, s->flags | is::typed_to);
     }
-    // One goes, and what lies beside it before it.
+    // One goes, and what is of it before it.
     void goes(std::uint32_t display, std::string_view why) {
         std::vector<std::uint32_t> upon;
         for (const auto& [id, s] : shapes)
-            if (s.beside == display) upon.push_back(id);
+            if (s.of == display) upon.push_back(id);
         for (const auto id : upon) goes(id, why);
         const auto found = shapes.find(display);
         if (found == shapes.end()) return;
-        const auto beside = found->second.beside;
+        const auto of = found->second.of;
         shapes.erase(found);
-        if (typed_to == display) lead_typing(beside);
+        if (typed_to == display) lead_typing(of);
         talk->let_go(kPointer, now());
         talk->over(kPointer, 0, now());
         talk->say(Gone{display, std::string(why)});
@@ -170,11 +180,11 @@ struct Headless::State {
         for (auto id = display; id != 0;) {
             stays.insert(id);
             const auto* s = at(id);
-            id = s ? s->beside : 0;
+            id = s ? s->of : 0;
         }
         std::vector<std::uint32_t> go;
         for (const auto& [id, s] : shapes)
-            if (s.beside != 0 && !stays.contains(id)) go.push_back(id);
+            if (beside(s.as) && !stays.contains(id)) go.push_back(id);
         for (const auto id : go) goes(id, "a person pressed elsewhere");
     }
     void shown(Shape& s) {
@@ -188,12 +198,13 @@ struct Headless::State {
         Shape s;
         s.device = {.kind = openhal::Kind::Display, .id = std::format("hosted-{}", o.display - kAskedFor), .name = "a display in memory"};
         s.is     = {.display = o.display, .origin = Origin::hosted, .density = options.density};
-        s.title = o.title, s.beside = o.beside;
+        s.title = o.title, s.as = o.as, s.of = o.of;
+        if (const auto* other = at(o.of); other && beside(o.as)) s.x = other->x + static_cast<std::int32_t>(o.x), s.y = other->y + static_cast<std::int32_t>(o.y);
         const auto sized_by = [&](std::uint32_t n) { return std::clamp(static_cast<std::uint32_t>(std::uint64_t{n} * options.density / kDensity), 1u, 16384u); };
         auto& made = shapes.emplace(o.display, std::move(s)).first->second;
         sized(made, {sized_by(o.width), sized_by(o.height), 60000});
         flagged(made, is::seen);
-        if (o.beside == 0) lead_typing(o.display);
+        if (o.as != As::list && o.as != As::tip) lead_typing(o.display);
     }
     void sets(const Set& set) {
         auto* s = at(set.display);
@@ -369,6 +380,11 @@ void Headless::puts_away(std::uint32_t display, bool away) {
         if (!on) return;
         s->flagged(*on, away ? (on->flags | is::put_away) & ~is::seen : (on->flags & ~is::put_away) | is::seen);
         s->shown(*on);
+    });
+}
+void Headless::moves(std::uint32_t display, std::int32_t x, std::int32_t y) {
+    s_->later([s = s_.get(), display, x, y] {
+        if (auto* on = s->at(display)) on->x = x, on->y = y, s->stands(*on);
     });
 }
 void Headless::looks_at(std::uint32_t display) {

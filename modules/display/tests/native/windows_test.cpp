@@ -1,5 +1,5 @@
 // Displays that are windows, against openhal's check, on a system of SDL's that shows them to nobody, so that these cases run
-// where no person sits. OPENHAL_TEST_WINDOWS=1 takes the system's own, before the person who is there.
+// where no person sits. OPENHAL_TEST_WINDOWS=1 takes the system's own, before the person who is there, and `nobody` where there is none.
 //
 // The windows are of the case's own thread, as some systems want it; the user is on another.
 #define SDL_MAIN_HANDLED 1
@@ -20,13 +20,11 @@ using namespace std::chrono_literals;
 
 namespace {
 
-bool before_a_person() {
-    static const bool is = [] {
-        const auto* said = std::getenv("OPENHAL_TEST_WINDOWS");
-        return said && std::string_view(said) == "1";
-    }();
-    return is;
+bool said(std::string_view what) {
+    static const std::string is = [] { const auto* v = std::getenv("OPENHAL_TEST_WINDOWS"); return std::string(v ? v : ""); }();
+    return is == what;
 }
+bool the_systems() { return said("1") || said("nobody"); }
 
 // Runs on the windows' thread, and is waited for.
 void there(const std::function<void()>& act) {
@@ -58,7 +56,7 @@ struct Checked {
         return user->wait(10s);
     }
     std::optional<conformance::Sight> sees(std::uint32_t display) {
-        if (before_a_person()) return std::nullopt;
+        if (the_systems()) return std::nullopt;
         std::optional<conformance::Sight> out;
         there([&] {
             auto* const window   = window_of(display);
@@ -114,12 +112,12 @@ static_assert(conformance::DisplayHarness<Checked>);
 
 // `does` with a user at windows; the windows go when it is done.
 void with_windows(const std::function<void(Checked&)>& does) {
-    if (!before_a_person()) {
+    if (!the_systems()) {
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
         SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
     }
     auto had = windows();
-    if (!had && before_a_person()) skip(had.error());
+    if (!had && the_systems()) skip(had.error());
     expect(fatal(had.has_value())) << (had ? "" : had.error());
     auto ends = link::End::pair();
     expect(fatal(ends.has_value()));
@@ -184,7 +182,7 @@ UTest Windows__WhatAPersonDoesIsTold{"Windows.WhatAPersonDoesIsTold", tag{"displ
             else break;
         held(typed == long_text, "text of any length");
         // A menu over its edge goes when a person presses upon the window.
-        c.send(Open{.display = kOne + 1, .width = 50, .height = 80, .framed = false, .beside = kOne, .x = 180, .y = 90});
+        c.send(Open{.display = kOne + 1, .width = 50, .height = 80, .framed = false, .as = As::menu, .of = kOne, .x = 180, .y = 90});
         held(until<Display>(c, [](const Display& d) { return d.display == kOne + 1; }).has_value(), "a display beside another");
         Checked::happens(kOne, [](SDL_Event& e, SDL_Window*, SDL_WindowID id) { e.button.type = SDL_EVENT_MOUSE_BUTTON_DOWN, e.button.windowID = id, e.button.button = SDL_BUTTON_LEFT, e.button.down = true; });
         held(until<provider::Gone>(c, [](const provider::Gone& g) { return g.number == kOne + 1; }).has_value(), "it goes when a person presses elsewhere");
@@ -206,7 +204,7 @@ UTest Windows__WhatAPersonDoesIsTold{"Windows.WhatAPersonDoesIsTold", tag{"displ
 }};
 
 UTest Windows__TheClipboardIsCarriedBothWays{"Windows.TheClipboardIsCarriedBothWays", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
-    if (before_a_person()) skip("a person's clipboard is left alone");
+    if (said("1")) skip("a person's clipboard is left alone");
     std::string        pasted;
     std::optional<Give> given;
     bool               offered = false;

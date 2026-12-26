@@ -138,7 +138,7 @@ UTest Display__WhatIsHeldIsLetGo{"Display.WhatIsHeldIsLetGo", tag{"display"}, cl
     desk.backend.looks_at(kOne + 1);
     expect(desk.until<Report>(holds({{ev::key, 42, 0}})).has_value());
     // A menu goes when a person presses elsewhere, and not when they press upon it.
-    desk.user->say(Open{.display = kOne + 2, .width = 20, .height = 20, .framed = false, .beside = kOne, .x = 5, .y = 5});
+    desk.user->say(Open{.display = kOne + 2, .width = 20, .height = 20, .framed = false, .as = As::menu, .of = kOne, .x = 5, .y = 5});
     desk.next<Display>();
     desk.backend.presses(kOne + 2, {{ev::key, ev::left, 1}});
     desk.backend.presses(kOne + 2, {{ev::key, ev::left, 0}});
@@ -146,6 +146,37 @@ UTest Display__WhatIsHeldIsLetGo{"Display.WhatIsHeldIsLetGo", tag{"display"}, cl
     desk.backend.presses(kOne, {{ev::key, ev::left, 1}});
     const auto gone = desk.next<Gone>();
     expect((gone && gone->number == kOne + 2 && !gone->reason.empty()));
+}};
+
+UTest Display__OneIsWhatItIsSaidAs{"Display.OneIsWhatItIsSaidAs", tag{"display"}, clause{"HAL-DISPLAY"}, [] {
+    Desk desk{{.lends = true, .screen_width = 800, .screen_height = 600}};
+    expect(fatal(desk.user != nullptr));
+    desk.user->say(Open{.display = kOne, .title = "a", .width = 640, .height = 480});
+    const auto typed = [](std::uint32_t display, bool is) { return [=](const display::State& s) { return s.display == display && ((s.flags & is::typed_to) != 0) == is; }; };
+    const auto first = desk.until<display::State>(typed(kOne, true));
+    expect(first && first->room_width == 800u && first->room_height == 600u && first->room_x == 0u);
+    desk.backend.moves(kOne, 100, 50);
+    expect(desk.until<display::State>([](const auto& s) { return static_cast<std::int32_t>(s.room_x) == -100 && static_cast<std::int32_t>(s.room_y) == -50; }).has_value());
+    // What is only looked at or pointed at leaves the keys where they are; a menu and a dialog have them.
+    for (const auto as : {As::tip, As::list, As::menu, As::dialog}) {
+        const auto id = kOne + 1 + static_cast<std::uint32_t>(as);
+        desk.user->say(Open{.display = id, .title = "b", .width = 60, .height = 40, .framed = false, .as = as, .of = kOne, .x = 10, .y = 20});
+        const auto there = desk.until<display::State>([&](const auto& s) { return s.display == id; });
+        const bool has = as == As::menu || as == As::dialog;
+        expect(fatal(there.has_value()));
+        expect(static_cast<std::int32_t>(there->room_x) == (as == As::dialog ? 0 : -110)) << "where it lies";
+        if (has) expect(desk.until<display::State>(typed(id, true)).has_value());
+        desk.user->say(Shut{id});
+        expect(desk.next<Gone>().has_value());
+    }
+    // One of another that is not there is none, and one that is goes with it.
+    desk.user->say(Open{.display = kOne + 9, .width = 60, .height = 40, .as = As::dialog, .of = kOne + 8});
+    expect(desk.next<Gone>()->number == kOne + 9);
+    desk.user->say(Open{.display = kOne + 9, .width = 60, .height = 40, .as = As::modal, .of = kOne});
+    desk.next<Display>();
+    desk.user->say(Shut{kOne});
+    expect(desk.next<Gone>()->number == kOne + 9);
+    expect(desk.next<Gone>()->number == kOne);
 }};
 
 UTest Display__AFrameNobodySeesWaits{"Display.AFrameNobodySeesWaits", tag{"display"}, clause{"HAL-DISPLAY"}, [] {

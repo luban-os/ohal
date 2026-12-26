@@ -304,7 +304,7 @@ private:
             [&](const Open& o) {
                 if (o.display < kAskedFor || displays_.contains(o.display)) throw Misfit{std::format("a display cannot be asked for by the number {}", o.display)};
                 if (o.width == 0 || o.height == 0 || o.width > kMostSide || o.height > kMostSide) throw Misfit{"a display cannot have this size"};
-                if (o.beside != 0 && !drawn(o.beside)) return say(Gone{o.display, "the one it lies beside is not there"}, {});
+                if (o.as != As::window && !drawn(o.of)) return say(Gone{o.display, "the one it is of is not there"}, {});
                 backend_.told(message);
             },
             [&](const Set& s) {

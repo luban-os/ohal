@@ -247,7 +247,7 @@ public:
                                                                    const_cast<std::byte*>(icon->at(0, 0)), static_cast<int>(icon->stride))};
             if (surface) SDL_SetWindowIcon(window, surface.get());
         }
-        const auto differs = [&](std::uint32_t flag) { return ((w.flags ^ s.flags) & flag) != 0; };
+        const auto differs = [&](std::uint32_t flag) { return ((w.stands.flags ^ s.flags) & flag) != 0; };
         if (differs(is::whole_screen)) SDL_SetWindowFullscreen(window, (s.flags & is::whole_screen) != 0);
         if (differs(is::put_away)) (s.flags & is::put_away) ? SDL_MinimizeWindow(window) : SDL_RestoreWindow(window);
         if (differs(is::maximised)) (s.flags & is::maximised) ? SDL_MaximizeWindow(window) : SDL_RestoreWindow(window);
@@ -292,7 +292,9 @@ public:
 
 private:
     struct Window {
-        std::uint32_t                                        id { 0 }, beside { 0 }, flags { 0 };
+        std::uint32_t                                        id { 0 }, of { 0 };
+        As                                                   as { As::window };
+        display::State                                       stands;
         bool                                                 framed { true }, fresh { true };
         Owned<SDL_Window>                                    window;      // goes after what belongs to it
         Owned<SDL_Renderer>                                  renderer;
@@ -326,22 +328,26 @@ private:
         const auto properties = SDL_CreateProperties();
         const auto flag       = [&](const char* name, bool is) { SDL_SetBooleanProperty(properties, name, is); };
         const auto number     = [&](const char* name, Sint64 v) { SDL_SetNumberProperty(properties, name, v); };
-        Window w{.id = o.display, .beside = o.beside, .framed = o.framed};
+        Window w{.id = o.display, .of = o.of, .as = o.as, .framed = o.framed};
         SDL_SetStringProperty(properties, SDL_PROP_WINDOW_CREATE_TITLE_STRING, o.title.c_str());
         flag(SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
         flag(SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
-        flag(SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, o.beside == 0);
+        flag(SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, !beside(o.as));
         flag(SDL_PROP_WINDOW_CREATE_BORDERLESS_BOOLEAN, !o.framed);
         flag(SDL_PROP_WINDOW_CREATE_TRANSPARENT_BOOLEAN, !o.framed);
         float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
-        if (const auto upon = windows_.find(o.beside); upon != windows_.end()) {
+        if (const auto upon = windows_.find(o.of); upon != windows_.end() && o.as != As::window) {
             auto* const parent  = upon->second.window.get();
             const auto  density = SDL_GetWindowPixelDensity(parent);
             scale = SDL_GetWindowDisplayScale(parent) / density;
             SDL_SetPointerProperty(properties, SDL_PROP_WINDOW_CREATE_PARENT_POINTER, parent);
-            flag(SDL_PROP_WINDOW_CREATE_MENU_BOOLEAN, true);
-            number(SDL_PROP_WINDOW_CREATE_X_NUMBER, std::lround(static_cast<float>(static_cast<std::int32_t>(o.x)) / density));
-            number(SDL_PROP_WINDOW_CREATE_Y_NUMBER, std::lround(static_cast<float>(static_cast<std::int32_t>(o.y)) / density));
+            if (o.as == As::modal) flag(SDL_PROP_WINDOW_CREATE_MODAL_BOOLEAN, true);
+            if (beside(o.as)) {
+                flag(o.as == As::tip ? SDL_PROP_WINDOW_CREATE_TOOLTIP_BOOLEAN : SDL_PROP_WINDOW_CREATE_MENU_BOOLEAN, true);
+                flag(SDL_PROP_WINDOW_CREATE_FOCUSABLE_BOOLEAN, o.as == As::menu);
+                number(SDL_PROP_WINDOW_CREATE_X_NUMBER, std::lround(static_cast<float>(static_cast<std::int32_t>(o.x)) / density));
+                number(SDL_PROP_WINDOW_CREATE_Y_NUMBER, std::lround(static_cast<float>(static_cast<std::int32_t>(o.y)) / density));
+            }
         }
         if (!(scale > 0)) scale = 1;
         number(SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, std::max(1l, std::lround(static_cast<float>(o.width) * scale)));
@@ -351,13 +357,13 @@ private:
             flag(SDL_PROP_WINDOW_CREATE_TRANSPARENT_BOOLEAN, false);
             w.window.reset(SDL_CreateWindowWithProperties(properties));
         }
-        if (!w.window && o.beside != 0) {        // or that has no menus: a window by itself, where the menu would be
+        if (!w.window && beside(o.as)) {         // or that has no menus: a window by itself, where the menu would be
             int x = 0, y = 0;
-            if (const auto upon = windows_.find(o.beside); upon != windows_.end()) SDL_GetWindowPosition(upon->second.window.get(), &x, &y);
+            if (const auto upon = windows_.find(o.of); upon != windows_.end()) SDL_GetWindowPosition(upon->second.window.get(), &x, &y);
             number(SDL_PROP_WINDOW_CREATE_X_NUMBER, x + SDL_GetNumberProperty(properties, SDL_PROP_WINDOW_CREATE_X_NUMBER, 0));
             number(SDL_PROP_WINDOW_CREATE_Y_NUMBER, y + SDL_GetNumberProperty(properties, SDL_PROP_WINDOW_CREATE_Y_NUMBER, 0));
             SDL_ClearProperty(properties, SDL_PROP_WINDOW_CREATE_PARENT_POINTER);
-            flag(SDL_PROP_WINDOW_CREATE_MENU_BOOLEAN, false);
+            for (const auto* menu : {SDL_PROP_WINDOW_CREATE_MENU_BOOLEAN, SDL_PROP_WINDOW_CREATE_TOOLTIP_BOOLEAN}) flag(menu, false);
             w.window.reset(SDL_CreateWindowWithProperties(properties));
         }
         SDL_DestroyProperties(properties);
@@ -374,11 +380,11 @@ private:
 
     void does(const Shut& s) { goes(s.display, "it was shut"); }
 
-    // One goes, and what lies beside it before it. The window itself goes when nothing of SDL's is at work upon it.
+    // One goes, and what is of it before it. The window itself goes when nothing of SDL's is at work upon it.
     void goes(std::uint32_t id, std::string_view reason) {
         std::vector<std::uint32_t> upon;
         for (const auto& [other, w] : windows_)
-            if (w.beside == id) upon.push_back(other);
+            if (w.of == id) upon.push_back(other);
         for (const auto other : upon) goes(other, reason);
         auto node = windows_.extract(id);
         if (!node) return;
@@ -395,7 +401,7 @@ private:
     void dismiss(std::set<std::uint32_t> stays, std::string_view reason) {
         std::vector<std::uint32_t> go;
         for (const auto& [id, w] : windows_)
-            if (w.beside != 0 && !stays.contains(id)) go.push_back(id);
+            if (beside(w.as) && !stays.contains(id)) go.push_back(id);
         for (const auto id : go) goes(id, reason);
     }
 
@@ -426,13 +432,40 @@ private:
         if (f & SDL_WINDOW_FULLSCREEN) flags |= is::whole_screen;
         if (f & SDL_WINDOW_MINIMIZED) flags |= is::put_away;
         if (w.fresh || !(f & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED))) flags |= is::seen;
-        if (std::exchange(w.flags, flags) == flags) return;
-        talk_->say(display::State{w.id, flags});
+        auto state = room_of(w);
+        state.display = w.id, state.flags = flags;
+        const auto same = [&](auto... each) { return ((w.stands.*each == state.*each) && ...); };
+        using S = display::State;
+        if (same(&S::display, &S::flags, &S::room_x, &S::room_y, &S::room_width, &S::room_height)) return;
+        w.stands = state;
+        talk_->say(state);
         if (w.waits && flags & is::seen) draw(w);
     }
 
+    // What of its screen others may lie on, from its own top left in its pixels; without a size where windows are not told where they are.
+    display::State room_of(const Window& w) {
+        display::State none, state;
+        const char*    system = SDL_GetCurrentVideoDriver();
+        if (!system || std::string_view(system) == "wayland") return none;
+        int x = 0, y = 0;
+        for (const auto* on = &w; on;) {    // what lies beside another says its place upon it
+            int left = 0, top = 0;
+            if (!SDL_GetWindowPosition(on->window.get(), &left, &top)) return none;
+            x += left, y += top;
+            const auto other = beside(on->as) && SDL_GetWindowParent(on->window.get()) ? windows_.find(on->of) : windows_.end();
+            on = other == windows_.end() ? nullptr : &other->second;
+        }
+        const auto monitor = SDL_GetDisplayForWindow(w.window.get());
+        SDL_Rect   all{};
+        const bool whole = (SDL_GetWindowFlags(w.window.get()) & SDL_WINDOW_FULLSCREEN) != 0;
+        if (!(whole ? SDL_GetDisplayBounds(monitor, &all) : SDL_GetDisplayUsableBounds(monitor, &all)) || all.w <= 0 || all.h <= 0) return none;
+        const auto pixels = [density = SDL_GetWindowPixelDensity(w.window.get())](int n) { return static_cast<std::uint32_t>(static_cast<std::int32_t>(std::lround(static_cast<float>(n) * density))); };
+        state.room_x = pixels(all.x - x), state.room_y = pixels(all.y - y), state.room_width = pixels(all.w), state.room_height = pixels(all.h);
+        return state;
+    }
+
     void draw(Window& w) {
-        if (!(w.flags & is::seen) || w.fresh) return;
+        if (!(w.stands.flags & is::seen) || w.fresh) return;
         auto* const r = w.renderer.get();
         SDL_SetRenderDrawColor(r, 0, 0, 0, w.framed ? 255 : 0);
         SDL_RenderClear(r);
@@ -682,7 +715,7 @@ private:
         switch (e.type) {
             case SDL_EVENT_QUIT:    // a system that ends a program, and not one of its windows
                 for (const auto& [id, w] : windows_)
-                    if (w.beside == 0) talk_->say(Asked{id});
+                    if (!beside(w.as)) talk_->say(Asked{id});
                 break;
             case SDL_EVENT_KEY_DOWN:
             case SDL_EVENT_KEY_UP:
@@ -793,7 +826,7 @@ private:
         for (auto id = w.id; id != 0;) {
             stays.insert(id);
             const auto at = windows_.find(id);
-            id = at == windows_.end() ? 0 : at->second.beside;
+            id = at == windows_.end() ? 0 : at->second.of;
         }
         dismiss(std::move(stays), "a person pressed elsewhere");
     }
