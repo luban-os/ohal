@@ -86,8 +86,8 @@ std::expected<std::shared_ptr<void>, std::string> Headless::open(Direction direc
         std::vector<std::byte> piece(frames * format.frame_bytes());
         for (auto next = std::chrono::steady_clock::now(); !over.stop_requested();) {
             if (direction == Direction::output) {
+                const std::lock_guard held{state->mutex};    // what was taken is heard at once: nobody finds a time between the two
                 moves->play(piece, 0);
-                const std::lock_guard held{state->mutex};
                 state->played.insert(state->played.end(), piece.begin(), piece.end());
                 if (const auto most = std::size_t{state->options.keeps} * format.frame_bytes(); state->played.size() > most)
                     state->played.erase(state->played.begin(), state->played.end() - static_cast<std::ptrdiff_t>(most));
