@@ -239,10 +239,14 @@ UTest Windows__TheClipboardIsCarriedBothWays{"Windows.TheClipboardIsCarriedBothW
         SDL_Event other{};
         other.clipboard.type = SDL_EVENT_CLIPBOARD_UPDATE;
         SDL_PushEvent(&other);
-        const auto offer = until<Offer>(c, [](const Offer& o) { return o.place == Place::clipboard && !o.types.empty(); });
-        offered = offer.has_value();
-        if (offer) c.send(Ask{offer->number, "text/plain;charset=utf-8"});
-        given = until<Give>(c, [](const Give&) { return true; });
+        // The system may say it more than once, and each time it is another offer: what was asked of the one before is not there.
+        for (const auto end = std::chrono::steady_clock::now() + 10s; !(given && given->there) && std::chrono::steady_clock::now() < end;) {
+            const auto said = c.user->wait(50ms);
+            if (const auto* const o = said ? std::get_if<Offer>(&*said) : nullptr; o && o->place == Place::clipboard && !o->types.empty()) {
+                offered = true;
+                c.send(Ask{o->number, "text/plain;charset=utf-8"});
+            } else if (const auto* const g = said ? std::get_if<Give>(&*said) : nullptr) given = *g;
+        }
     });
     expect(pasted == "ours") << pasted;
     expect((offered && given && given->there && given->bytes == 6u));
