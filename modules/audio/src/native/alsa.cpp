@@ -4,7 +4,9 @@ module;
 #ifdef __linux__
 #include <cerrno>
 #include <cstring>
+#include <ctime>
 #include <fcntl.h>
+#include <poll.h>
 #include <sound/asound.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -33,6 +35,11 @@ public:
         int r;
         do r = ::ioctl(fd_, request, about); while (r < 0 && errno == EINTR);
         return r < 0 ? errno : 0;
+    }
+    // Until there is room, or sound; or a while has passed.
+    void waits() const {
+        pollfd one{fd_, POLLIN | POLLOUT, 0};
+        ::poll(&one, 1, 200);
     }
 
 private:
@@ -80,7 +87,7 @@ std::string node(int card, int device, bool records) { return std::format("/dev/
 
 // A device in the form nearest to what most sound is made in; or the error it has.
 std::expected<Taken, int> takes(int card, int device, bool records) {
-    // Without waiting, for it may be another's; what follows waits for the sound.
+    // Without waiting, for it may be another's.
     Descriptor opened{::open(node(card, device, records).c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC)};
     if (!opened) return std::unexpected(errno);
     Form form;
@@ -111,7 +118,15 @@ std::expected<Taken, int> takes(int card, int device, bool records) {
     for (const unsigned most : {3u, 4u, 8u})
         if (choose(std::array{0}, [&](Form& f, int) { f.within(SNDRV_PCM_HW_PARAM_PERIODS, 2, most); })) break;
     if (const int error = form.is(opened)) return std::unexpected(error);
-    const auto period = form.range(SNDRV_PCM_HW_PARAM_PERIOD_SIZE).first;
+    const auto period = form.range(SNDRV_PCM_HW_PARAM_PERIOD_SIZE).first, room = form.range(SNDRV_PCM_HW_PARAM_BUFFER_SIZE).first;
+    // It begins to play when two periods are there, and stands still when none is.
+    snd_pcm_sw_params how{};
+    how.period_step = 1, how.avail_min = period, how.xfer_align = 1;
+    how.start_threshold = records ? 1 : std::min(2 * period, room), how.stop_threshold = room;
+    how.boundary = room;
+    while (how.boundary <= std::numeric_limits<long>::max() / 2 - room) how.boundary *= 2;
+    if (const int error = opened.asks(SNDRV_PCM_IOCTL_SW_PARAMS, &how)) return std::unexpected(error);
+    if (const int error = opened.asks(SNDRV_PCM_IOCTL_PREPARE, nullptr)) return std::unexpected(error);
     if (period == 0 || period > *rate) return std::unexpected(EINVAL);
     return Taken{std::move(opened), *format, *rate, *channels, period};
 }
@@ -128,14 +143,12 @@ private:
     void plays(std::stop_token over) {
         std::vector<float>     sound(std::size_t{t_.period} * t_.channels);
         std::vector<std::byte> frames(sound.size() * width());
-        // One period of silence first, so that there is one to be played while the next is made.
-        bool begins = true;
-        while (!over.stop_requested()) {
+        // One period of silence first, and where it stood still, so that there is one to be played while the next is made.
+        for (bool begins = true; !over.stop_requested();) {
             if (begins) std::ranges::fill(sound, 0.f);
             else mixer_->play(sound, delay());
             written(sound, frames);
-            snd_xferi moved{.result = 0, .buf = frames.data(), .frames = t_.period};
-            const int error = moves(SNDRV_PCM_IOCTL_WRITEI_FRAMES, moved);
+            const int error = moves(over, SNDRV_PCM_IOCTL_WRITEI_FRAMES, frames);
             if (error > 0) return mixer_->fails(std::format("the sound device ended it: {}", std::strerror(error)));
             begins = error < 0;
         }
@@ -144,20 +157,24 @@ private:
         std::vector<float>     sound(std::size_t{t_.period} * t_.channels);
         std::vector<std::byte> frames(sound.size() * width());
         while (!over.stop_requested()) {
-            snd_xferi moved{.result = 0, .buf = frames.data(), .frames = t_.period};
-            const int error = moves(SNDRV_PCM_IOCTL_READI_FRAMES, moved);
+            const int error = moves(over, SNDRV_PCM_IOCTL_READI_FRAMES, frames);
             if (error > 0) return mixer_->fails(std::format("the sound device ended it: {}", std::strerror(error)));
-            if (error < 0 || moved.result <= 0) continue;
-            read(std::span(frames).first(static_cast<std::size_t>(moved.result) * t_.channels * width()), sound);
-            mixer_->recorded(std::span(sound).first(static_cast<std::size_t>(moved.result) * t_.channels), delay());
+            if (error < 0 || over.stop_requested()) continue;
+            read(frames, sound);
+            mixer_->recorded(sound, delay());
         }
     }
-    // 0; or -1 where it stood still and goes on from here; or the error that ends it.
-    int moves(unsigned long request, snd_xferi& moved) {
-        const int error = t_.device.asks(request, &moved);
-        if (error == 0) return 0;
-        if (error == EPIPE || error == ESTRPIPE) return t_.device.asks(SNDRV_PCM_IOCTL_PREPARE, nullptr) == 0 ? -1 : error;
-        return error;
+    // All of a period; 0, or -1 where it stood still and goes on from here, or the error that ends it.
+    int moves(const std::stop_token& over, unsigned long request, std::span<std::byte> frames) {
+        for (snd_pcm_uframes_t done = 0; done < t_.period && !over.stop_requested();) {
+            snd_xferi part{.result = 0, .buf = frames.data() + done * t_.channels * width(), .frames = t_.period - done};
+            const int error = t_.device.asks(request, &part);
+            if (error == EPIPE || error == ESTRPIPE) return t_.device.asks(SNDRV_PCM_IOCTL_PREPARE, nullptr) == 0 ? -1 : error;
+            if (error != 0 && error != EAGAIN) return error;
+            if (part.result > 0) done += static_cast<snd_pcm_uframes_t>(part.result);
+            if (done < t_.period) t_.device.waits();
+        }
+        return 0;
     }
     std::uint32_t delay() const {
         snd_pcm_sframes_t frames = 0;
@@ -224,7 +241,7 @@ public:
         const auto at = places_.find(id);
         if (at == places_.end()) return std::unexpected("there is no such endpoint");
         auto runs = runs_[id].lock();
-        if (!runs) {
+        if (!runs || runs->mixer()->failed()) {
             auto taken = takes(at->second.card, at->second.device, at->second.records);
             if (!taken) return std::unexpected(taken.error() == EBUSY ? "another program has the sound device" : std::format("the sound device cannot be opened: {}", std::strerror(taken.error())));
             runs_[id] = runs = std::make_shared<Runs>(*std::move(taken), at->second.records);
@@ -247,7 +264,13 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Backend> by_devices() { return ::access("/dev/snd", X_OK) == 0 ? std::make_unique<Alsa>() : nullptr; }
+// The directory is there where the kernel could have sound; a card, where it does.
+std::unique_ptr<Backend> by_devices() {
+    std::error_code none;
+    for (const auto& one : std::filesystem::directory_iterator{"/dev/snd", none})
+        if (one.path().filename().string().starts_with("controlC")) return std::make_unique<Alsa>();
+    return nullptr;
+}
 
 #else
 

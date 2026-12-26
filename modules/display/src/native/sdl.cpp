@@ -722,7 +722,7 @@ private:
             case SDL_EVENT_MOUSE_BUTTON_UP:
                 if (auto* const w = comes_over(e.button.windowID, time)) {
                     constexpr std::array<std::uint16_t, 6> kButtons{0, ev::left, ev::middle, ev::right, ev::side, ev::extra};
-                    const auto code = e.button.button < kButtons.size() ? kButtons[e.button.button] : 0;
+                    const auto code = e.button.button < kButtons.size() ? kButtons[e.button.button] : std::uint16_t{0};
                     if (e.button.down) presses(*w);
                     auto events = SDL_GetWindowRelativeMouseMode(w->window.get()) ? std::vector<Event>{} : at(place(*w, e.button.x, e.button.y));
                     if (code) events.push_back({ev::key, code, e.button.down ? 1 : 0});
@@ -833,9 +833,10 @@ private:
                 all.keys.push_back(Event{code, level, static_cast<std::int32_t>(key)}.packed());
             }
         }
-        for (const auto part : all.keys | std::views::chunk(400)) {
-            talk_->say(input::Layout{all.name, all.first, {part.begin(), part.end()}});
-            all.first = false;
+        for (std::span<const std::uint64_t> left{all.keys}; !left.empty();) {
+            const auto part = left.first(std::min<std::size_t>(left.size(), 400));    // what one message holds
+            talk_->say(input::Layout{all.name, std::exchange(all.first, false), {part.begin(), part.end()}});
+            left = left.subspan(part.size());
         }
     }
 

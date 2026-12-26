@@ -130,7 +130,11 @@ public:
             if (e.type == input::ev::key) e.value ? void(at->second.held.insert(e.code)) : void(at->second.held.erase(e.code));
             packed.push_back(e.packed());
         }
-        for (const auto part : packed | std::views::chunk(400)) say(Report{device, when, {part.begin(), part.end()}}, {});
+        for (std::span<const std::uint64_t> left{packed}; !left.empty();) {
+            const auto part = left.first(std::min<std::size_t>(left.size(), 400));    // what one message holds
+            say(Report{device, when, {part.begin(), part.end()}}, {});
+            left = left.subspan(part.size());
+        }
     }
 
     void over(std::uint32_t device, std::uint32_t display, std::uint64_t when) override {

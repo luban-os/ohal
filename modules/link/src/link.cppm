@@ -124,8 +124,9 @@ struct Provider {
 };
 
 // The provider the variable names, or the program `name` beside this one or on PATH, started with a connection as its input
-// and `words`; or, where the variable says `local:<path>`, whoever listens there (openhal §3.5).
-std::expected<Provider, std::string> reach(std::string_view variable, std::string_view name, std::span<const std::string> words = {});
+// and `words`; or, where the variable says `local:<path>`, whoever listens there (openhal §3.5). `named`, where it says
+// anything, is what the variable would.
+std::expected<Provider, std::string> reach(std::string_view variable, std::string_view name, std::span<const std::string> words = {}, std::string named = {});
 // One of a connection's ends at the path `at`; the error says that nobody is there.
 std::expected<std::shared_ptr<End>, std::string> meet(std::string_view at);
 // The same of bytes that flow, for whoever listens there with words of another kind: a connection of openkal's, the caller's.
@@ -291,14 +292,13 @@ std::expected<Held, std::string> dial(std::string_view path) {
     return connects(path, 0).transform([](kal_conn c) { return Held{kal_handle{kal::kind::conn, c.h}}; });
 }
 
-std::expected<Provider, std::string> reach(std::string_view variable, std::string_view name, std::span<const std::string> words) {
+std::expected<Provider, std::string> reach(std::string_view variable, std::string_view name, std::span<const std::string> words, std::string named) {
     constexpr std::string_view kAtAName = "local:";
-    std::filesystem::path program;
-    if (const auto* named = std::getenv(std::string(variable).c_str()); named && *named) {
-        if (std::string_view{named}.starts_with(kAtAName))
-            return meet(std::string_view{named}.substr(kAtAName.size())).transform([](auto end) { return Provider{std::move(end), nullptr}; });
-        program = named;
-    }
+    if (named.empty())
+        if (const auto* said = std::getenv(std::string(variable).c_str())) named = said;
+    if (named.starts_with(kAtAName))
+        return meet(std::string_view{named}.substr(kAtAName.size())).transform([](auto end) { return Provider{std::move(end), nullptr}; });
+    std::filesystem::path program = named;
     const std::array<std::string, 2> names{std::string(name), std::format("{}.exe", name)};
     std::error_code ignored;
     if (const auto image = os::env::image(); image && program.empty())

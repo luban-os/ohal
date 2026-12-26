@@ -14,6 +14,8 @@ public:
     const std::vector<std::string>& parts() const { return hello_.parts; }
     bool does(std::string_view part) const { return std::ranges::contains(hello_.parts, part); }
     bool over() const { return inbox_->over(); }
+    // Ends the conversation: whoever waits is let go.
+    void end() { provider_.end->shut(); }
     // False when the provider is gone. The handles stay the caller's.
     bool post(std::span<const std::byte> message, std::span<const link::Held> handles = {}) { return provider_.end->send(message, handles); }
 

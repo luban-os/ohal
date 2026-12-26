@@ -44,7 +44,9 @@ public:
     // The sum of all, within -1 and 1; `delay` in the endpoint's frames, as of `Moves`.
     void play(std::span<float> into, std::uint32_t delay);
     void recorded(std::span<const float> from, std::uint32_t delay);
+    // For all there are, and for those that still come.
     void fails(const std::string& reason);
+    bool failed();
 
 private:
     struct Voice {
@@ -58,6 +60,7 @@ private:
     std::uint32_t                     rate_, channels_;
     std::mutex                        mutex_;
     std::list<std::unique_ptr<Voice>> voices_;
+    std::optional<std::string>        failed_;
 };
 
 }  // namespace openhal::audio
@@ -205,6 +208,7 @@ std::shared_ptr<void> Mixer::add(const std::shared_ptr<Mixer>& mixer, const Form
     auto* const one = voice.get();
     {
         const std::lock_guard held{mixer->mutex_};
+        if (mixer->failed_) one->moves->fails(*mixer->failed_);
         mixer->voices_.push_back(std::move(voice));
     }
     return std::shared_ptr<void>(one, [mixer](void* gone) {
@@ -256,7 +260,13 @@ void Mixer::recorded(std::span<const float> from, std::uint32_t delay) {
 
 void Mixer::fails(const std::string& reason) {
     const std::lock_guard held{mutex_};
+    if (!failed_) failed_ = reason;
     for (const auto& v : voices_) v->moves->fails(reason);
+}
+
+bool Mixer::failed() {
+    const std::lock_guard held{mutex_};
+    return failed_.has_value();
 }
 
 }  // namespace openhal::audio

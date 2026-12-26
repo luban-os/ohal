@@ -11,10 +11,10 @@ module;
 
 module openhal.display.evdev;
 
-#ifdef __linux__
-
 import std;
 import openhal.link.talk;
+
+#ifdef __linux__
 
 namespace openhal::display {
 
@@ -99,7 +99,7 @@ std::optional<Hands::Device> Hands::opened(const std::string& path) {
     if (d.can.kinds == 0 && types.has(EV_KEY)) d.can.kinds = input::kind::keyboard;
     if (d.can.kinds == 0) return std::nullopt;
     if (fingers && !direct && keys.has(BTN_TOOL_FINGER)) d.pad.emplace(), d.can.kinds = input::kind::pointer;
-    d.fine_wheel = rel.has(REL_WHEEL_HI_RES);
+    d.fine_wheel = rel.has(ev::rel_wheel_hi);
 
     for (std::uint16_t code = 0; code < ABS_CNT; ++code) {
         input_absinfo is{};

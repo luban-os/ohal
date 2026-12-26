@@ -140,6 +140,10 @@ UTest Mix__StreamsAreHeardTogether{"Mix.StreamsAreHeardTogether", tag{"audio"}, 
     expect(std::ranges::all_of(piece, [](float v) { return v == 1.f; }));
     mixer->fails("gone");
     expect(loud->failed == "gone" && !low->failed);
+    // Who comes after that is told as well.
+    const auto late = plays({}, {48000, 2, Sample::float32});
+    b = Mixer::add(mixer, late->format, late);
+    expect(mixer->failed() && late->failed == "gone");
     // What is no number is silence.
     a.reset(), b.reset();
     const auto odd = plays(std::vector<float>(960, std::numeric_limits<float>::quiet_NaN()), {48000, 2, Sample::float32});

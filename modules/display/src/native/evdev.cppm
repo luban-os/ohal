@@ -8,10 +8,10 @@ module;
 
 export module openhal.display.evdev;
 
-#ifdef __linux__
-
 import std;
 export import openhal.display.provider;
+
+#ifdef __linux__
 
 export namespace openhal::display {
 
