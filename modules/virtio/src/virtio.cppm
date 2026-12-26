@@ -1,7 +1,7 @@
 // openhal.virtio: openhal's devices as a guest kernel drives them, virtio over mmio (virtio 1.2, the
 // split queue). Everything the guest writes is untrusted: a queue is followed only as far as it lies
 // wholly in the guest's memory, and one that cannot be followed stops the device until the guest resets
-// it (openhal 0.6 §9.12).
+// it (openhal §9.12).
 export module openhal.virtio;
 
 import std;
@@ -163,7 +163,7 @@ private:
     bool                               open_ { false };
 };
 
-// A device whose requests are another's to answer (openhal 0.6 §9.14): each is copied out of the guest's
+// A device whose requests are another's to answer (openhal §9.14): each is copied out of the guest's
 // memory, submitted with no lock held, and finished when that is told, from any context. The one that
 // answers never touches the guest's memory, and what is answered after a reset, a detach, or the guest
 // taking the queue down is dropped. The requests not yet answered are bounded: a guest that offers more
@@ -220,7 +220,7 @@ private:
     static constexpr std::size_t          kHeldAtMost = 32u << 20;
 };
 
-// A directory shared as virtio-fs: every request is a file service's to answer (openhal 0.6 §9.14).
+// A directory shared as virtio-fs: every request is a file service's to answer (openhal §9.14).
 class Share final : public Submitting {
 public:
     // `tag` is what the guest mounts it by, at most 36 bytes.

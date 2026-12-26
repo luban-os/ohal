@@ -1,4 +1,4 @@
-// openhal.virtio.gpu: a display as virtio-gpu in two dimensions (virtio 1.2 §5.7; openhal 0.6 §9.18): one
+// openhal.virtio.gpu: a display as virtio-gpu in two dimensions (virtio 1.2 §5.7; openhal §9.18): one
 // screen. The guest keeps pictures, which the device holds in one order of bytes whatever the guest's, fills
 // them from its memory and says which of them the screen shows. What the guest names is looked up and what it
 // asks to be held is bounded.

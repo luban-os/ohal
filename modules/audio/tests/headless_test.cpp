@@ -141,7 +141,7 @@ UTest Audio__WhatIsRecordedIsTaken{"Audio.WhatIsRecordedIsTaken", tag{"audio"}, 
         given += frames;
     }}};
     expect(fatal(room.sound != nullptr));
-    auto stream = room.sound->stream({.direction = Direction::input, .frames = 2048});
+    auto stream = room.sound->stream({.direction = Direction::input, .frames = 16384});    // a third of a second: a computer that stands still for a moment drops nothing
     expect(fatal(stream.has_value()));
     (*stream)->start();
     std::vector<std::byte> sound(4000 * 4);

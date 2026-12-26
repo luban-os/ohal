@@ -1,4 +1,4 @@
-# openhal.display: displays, windows and input, given over a connection (openhal 0.7 §6). The library is the conversation and
+# openhal.display: displays, windows and input, given over a connection (openhal §6). The library is the conversation and
 # the displays in memory, over openkal alone; the program `openhal-display` has the system's: windows, or a screen of its own.
 [package]
 namespace   = "openhal"

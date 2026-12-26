@@ -1,4 +1,4 @@
-# openhal.disk: disks a block device is given, and how they are kept (openhal 0.7 §9.15): the ways a disk lies in a file as a
+# openhal.disk: disks a block device is given, and how they are kept (openhal §9.15): the ways a disk lies in a file as a
 # table, raw and qcow2 so far, and what is done with disks whichever way that is. Over openkal alone.
 [package]
 namespace   = "openhal"

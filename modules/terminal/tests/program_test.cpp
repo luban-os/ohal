@@ -1,5 +1,5 @@
 // The program openhal-terminal on a router of XBus: its program on a terminal that is left and joined
-// again (openhal 0.6 §10), over openbus. The programs on the terminals are copies of this one (mtest's
+// again (openhal §10), over openbus. The programs on the terminals are copies of this one (mtest's
 // children), so they are the same on every system. Skipped where no program can be put on a terminal.
 import std;
 import mcpplibs.mtest;

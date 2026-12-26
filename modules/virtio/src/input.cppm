@@ -1,5 +1,5 @@
 // openhal.virtio.input: a keyboard, an absolute pointer or a touch screen as virtio-input (virtio 1.2 §5.8;
-// openhal 0.6 §9.17). The guest asks what it is through the configuration space; events are given to it by
+// openhal §9.17). The guest asks what it is through the configuration space; events are given to it by
 // the report, all of one report or none.
 export module openhal.virtio.input;
 

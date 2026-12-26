@@ -1,4 +1,4 @@
-# openhal.cpu: the processors of a machine, given over a connection (openhal 0.6 §8, §9). One package for every
+# openhal.cpu: the processors of a machine, given over a connection (openhal §8, §9). One package for every
 # system: the conversation with whoever runs the machine and what hypervisors lack are portable (src/*.cppm); the
 # hypervisor is one unit beneath src/native/, chosen here, and the only place that reads a system header. The program
 # `openhal-cpu` is that hypervisor's provider, started with the connection as its input.

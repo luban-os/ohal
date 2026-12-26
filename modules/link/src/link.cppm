@@ -42,7 +42,8 @@ public:
     // The file is not kept. `writes` is false for a side that only looks.
     static std::expected<std::shared_ptr<Shared>, std::string> map(const Held& file, std::uint64_t bytes, bool writes = true);
     // The file is kept and nothing is mapped: `read` alone tells what is in it. Who maps a file is ended by the system where the other
-    // side makes it shorter, and one whom several depend upon is not to be.
+    // side makes it shorter, and one whom several depend upon is not to be. Memory that cannot be read so has the length it was given
+    // first for good (macOS), and is mapped.
     static std::expected<std::shared_ptr<Shared>, std::string> keep(Held file, std::uint64_t bytes);
     // Neither kept nor mapped: that it is as long as was said is all that is known here.
     static std::expected<std::shared_ptr<Shared>, std::string> known(const Held& file, std::uint64_t bytes);
@@ -185,10 +186,28 @@ bool as_long_as(kal_file file, std::uint64_t bytes) {
     return file.h && bytes != 0 && kal_fs_file_info(file, kal::fs::field::size, &info) == kal_ok && info.size >= bytes;
 }
 constexpr std::string_view kShorter = "the memory file is shorter than was said";
+
+bool can_be_read(kal_file file) {
+    std::byte one{};
+    return kal_fs_read_at(file, &one, 1, 0) == 1;
+}
+constexpr auto kAnonymous = (kal::fs::open::anonymous | kal::fs::open::read | kal::fs::open::write).bits;
+// Whether this system's memory without a name can be read as a file is. It is asked of memory of one's own: another's may be made to fail.
+bool memory_can_be_read() {
+    static const bool can = [] {
+        kal_file file{};
+        if (kal_fs_open(kal_dir{}, nullptr, 0, kAnonymous, &file) != kal_ok) return true;
+        const Held held{kal_handle{kal::kind::file, file.h}};
+        return kal_fs_truncate(file, Shared::unit()) != kal_ok || can_be_read(file);
+    }();
+    return can;
+}
 }  // namespace
 
 std::expected<std::shared_ptr<Shared>, std::string> Shared::keep(Held held, std::uint64_t bytes) {
-    if (!as_long_as(kal_file{held.file()}, bytes)) return std::unexpected(std::string(kShorter));
+    const kal_file file{held.file()};
+    if (!as_long_as(file, bytes)) return std::unexpected(std::string(kShorter));
+    if (!can_be_read(file)) return memory_can_be_read() ? std::unexpected("the memory file cannot be read") : map(held, bytes, false);
     return std::shared_ptr<Shared>(new Shared({}, std::move(held), bytes));
 }
 
@@ -220,8 +239,7 @@ std::expected<std::shared_ptr<Shared>, std::string> Shared::map(const Held& held
 
 std::expected<std::shared_ptr<Shared>, std::string> Shared::make(std::uint64_t bytes) {
     kal_file   file{};
-    const auto how = (kal::fs::open::anonymous | kal::fs::open::read | kal::fs::open::write).bits;
-    if (kal_fs_open(kal_dir{}, nullptr, 0, how, &file) != kal_ok) return std::unexpected("no memory file can be made");
+    if (kal_fs_open(kal_dir{}, nullptr, 0, kAnonymous, &file) != kal_ok) return std::unexpected("no memory file can be made");
     Held held{kal_handle{kal::kind::file, file.h}};
     if (kal_fs_truncate(file, bytes) != kal_ok) return std::unexpected("the memory file cannot be so long");
     auto mapped = map(held, bytes);

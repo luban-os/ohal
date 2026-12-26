@@ -1,4 +1,4 @@
-// openhal.virtio.sound: a sound device as virtio-snd (virtio 1.2 §5.14; openhal 0.6 §9.19) with one output
+// openhal.virtio.sound: a sound device as virtio-snd (virtio 1.2 §5.14; openhal §9.19) with one output
 // and one input of openhal's samples. The guest's buffers are held until the owner plays them or records into
 // them, and given back then, so the guest keeps time by the owner's clock. What the device holds is bounded.
 export module openhal.virtio.sound;

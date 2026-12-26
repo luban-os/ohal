@@ -329,15 +329,20 @@ UTest Display__WhatDoesNotFitEndsIt{"Display.WhatDoesNotFitEndsIt", tag{"display
 UTest Display__AMemoryThatIsMadeShorterEndsItsUserAlone{"Display.AMemoryThatIsMadeShorterEndsItsUserAlone", tag{"display"}, clause{"HAL-DISPLAY"}, [] {
     Desk one{{.lends = true, .paced = false}}, other{{.lends = true, .paced = false}};
     const auto unit = link::Shared::unit();
+    std::vector<link::Held> files;    // which nobody here maps: a system may keep one that is mapped as long as it is
     for (auto* desk : {&one, &other}) {
         expect(fatal(desk->user != nullptr));
+        kal_file file{};
+        expect(fatal(eq(kal_fs_open(kal_dir{}, nullptr, 0, (kal::fs::open::anonymous | kal::fs::open::read | kal::fs::open::write).bits, &file), 0)));
+        files.emplace_back(kal_handle{kal::kind::file, file.h});
+        expect(fatal(eq(kal_fs_truncate(file, unit), 0)));
         desk->user->say(Open{.display = kOne, .width = 32, .height = 32});
-        desk->made.push_back(*link::Shared::make(unit));
-        desk->user->say(Memory{1, unit}, std::span(&desk->made.back()->file(), 1));
+        desk->user->say(Memory{1, unit}, std::span(&files.back(), 1));
         desk->user->say(Frame{.display = kOne, .number = 1, .memory = 1, .stride = 128, .width = 32, .height = 32});
         expect(fatal(desk->next<Shown>().has_value()));
     }
-    expect(eq(kal_fs_truncate(kal_file{one.made.back()->file().file()}, 0), 0));
+    // Where memory has the length it was given first for good (macOS), nobody can do this.
+    if (kal_fs_truncate(kal_file{files.front().file()}, 0) != 0) mcpplibs::mtest::skip("a memory cannot be made shorter here");
     one.user->say(Frame{.display = kOne, .number = 2, .memory = 1, .stride = 128, .width = 32, .height = 32});
     const auto ended = one.next<Ended>();
     expect(ended && ended->reason.contains("shorter")) << (ended ? ended->reason : "");

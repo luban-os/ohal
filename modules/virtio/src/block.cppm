@@ -1,4 +1,4 @@
-// openhal.virtio.block: a disk as virtio-blk (virtio 1.2 §5.2; openhal 0.6 §9.15). A request is checked
+// openhal.virtio.block: a disk as virtio-blk (virtio 1.2 §5.2; openhal §9.15). A request is checked
 // against the disk's size and whether it is read-only before the disk hears of it, and its bytes are the
 // device's own while the disk has them.
 export module openhal.virtio.block;

@@ -1,4 +1,4 @@
-# openhal.audio: sound, played and recorded for a program over a connection (openhal 0.7 §5). The library is the conversation,
+# openhal.audio: sound, played and recorded for a program over a connection (openhal §5). The library is the conversation,
 # and sound nobody hears, over openkal alone; the program `openhal-audio` has the system's.
 [package]
 namespace   = "openhal"

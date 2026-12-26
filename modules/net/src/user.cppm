@@ -9,7 +9,7 @@
 // One thread does all of it, but for the two things openkal only waits for, opening a connection and
 // resolving a name, each on a thread of its own, at most 64 and 16 at a time. Everything held is bounded.
 // The frames given to the guest are not sent again: a card that says whether the guest had room loses none
-// (openhal 0.6 §9.16).
+// (openhal §9.16).
 export module openhal.net.user;
 
 import std;

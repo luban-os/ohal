@@ -1,4 +1,4 @@
-// openhal.virtio.net: a network card as virtio-net (virtio 1.2 §5.1; openhal 0.6 §9.16): one pair of
+// openhal.virtio.net: a network card as virtio-net (virtio 1.2 §5.1; openhal §9.16): one pair of
 // queues, a MAC address, an MTU, no offload. A frame is copied out of the guest's memory before anyone is
 // given it, and given with no lock held, so that what answers may give the guest a frame at once.
 export module openhal.virtio.net;

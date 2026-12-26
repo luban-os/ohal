@@ -1,4 +1,4 @@
-// openhal.cpu.provider: what every processors' provider shares (openhal 0.6 §9).
+// openhal.cpu.provider: what every processors' provider shares (openhal §9).
 //
 // `serve` is the conversation with whoever runs a machine: it says what can be given, takes the memory the
 // machine made, and asks the system's `Host` for the rest. `Processors` is what the processors' threads do

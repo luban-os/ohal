@@ -11,23 +11,23 @@ HAL-GRANT-WHOLE
 HAL-DEVICES
 
 # a provider and its user are the two ends of one connection: a message arrives whole with its handles, memory is mapped by
-# both, a provider is started or met, and one that is missing or silent is said to be (openhal 0.7 §3.5 to §3.12)
+# both, a provider is started or met, and one that is missing or silent is said to be (openhal §3.5 to §3.12)
 HAL-LINK
 
 # displays and input are given over a connection to a program that reaches none: every way to have them passes openhal's
-# check, a part that was not given is not there, and what does not fit ends the conversation with its reason (openhal 0.7 §6, §7)
+# check, a part that was not given is not there, and what does not fit ends the conversation with its reason (openhal §6, §7)
 HAL-DISPLAY
 
 # `openhal-display` gives windows of the system on Linux, macOS and Windows: their size, keys, text, clipboard and files are a
-# person's, and a user is told where there are none (openhal 0.7 §6)
+# person's, and a user is told where there are none (openhal §6)
 HAL-DISPLAY-WINDOWS
 
 # sound is played and recorded for a program over a connection and through a ring both map: in the order it was put, as loud as
-# it was asked, with what was lacked counted, on endpoints that come and go (openhal 0.7 §5)
+# it was asked, with what was lacked counted, on endpoints that come and go (openhal §5)
 HAL-AUDIO
 
 # `openhal-audio` has the system's sound: several streams of any form at once, on its default endpoint or a named one, and
-# recording at the pace it is recorded at; a system without sound is said to be one (openhal 0.7 §5)
+# recording at the pace it is recorded at; a system without sound is said to be one (openhal §5)
 HAL-AUDIO-SYSTEM
 
 # where a system does not share its sound device out, streams of any rate, any channels and both kinds of sample are heard
@@ -42,15 +42,15 @@ HAL-VIRTIO-DEVICES
 HAL-VIRTIO-SHARE
 
 # a disk is a virtio block device: the guest reads, writes, flushes, discards and writes zeroes; what reaches
-# beyond it or writes a read-only one is answered as an error and reaches no disk (openhal 0.6 §9.15)
+# beyond it or writes a read-only one is answered as an error and reaches no disk (openhal §9.15)
 HAL-VIRTIO-BLOCK
 
 # a network card is a virtio-net device: the guest's frames go to a function its owner gives, frames for the
-# guest are given by a call that says whether there was room (openhal 0.6 §9.16)
+# guest are given by a call that says whether there was room (openhal §9.16)
 HAL-VIRTIO-NET
 
 # a machine's disk lies in a file as it is, or in the room of what was written to it and upon others: both ways pass openhal's
-# check, hold the same after the same, and know the disk beneath by its identity (openhal 0.7 §9.15)
+# check, hold the same after the same, and know the disk beneath by its identity (openhal §9.15)
 HAL-DISK
 
 # what a flush answered with success is there after the power was lost at any later write; what cannot be written is said
@@ -69,17 +69,17 @@ HAL-VIRTIO-UNTRUSTED
 
 # a program runs on a virtual terminal that outlives whoever looks at it: joining again gives what was
 # written last, with no question to a terminal in it and after the modes that hold where it begins, and what
-# follows, the size asked, and how the program ended (openhal 0.6 §10)
+# follows, the size asked, and how the program ended (openhal §10)
 HAL-TERMINAL
 
 # a program on a terminal is given by a program of its own, openhal-terminal: offered on openbus at a path it
 # is told, it outlives its lookers and a router that ends, is left and joined again, holds back for no one
-# looker, tells the program's end with its status and ends with it (openhal 0.6 §10.7)
+# looker, tells the program's end with its status and ends with it (openhal §10.7)
 HAL-TERMINAL-PROGRAM
 
 # the parts of a machine a provider answers in software where its hypervisor has none are functions of their
 # input, as the hardware's documents say: the I/O APIC, the 8254 with port 0x61, PSCI 1.0 and an arm64 trap's
-# syndrome (openhal 0.6 §8.4, §9)
+# syndrome (openhal §8.4, §9)
 HAL-CPU-PARTS
 
 # a guest's network needs no right on the host: it answers the guest's frames itself, opens ordinary
@@ -88,14 +88,14 @@ HAL-CPU-PARTS
 HAL-NET-USER
 
 # a keyboard, a pointer or a touch screen is a virtio-input device: it says which through its configuration
-# space, and gives the guest a report of events whole or not at all (openhal 0.6 §9.17)
+# space, and gives the guest a report of events whole or not at all (openhal §9.17)
 HAL-VIRTIO-INPUT
 
 # a display is a virtio-gpu device in two dimensions, one screen of a size its owner gives and changes: the
 # guest's pictures are shown to a function its owner gives with what changed of them, the pointer apart, and what
-# is held for a guest is bounded (openhal 0.6 §9.18)
+# is held for a guest is bounded (openhal §9.18)
 HAL-VIRTIO-GPU
 
 # a sound device is a virtio-snd device with one output and one input of openhal's samples: the guest's
-# buffers are held until the owner plays them or records into them, at the pace of its clock (openhal 0.6 §9.19)
+# buffers are held until the owner plays them or records into them, at the pace of its clock (openhal §9.19)
 HAL-VIRTIO-SOUND

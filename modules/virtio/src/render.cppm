@@ -1,5 +1,5 @@
 // openhal.virtio.render: a graphics card as virtio-gpu with contexts and memory of the host's, and without a screen (virtio 1.2
-// §5.7; openhal 0.6 §9.20). A guest's program has a context, and a context a conversation with a provider of graphics cards
+// §5.7; openhal §9.20). A guest's program has a context, and a context a conversation with a provider of graphics cards
 // (openhal §11), which the program's own driver writes Vulkan's commands to: they are carried here and not looked at.
 export module openhal.virtio.render;
 
