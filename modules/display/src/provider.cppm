@@ -262,7 +262,7 @@ private:
 
     void take(const Message& message, std::vector<link::Held>& handles) {
         std::visit(Of{
-            [&](const Memory& m) { memories_.take(m, handles, backend_.copies() ? link::Memories::Use::copies : link::Memories::Use::looks); },
+            [&](const Memory& m) { backend_.copies() ? memories_.keep(m, handles) : memories_.take(m, handles, link::Memories::Use::looks); },
             [&](const Forget& f) { memories_.forget(f); },
             [&](const Frame& f) {
                 auto shown = picture(f.memory, f.offset, f.stride, f.width, f.height);

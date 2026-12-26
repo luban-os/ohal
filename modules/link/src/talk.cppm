@@ -14,16 +14,20 @@ struct Misfit { std::string reason; };
 // The memory a user gave, by its numbers. What `at` answers stays mapped for as long as it is held.
 class Memories {
 public:
-    // What the provider does with it: it looks or writes at its own time, by its address; it copies what it was told of, and may not be
-    // ended by a user who makes it shorter; or it knows how long it is, and hands it on.
-    enum class Use { looks, writes, copies, hands_on };
-    void take(const provider::Memory& memory, std::span<Held> handles, Use use);
+    // What the provider does with it: it looks or writes at its own time, by its address, or knows how long it is and hands it on.
+    enum class Use { looks, writes, hands_on };
+    void take(const provider::Memory& memory, std::span<const Held> handles, Use use);
+    // Its file is kept and read. One several depend upon does so: a user who makes a mapped file shorter ends who looks at it.
+    void keep(const provider::Memory& memory, std::span<Held> handles);
     void forget(const provider::Forget& forget);
     std::shared_ptr<Shared> at(std::uint32_t memory) const;
 
 private:
     static constexpr std::uint64_t kMostBytes = 8ull << 30;
     static constexpr std::size_t   kMost = 1024;
+    void fits(const provider::Memory& memory, std::size_t handles) const;
+    void adds(const provider::Memory& memory, std::expected<std::shared_ptr<Shared>, std::string> taken);
+
     std::map<std::uint32_t, std::shared_ptr<Shared>> all_;
     std::uint64_t                                    total_ { 0 };
 };
@@ -51,19 +55,27 @@ module :private;
 
 namespace openhal::link {
 
-void Memories::take(const provider::Memory& memory, std::span<Held> handles, Use use) {
+void Memories::fits(const provider::Memory& memory, std::size_t handles) const {
     if (memory.memory == 0 || all_.contains(memory.memory)) throw Misfit{std::format("a memory cannot have the number {}", memory.memory)};
     if (memory.bytes == 0 || memory.bytes % Shared::unit() != 0 || memory.bytes > kMostBytes - total_ || all_.size() >= kMost)
         throw Misfit{std::format("a memory cannot be {} bytes long", memory.bytes)};
-    if (handles.size() != 1) throw Misfit{"a memory came without its file"};
-    auto taken = [&]() -> std::expected<std::shared_ptr<Shared>, std::string> {
-        if (use == Use::copies) return Shared::keep(std::move(handles[0]), memory.bytes);
-        if (use == Use::hands_on) return Shared::known(handles[0], memory.bytes);
-        return Shared::map(handles[0], memory.bytes, use == Use::writes);
-    }();
+    if (handles != 1) throw Misfit{"a memory came without its file"};
+}
+
+void Memories::adds(const provider::Memory& memory, std::expected<std::shared_ptr<Shared>, std::string> taken) {
     if (!taken) throw Misfit{taken.error()};
     total_ += memory.bytes;
     all_.emplace(memory.memory, *std::move(taken));
+}
+
+void Memories::take(const provider::Memory& memory, std::span<const Held> handles, Use use) {
+    fits(memory, handles.size());
+    adds(memory, use == Use::hands_on ? Shared::known(handles[0], memory.bytes) : Shared::map(handles[0], memory.bytes, use == Use::writes));
+}
+
+void Memories::keep(const provider::Memory& memory, std::span<Held> handles) {
+    fits(memory, handles.size());
+    adds(memory, Shared::keep(std::move(handles[0]), memory.bytes));
 }
 
 void Memories::forget(const provider::Forget& forget) {
