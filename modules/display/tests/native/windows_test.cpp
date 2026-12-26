@@ -215,7 +215,8 @@ UTest Windows__TheClipboardIsCarriedBothWays{"Windows.TheClipboardIsCarriedBothW
         c.send(Offer{.place = Place::clipboard, .number = 9, .types = {"text/plain;charset=utf-8"}});
         std::atomic<bool> done{false};
         std::jthread pastes{[&] {
-            for (int i = 0; i < 200 && pasted.empty(); ++i) {
+            // Until then the clipboard may hold what somebody copied before.
+            for (int i = 0; i < 200 && pasted != "ours"; ++i) {
                 there([&] {
                     std::size_t size = 0;
                     if (void* const data = SDL_GetClipboardData("text/plain;charset=utf-8", &size)) pasted.assign(static_cast<const char*>(data), size), SDL_free(data);
