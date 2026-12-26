@@ -15,10 +15,11 @@ kind = "bin"
 main = "src/main.cpp"
 required_features = ["program"]
 
-# The system's own sound: a sound server's and the kernel's devices, and Core Audio and WASAPI by SDL. A program that only talks to a
-# provider, or has sound in memory, takes neither (`default-features = false`); one for a machine takes `program` alone.
+# The system's own sound. `program`: a sound server's and the kernel's devices, which is all of it on Linux and in a machine. `sdl`: Core
+# Audio and WASAPI, without which there is none on macOS and Windows. A program that only talks to a provider, or has sound in memory,
+# takes neither (`default-features = false`).
 [features]
-default = ["program", "sdl"]
+default = ["program"]
 program = { sources = ["src/system.cppm", "src/native/native.cppm", "src/native/alsa.cpp", "src/native/program.cpp"] }
 sdl     = { implies = ["program"], sources = ["src/native/sdl.cpp"], defines = ["OPENHAL_AUDIO_SDL"] }
 
@@ -46,5 +47,6 @@ mcpplibs.mtest = "0.11.6"
 openhal.client = { path = "../client" }
 
 [test]
+features = ["sdl"]
 programs = "directory"
 discover = ["tests/*.cpp"]

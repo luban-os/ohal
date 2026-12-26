@@ -18,7 +18,8 @@ OPENHAL_AUDIO=<path of openhal-audio> some-program    # what it plays is heard h
 
 - **No message crosses for sound that flows.** It lies in a ring both sides map, and a program sleeps until it has room.
 - **Recording is a part of its own** (`--parts=play`): one that was not given it hears nothing.
-- `program` and `sdl` are features; a program that talks to another's sound takes neither (`default-features = false`).
+- `program` and `sdl` are features. `openhal-audio` for macOS or Windows is built with `--features sdl`; on Linux it needs no library. A
+  program that talks to another's sound takes neither (`default-features = false`).
 
 `mcpp test -p audio` runs its cases with endpoints that are pretended. `OPENHAL_TEST_SOUND=system` takes the system's, and
 `devices` the kernel's: silence is played there, and what is recorded is looked at by nobody. More:

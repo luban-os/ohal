@@ -8,7 +8,7 @@ import openhal.audio.server;
 namespace openhal::audio {
 
 #ifndef OPENHAL_AUDIO_SDL
-Had by_sdl(bool) { return std::unexpected("this program was built without the system's sound"); }
+Had by_sdl(bool) { return std::unexpected("this program was built without this system's sound (--features sdl)"); }
 #endif
 
 #ifdef __linux__
