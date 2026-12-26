@@ -127,7 +127,7 @@ struct Told {
 static_assert(openhal::Granter<Told>);
 static_assert(!openhal::Granter<Fixed>);
 
-// A grant is whole or unavailable with its reason (openhal 0.5, §12.2): the check
+// A grant is whole or unavailable with its reason (openhal §12.2): the check
 // holds a whole grant and a reasoned refusal, and refuses a grant given in part and
 // a refusal that says nothing.
 UTest OpenHal__AGrantIsWholeOrUnavailableWithItsReason{"OpenHal.AGrantIsWholeOrUnavailableWithItsReason", tag{"luban"}, tag{"area:luban"}, clause{"HAL-GRANT-WHOLE"}, [] {

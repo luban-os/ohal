@@ -341,11 +341,13 @@ UTest Display__AMemoryThatIsMadeShorterEndsItsUserAlone{"Display.AMemoryThatIsMa
         desk->user->say(Frame{.display = kOne, .number = 1, .memory = 1, .stride = 128, .width = 32, .height = 32});
         expect(fatal(desk->next<Shown>().has_value()));
     }
-    // Where memory has the length it was given first for good (macOS), nobody can do this.
-    if (kal_fs_truncate(kal_file{files.front().file()}, 0) != 0) mcpplibs::mtest::skip("a memory cannot be made shorter here");
+    // Where memory has the length it was given first for good (macOS), there is nothing to end.
+    const bool shorter = kal_fs_truncate(kal_file{files.front().file()}, 0) == 0;
     one.user->say(Frame{.display = kOne, .number = 2, .memory = 1, .stride = 128, .width = 32, .height = 32});
-    const auto ended = one.next<Ended>();
-    expect(ended && ended->reason.contains("shorter")) << (ended ? ended->reason : "");
+    if (shorter) {
+        const auto ended = one.next<Ended>();
+        expect(ended && ended->reason.contains("shorter")) << (ended ? ended->reason : "");
+    } else expect(one.next<Shown>().has_value());
     other.user->say(Frame{.display = kOne, .number = 2, .memory = 1, .stride = 128, .width = 32, .height = 32});
     expect(other.next<Shown>().has_value());
 }};

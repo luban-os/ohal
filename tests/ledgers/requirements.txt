@@ -2,7 +2,7 @@
 # Entries came from Luban's ledger with the cases that prove them (design 2026-12-11 supplement three).
 
 # a device given to a program or an environment is given whole, as asked, or is unavailable with
-# its reason; the conformance check refuses a grant given in part (openhal 0.5, §12.2)
+# its reason; the conformance check refuses a grant given in part (openhal §12.2)
 HAL-GRANT-WHOLE
 
 # openhal lists a machine's GPUs, displays, audio endpoints, input devices and terminals on Linux,
