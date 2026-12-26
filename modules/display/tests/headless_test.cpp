@@ -146,6 +146,15 @@ UTest Display__WhatIsHeldIsLetGo{"Display.WhatIsHeldIsLetGo", tag{"display"}, cl
     desk.backend.presses(kOne, {{ev::key, ev::left, 1}});
     const auto gone = desk.next<Gone>();
     expect((gone && gone->number == kOne + 2 && !gone->reason.empty()));
+    // Whatever goes elsewhere, a person still points at this one and holds the button there, until it goes itself.
+    expect(desk.until<Report>(holds({{ev::key, ev::left, 1}})).has_value());
+    desk.user->say(Shut{kOne + 1});
+    desk.next<Gone>();
+    desk.backend.presses(kOne, {{ev::abs, ev::abs_x, 7}});
+    expect(holds({{ev::abs, ev::abs_x, 7}})(desk.next<Report>().value_or(Report{})));
+    desk.user->say(Shut{kOne});
+    expect(desk.until<Report>(holds({{ev::key, ev::left, 0}})).has_value());
+    expect(desk.until<Capabilities>([](const Capabilities& c) { return c.display == 0; }).has_value());
 }};
 
 UTest Display__OneIsWhatItIsSaidAs{"Display.OneIsWhatItIsSaidAs", tag{"display"}, clause{"HAL-DISPLAY"}, [] {

@@ -112,7 +112,7 @@ struct Headless::State {
     bool                                                            woken { false };
     mutable std::mutex                                              mutex;    // of all below
     std::map<std::uint32_t, Shape>                                  shapes;
-    std::uint32_t                                                   typed_to { 0 };
+    std::uint32_t                                                   typed_to { 0 }, pointed_at { 0 };
     std::uint64_t                                                   numbers { 1 };
     Offered                                                         clipboard;
     std::map<std::uint64_t, std::vector<std::filesystem::path>>     dropped;
@@ -161,6 +161,10 @@ struct Headless::State {
         if (auto* s = at(before)) flagged(*s, s->flags & ~is::typed_to);
         if (auto* s = at(display)) flagged(*s, s->flags | is::typed_to);
     }
+    void points_at(std::uint32_t display) {
+        pointed_at = display;
+        talk->over(kPointer, display, now());
+    }
     // One goes, and what is of it before it.
     void goes(std::uint32_t display, std::string_view why) {
         std::vector<std::uint32_t> upon;
@@ -172,8 +176,10 @@ struct Headless::State {
         const auto of = found->second.of;
         shapes.erase(found);
         if (typed_to == display) lead_typing(of);
-        talk->let_go(kPointer, now());
-        talk->over(kPointer, 0, now());
+        if (pointed_at == display) {    // and not where a person points at another
+            talk->let_go(kPointer, now());
+            points_at(0);
+        }
         talk->say(Gone{display, std::string(why)});
     }
     // A person presses a button upon a display: what lies beside others goes, but for those it is upon or beneath.
@@ -373,7 +379,7 @@ void Headless::presses(std::uint32_t display, std::vector<Event> events) {
     s_->later([s = s_.get(), display, events = std::move(events)] {
         if (!s->at(display)) return;
         if (std::ranges::any_of(events, [](const Event& e) { return e.type == ev::key && e.code >= ev::left && e.code <= ev::extra && e.value == 1; })) s->pressed(display);
-        s->talk->over(kPointer, display, now());
+        s->points_at(display);
         s->talk->report(kPointer, now(), events);
     });
 }
