@@ -27,6 +27,7 @@ public:
         std::uint32_t      density { kDensity }; // of those
         std::uint32_t      screen_width { 0 }, screen_height { 0 };    // the one they lie on, each at its top left until it is moved; 0: none is told
         bool               paced { true };       // a frame is shown at its mode's next picture, and not at once
+        std::uint64_t      most_pixels { std::uint64_t{1} << 26 };    // of all displays together that a user asks for: they are this program's memory
     };
     explicit Headless(Options options);
     ~Headless() override;
@@ -55,6 +56,7 @@ public:
     void has_the_system(Looks looks);
 
     std::vector<std::string> parts() const override;
+    bool copies() const override { return true; }
     void begin(Talk& talk) override;
     void frame(std::uint32_t display, std::uint64_t number, Picture picture, std::vector<Rect> changed) override;
     void pointer(const Pointer& pointer, std::optional<Picture> picture) override;
@@ -131,6 +133,11 @@ struct Headless::State {
     Shape* at(std::uint32_t display) {
         const auto found = shapes.find(display);
         return found == shapes.end() ? nullptr : &found->second;
+    }
+    // Whether there is room for one that a user asks for to be so large.
+    bool holds(const Shape& s, std::uint64_t width, std::uint64_t height) const {
+        const auto all = std::ranges::fold_left(shapes | std::views::values, std::uint64_t{0}, [](std::uint64_t n, const Shape& one) { return n + one.seen.pixels.size(); });
+        return all - s.seen.pixels.size() + width * height <= options.most_pixels;
     }
     void sized(Shape& s, Mode mode) {
         s.is.mode = mode.packed();
@@ -209,6 +216,7 @@ struct Headless::State {
         s.title = o.title, s.as = o.as, s.of = o.of, s.opaque = o.framed;
         if (const auto* other = at(o.of); other && beside(o.as)) s.x = other->x + static_cast<std::int32_t>(o.x), s.y = other->y + static_cast<std::int32_t>(o.y);
         const auto sized_by = [&](std::uint32_t n) { return std::clamp(static_cast<std::uint32_t>(std::uint64_t{n} * options.density / kDensity), 1u, 16384u); };
+        if (!holds(s, sized_by(o.width), sized_by(o.height))) return talk->say(Gone{o.display, "there is no room for a display of this size"});
         auto& made = shapes.emplace(o.display, std::move(s)).first->second;
         sized(made, {sized_by(o.width), sized_by(o.height), 60000});
         flagged(made, is::seen);
@@ -218,7 +226,7 @@ struct Headless::State {
         auto* s = at(set.display);
         if (!s) return;
         s->title = set.title;
-        if (set.width != 0 && set.height != 0 && (set.width != s->seen.width || set.height != s->seen.height)) sized(*s, {set.width, set.height, s->mode().refresh});
+        if (set.width != 0 && set.height != 0 && (set.width != s->seen.width || set.height != s->seen.height) && holds(*s, set.width, set.height)) sized(*s, {set.width, set.height, s->mode().refresh});
         constexpr auto kAsked = is::maximised | is::whole_screen | is::put_away;
         auto flags = (s->flags & ~kAsked) | (set.flags & kAsked);
         flags = flags & is::put_away ? flags & ~is::seen : flags | is::seen;
@@ -277,7 +285,7 @@ void Headless::frame(std::uint32_t display, std::uint64_t number, Picture pictur
     for (const auto& r : changed)
         for (auto y = r.y; y < std::min(r.y + r.height, height) && r.x < width; ++y) {
             const auto row = std::span(seen.pixels).subspan(std::size_t{seen.width} * static_cast<std::uint32_t>(y) + static_cast<std::uint32_t>(r.x), static_cast<std::uint32_t>(std::min(r.width, width - r.x)));
-            std::memcpy(row.data(), picture.at(r.x, y), row.size_bytes());
+            if (!picture.row(r.x, y, row)) throw link::Misfit{"a memory is shorter than was said"};
             if (s->opaque) std::ranges::for_each(row, [](std::uint32_t& p) { p |= 0xff000000; });
         }
     // What the picture does not cover is black.
@@ -392,7 +400,7 @@ void Headless::touches(std::uint32_t display, std::vector<Event> events) {
 }
 void Headless::resizes(std::uint32_t display, std::uint32_t width, std::uint32_t height) {
     s_->later([s = s_.get(), display, width, height] {
-        if (auto* on = s->at(display); on && on->is.origin == Origin::hosted) s->sized(*on, {width, height, on->mode().refresh});
+        if (auto* on = s->at(display); on && on->is.origin == Origin::hosted && s->holds(*on, width, height)) s->sized(*on, {width, height, on->mode().refresh});
     });
 }
 void Headless::closes(std::uint32_t display) {

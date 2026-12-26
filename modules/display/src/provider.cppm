@@ -13,8 +13,12 @@ struct Picture {
     std::shared_ptr<link::Shared> memory;
     std::uint64_t                 offset { 0 };
     std::uint32_t                 stride { 0 }, width { 0 }, height { 0 };
+    std::uint64_t place(std::int32_t x, std::int32_t y) const { return offset + std::uint64_t{stride} * static_cast<std::uint32_t>(y) + std::uint64_t{4} * static_cast<std::uint32_t>(x); }
+    // So many of a row's pixels, as they are now. False where the memory is not as long any more.
+    bool row(std::int32_t x, std::int32_t y, std::span<std::uint32_t> into) const { return memory->read(place(x, y), std::as_writable_bytes(into)); }
+    // Where they lie, for a backend that has them mapped (`Backend::copies`).
     const std::byte* at(std::int32_t x, std::int32_t y) const {
-        return memory->bytes().data() + offset + std::uint64_t{stride} * static_cast<std::uint32_t>(y) + std::uint64_t{4} * static_cast<std::uint32_t>(x);
+        return memory->bytes().data() + place(x, y);
     }
 };
 
@@ -42,6 +46,9 @@ class Backend {
 public:
     virtual ~Backend() = default;
     virtual std::vector<std::string> parts() const = 0;
+    // Whether it copies pictures by `Picture::row`, and has none mapped: where one program has the displays of several users, none of
+    // them may end it.
+    virtual bool copies() const { return false; }
     // Says the displays and the devices there are. `talk` stays until this one is gone.
     virtual void begin(Talk& talk) = 0;
     // To be answered by `shown`, once, and before that no other comes for the display. What changed is within the picture, and
@@ -188,9 +195,9 @@ public:
             }
             if (!give->there || received->handles.size() != 1) return std::nullopt;
             if (give->bytes == 0) return std::vector<std::byte>{};
-            const auto memory = give->bytes <= kMostGiven ? link::Shared::map(received->handles[0], give->bytes, false) : std::unexpected(std::string{});
-            if (!memory) return std::nullopt;
-            return std::vector<std::byte>{(*memory)->bytes().begin(), (*memory)->bytes().end()};
+            const auto memory = give->bytes <= kMostGiven ? link::Shared::keep(std::move(received->handles[0]), give->bytes) : std::unexpected(std::string{});
+            std::vector<std::byte> all(memory ? static_cast<std::size_t>(give->bytes) : 0);
+            return memory && (*memory)->read(0, all) ? std::optional(std::move(all)) : std::nullopt;
         }
         return std::nullopt;
     }
@@ -249,13 +256,13 @@ private:
     }
     Picture picture(std::uint32_t id, std::uint64_t offset, std::uint32_t stride, std::uint32_t width, std::uint32_t height) const {
         auto of = memories_.at(id);
-        if (!lies_within(of->bytes().size(), offset, stride, width, height)) throw Misfit{std::format("a picture does not lie within memory {}", id)};
+        if (!lies_within(of->size(), offset, stride, width, height)) throw Misfit{std::format("a picture does not lie within memory {}", id)};
         return {std::move(of), offset, stride, width, height};
     }
 
     void take(const Message& message, std::vector<link::Held>& handles) {
         std::visit(Of{
-            [&](const Memory& m) { memories_.take(m, handles, false); },
+            [&](const Memory& m) { memories_.take(m, handles, backend_.copies() ? link::Memories::Use::copies : link::Memories::Use::looks); },
             [&](const Forget& f) { memories_.forget(f); },
             [&](const Frame& f) {
                 auto shown = picture(f.memory, f.offset, f.stride, f.width, f.height);
@@ -326,9 +333,16 @@ private:
                 backend_.told(message);
             },
             [&](const Give&) {},    // one that is no longer waited for
+            [&](const Pick& p) {
+                // It is a name and no place: where it would be saved is the person's to say.
+                auto pick = p;
+                pick.name.erase(0, pick.name.find_last_of("/\\") + 1);
+                if (pick.name == "." || pick.name == "..") pick.name.clear();
+                backend_.told(pick);
+            },
             [&]<class M>(const M& m) {
                 constexpr bool from_user = std::is_same_v<M, Point> || std::is_same_v<M, Shut> || std::is_same_v<M, Menu> || std::is_same_v<M, Hold>
-                                        || std::is_same_v<M, Typing> || std::is_same_v<M, Ask> || std::is_same_v<M, Pick> || std::is_same_v<M, Effect>;
+                                        || std::is_same_v<M, Typing> || std::is_same_v<M, Ask> || std::is_same_v<M, Effect>;
                 if constexpr (!from_user) throw Misfit{"a user says no such message"};
                 else if constexpr (requires { m.display; }) {
                     if (drawn(m.display)) backend_.told(message);

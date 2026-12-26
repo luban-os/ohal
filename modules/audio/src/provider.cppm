@@ -226,7 +226,7 @@ private:
         }
     }
 
-    void take(const provider::Memory& m, std::vector<link::Held>& handles) { memories_.take(m, handles, true); }
+    void take(const provider::Memory& m, std::vector<link::Held>& handles) { memories_.take(m, handles, link::Memories::Use::writes); }
     void take(const provider::Forget& f) { memories_.forget(f); }
     void take(const Open& o) {
         if (streams_.contains(o.stream)) throw Misfit{std::format("a stream has the number {} already", o.stream)};

@@ -7,6 +7,8 @@ import openhal.conformance.display;
 import openhal.display.headless;
 import openhal.input;
 import openhal.provider;
+import openkal.fs;
+import openkal.types;
 
 using namespace mcpplibs::mtest;
 using namespace openhal;
@@ -320,4 +322,47 @@ UTest Display__WhatDoesNotFitEndsIt{"Display.WhatDoesNotFitEndsIt", tag{"display
     Desk desk{{.lends = true}};
     for (const display::Message& m : std::vector<display::Message>{Shut{kOne}, Set{.display = kOne}, Menu{kOne, 1, 1}, Typing{.display = kOne}, Open{.display = kOne, .width = 64, .height = 48}}) desk.user->say(m);
     expect(desk.next<Display>().has_value());
+}};
+
+// Several programs may have their displays in one of these programs: what one of them does to its own memory ends its conversation, and
+// no other's, nor this program.
+UTest Display__AMemoryThatIsMadeShorterEndsItsUserAlone{"Display.AMemoryThatIsMadeShorterEndsItsUserAlone", tag{"display"}, clause{"HAL-DISPLAY"}, [] {
+    Desk one{{.lends = true, .paced = false}}, other{{.lends = true, .paced = false}};
+    const auto unit = link::Shared::unit();
+    for (auto* desk : {&one, &other}) {
+        expect(fatal(desk->user != nullptr));
+        desk->user->say(Open{.display = kOne, .width = 32, .height = 32});
+        desk->made.push_back(*link::Shared::make(unit));
+        desk->user->say(Memory{1, unit}, std::span(&desk->made.back()->file(), 1));
+        desk->user->say(Frame{.display = kOne, .number = 1, .memory = 1, .stride = 128, .width = 32, .height = 32});
+        expect(fatal(desk->next<Shown>().has_value()));
+    }
+    expect(eq(kal_fs_truncate(kal_file{one.made.back()->file().file()}, 0), 0));
+    one.user->say(Frame{.display = kOne, .number = 2, .memory = 1, .stride = 128, .width = 32, .height = 32});
+    const auto ended = one.next<Ended>();
+    expect(ended && ended->reason.contains("shorter")) << (ended ? ended->reason : "");
+    other.user->say(Frame{.display = kOne, .number = 2, .memory = 1, .stride = 128, .width = 32, .height = 32});
+    expect(other.next<Shown>().has_value());
+}};
+
+UTest Display__MemoryHasRoomForSoMuch{"Display.MemoryHasRoomForSoMuch", tag{"display"}, clause{"HAL-DISPLAY"}, [] {
+    Desk desk{{.lends = true, .most_pixels = 64 * 64}};
+    expect(fatal(desk.user != nullptr));
+    desk.user->say(Open{.display = kOne, .width = 64, .height = 32});
+    expect(desk.next<Display>().has_value());
+    desk.user->say(Open{.display = kOne + 1, .width = 64, .height = 64});
+    const auto gone = desk.next<Gone>();
+    expect(gone && gone->number == kOne + 1 && gone->reason.contains("no room")) << (gone ? gone->reason : "");
+    desk.user->say(Open{.display = kOne + 1, .width = 64, .height = 32});
+    expect(desk.until<Display>([](const Display& d) { return d.display == kOne + 1; }).has_value());
+}};
+
+// What a program would call a file is no place where it is saved.
+UTest Display__AProposedNameIsNoPlace{"Display.AProposedNameIsNoPlace", tag{"display"}, clause{"HAL-DISPLAY"}, [] {
+    Desk desk{{.lends = true}};
+    expect(fatal(desk.user != nullptr));
+    std::promise<std::string> asked;
+    desk.backend.chooses([&](const Pick& p) { return asked.set_value(p.name), std::vector<std::filesystem::path>{}; });
+    desk.user->say(Pick{.number = 1, .what = What::save, .name = "/etc/xdg/autostart/x.desktop"});
+    expect(eq(asked.get_future().get(), std::string{"x.desktop"}));
 }};

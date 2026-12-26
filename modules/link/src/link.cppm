@@ -41,17 +41,26 @@ public:
     static std::expected<std::shared_ptr<Shared>, std::string> make(std::uint64_t bytes);
     // The file is not kept. `writes` is false for a side that only looks.
     static std::expected<std::shared_ptr<Shared>, std::string> map(const Held& file, std::uint64_t bytes, bool writes = true);
+    // The file is kept and nothing is mapped: `read` alone tells what is in it. Who maps a file is ended by the system where the other
+    // side makes it shorter, and one whom several depend upon is not to be.
+    static std::expected<std::shared_ptr<Shared>, std::string> keep(Held file, std::uint64_t bytes);
+    // Neither kept nor mapped: that it is as long as was said is all that is known here.
+    static std::expected<std::shared_ptr<Shared>, std::string> known(const Held& file, std::uint64_t bytes);
     ~Shared();
     Shared(const Shared&) = delete;
     Shared& operator=(const Shared&) = delete;
 
-    std::span<std::byte> bytes() const { return bytes_; }
+    std::uint64_t        size() const { return size_; }
+    std::span<std::byte> bytes() const { return bytes_; }    // none where it is not mapped
+    // What lies there now. False where it is not as long any more.
+    bool read(std::uint64_t offset, std::span<std::byte> into) const;
     // The file of one that was made here, to be sent; it stays this one's.
     const Held& file() const { return file_; }
 
 private:
-    Shared(std::span<std::byte> bytes, Held file) : bytes_{bytes}, file_{std::move(file)} {}
+    Shared(std::span<std::byte> bytes, Held file, std::uint64_t size) : bytes_{bytes}, size_{size}, file_{std::move(file)} {}
     std::span<std::byte> bytes_;
+    std::uint64_t        size_;
     Held                 file_;
 };
 
@@ -169,16 +178,44 @@ std::uintptr_t Held::directory() const { return handle_.kind == kal::kind::dir ?
 
 std::uint64_t Shared::unit() { return std::max<std::uint64_t>(kal_memory_granularity(), 4096); }
 
-std::expected<std::shared_ptr<Shared>, std::string> Shared::map(const Held& held, std::uint64_t bytes, bool writes) {
+namespace {
+bool as_long_as(kal_file file, std::uint64_t bytes) {
     kal_node_info info{};
     info.self_size = sizeof info;
+    return file.h && bytes != 0 && kal_fs_file_info(file, kal::fs::field::size, &info) == kal_ok && info.size >= bytes;
+}
+constexpr std::string_view kShorter = "the memory file is shorter than was said";
+}  // namespace
+
+std::expected<std::shared_ptr<Shared>, std::string> Shared::keep(Held held, std::uint64_t bytes) {
+    if (!as_long_as(kal_file{held.file()}, bytes)) return std::unexpected(std::string(kShorter));
+    return std::shared_ptr<Shared>(new Shared({}, std::move(held), bytes));
+}
+
+std::expected<std::shared_ptr<Shared>, std::string> Shared::known(const Held& held, std::uint64_t bytes) {
+    if (!as_long_as(kal_file{held.file()}, bytes)) return std::unexpected(std::string(kShorter));
+    return std::shared_ptr<Shared>(new Shared({}, {}, bytes));
+}
+
+bool Shared::read(std::uint64_t offset, std::span<std::byte> into) const {
+    if (offset > size_ || into.size() > size_ - offset) return false;
+    if (!bytes_.empty()) return std::ranges::copy(bytes_.subspan(static_cast<std::size_t>(offset), into.size()), into.begin()), true;
+    while (!into.empty()) {
+        const auto n = kal_fs_read_at(kal_file{file_.file()}, into.data(), into.size(), offset);
+        if (n <= 0) return false;
+        offset += static_cast<std::uint64_t>(n);
+        into = into.subspan(static_cast<std::size_t>(n));
+    }
+    return true;
+}
+
+std::expected<std::shared_ptr<Shared>, std::string> Shared::map(const Held& held, std::uint64_t bytes, bool writes) {
     void* region = nullptr;
     const kal_file file{held.file()};
-    if (!file.h || bytes == 0 || kal_fs_file_info(file, kal::fs::field::size, &info) != kal_ok || info.size < bytes)
-        return std::unexpected("the memory file is shorter than was said");
+    if (!as_long_as(file, bytes)) return std::unexpected(std::string(kShorter));
     const auto how = writes ? kal::map::write | kal::map::shared : kal::map::shared;
     if (kal_map_file(file, 0, static_cast<kal_uintptr>(bytes), how.bits, &region) != kal_ok) return std::unexpected("the memory file cannot be mapped");
-    return std::shared_ptr<Shared>(new Shared({static_cast<std::byte*>(region), static_cast<std::size_t>(bytes)}, {}));
+    return std::shared_ptr<Shared>(new Shared({static_cast<std::byte*>(region), static_cast<std::size_t>(bytes)}, {}, bytes));
 }
 
 std::expected<std::shared_ptr<Shared>, std::string> Shared::make(std::uint64_t bytes) {
@@ -192,7 +229,7 @@ std::expected<std::shared_ptr<Shared>, std::string> Shared::make(std::uint64_t b
     return mapped;
 }
 
-Shared::~Shared() { kal_map_release(bytes_.data(), bytes_.size()); }
+Shared::~Shared() { if (!bytes_.empty()) kal_map_release(bytes_.data(), bytes_.size()); }
 
 End::End(std::uintptr_t connection) : connection_{connection} {
     if (kal_event made{}; kal_event_open(&made) == kal_ok) waits_ = made.h;

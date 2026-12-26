@@ -14,8 +14,10 @@ struct Misfit { std::string reason; };
 // The memory a user gave, by its numbers. What `at` answers stays mapped for as long as it is held.
 class Memories {
 public:
-    // `writes`: whether the provider writes there.
-    void take(const provider::Memory& memory, std::span<const Held> handles, bool writes);
+    // What the provider does with it: it looks or writes at its own time, by its address; it copies what it was told of, and may not be
+    // ended by a user who makes it shorter; or it knows how long it is, and hands it on.
+    enum class Use { looks, writes, copies, hands_on };
+    void take(const provider::Memory& memory, std::span<Held> handles, Use use);
     void forget(const provider::Forget& forget);
     std::shared_ptr<Shared> at(std::uint32_t memory) const;
 
@@ -49,18 +51,23 @@ module :private;
 
 namespace openhal::link {
 
-void Memories::take(const provider::Memory& memory, std::span<const Held> handles, bool writes) {
+void Memories::take(const provider::Memory& memory, std::span<Held> handles, Use use) {
     if (memory.memory == 0 || all_.contains(memory.memory)) throw Misfit{std::format("a memory cannot have the number {}", memory.memory)};
     if (memory.bytes == 0 || memory.bytes % Shared::unit() != 0 || memory.bytes > kMostBytes - total_ || all_.size() >= kMost)
         throw Misfit{std::format("a memory cannot be {} bytes long", memory.bytes)};
-    auto mapped = handles.size() == 1 ? Shared::map(handles[0], memory.bytes, writes) : std::unexpected(std::string("a memory came without its file"));
-    if (!mapped) throw Misfit{mapped.error()};
+    if (handles.size() != 1) throw Misfit{"a memory came without its file"};
+    auto taken = [&]() -> std::expected<std::shared_ptr<Shared>, std::string> {
+        if (use == Use::copies) return Shared::keep(std::move(handles[0]), memory.bytes);
+        if (use == Use::hands_on) return Shared::known(handles[0], memory.bytes);
+        return Shared::map(handles[0], memory.bytes, use == Use::writes);
+    }();
+    if (!taken) throw Misfit{taken.error()};
     total_ += memory.bytes;
-    all_.emplace(memory.memory, *std::move(mapped));
+    all_.emplace(memory.memory, *std::move(taken));
 }
 
 void Memories::forget(const provider::Forget& forget) {
-    total_ -= at(forget.memory)->bytes().size();
+    total_ -= at(forget.memory)->size();
     all_.erase(forget.memory);
 }
 
