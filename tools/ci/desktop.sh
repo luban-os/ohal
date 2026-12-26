@@ -3,6 +3,8 @@
 # skipped, and what a system lacks is made: on Linux an X server without a monitor, and sound servers with an endpoint nobody hears.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+# modules/terminal has mcpp build another plan of this workspace while its own is built, which mcpp says of itself fails at times.
+export MCPP_PLAN_LOCKS=configuration
 
 # cases <what it is> <program> <NAME=VALUE>...: what is taken is said by the environment.
 cases() {

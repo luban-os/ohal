@@ -544,6 +544,10 @@ private:
         std::vector<const char*> types;
         for (const auto& t : o.types) types.push_back(t.c_str());
         if (types.empty()) return void(SDL_ClearClipboardData());
+        // On macOS SDL takes one kind of data alone, where that is this text, for a call of SDL_SetClipboardText, and what is given to
+        // the callback for the text itself: this object's bytes would be there for every program to read. Of two it asks the callback.
+        only_text_ = types.size() == 1 && o.types.front() == kText;
+        if (only_text_) types.push_back("text/plain");
         SDL_SetClipboardData(&Windows::pasted, nullptr, this, types.data(), types.size());
     }
     // Another program wants what our user has: it is asked for, and waited for.
@@ -551,7 +555,7 @@ private:
         auto& self = *static_cast<Windows*>(of);
         *size = 0;
         if (!type) return nullptr;
-        self.given_ = self.talk_->ask(self.users_, type, std::chrono::seconds{3}).value_or(std::vector<std::byte>{});
+        self.given_ = self.talk_->ask(self.users_, self.only_text_ ? kText : std::string_view{type}, std::chrono::seconds{3}).value_or(std::vector<std::byte>{});
         *size = self.given_.size();
         return self.given_.data();
     }
@@ -996,6 +1000,7 @@ private:
     std::map<SDL_SystemCursor, Owned<SDL_Cursor>>     cursors_;
     std::uint64_t                                     numbers_ { 0 }, clipboard_ { 0 }, users_ { 0 }, dropping_ { 0 };
     std::vector<std::byte>                            given_;
+    bool                                              only_text_ { false };    // of our user's
     std::map<std::uint64_t, Dropped>                  dropped_;
     std::vector<std::unique_ptr<Choice>>              choosing_;
     std::mutex                                        chosen_mutex_;
