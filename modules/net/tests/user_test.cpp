@@ -885,6 +885,11 @@ UTest Net__AnOwnerThatConnectsIsAskedByNameAndNothingElseLeaves{"Net.AnOwnerThat
 }};
 
 // Somebody whom the owner brings comes to the guest, which takes them at one port and at no other.
+UTest Net__AnAddressIsReadAsItIsWritten{"Net.AnAddressIsReadAsItIsWritten", tag{"net"}, [] {
+    for (const auto to : {packet::ip(0, 0, 0, 0), packet::ip(10, 77, 1, 15), packet::ip(255, 255, 255, 255)}) expect(packet::read_ip(packet::text(to)) == std::optional(to));
+    for (const auto* no : {"", "10", "10.0.2", "10.0.2.", "10.0.2.256", "10.0.2.15.", "10.0.2.15 ", "10.0.2.-1", "a.b.c.d", "::1", "10.0.2.0015"}) expect(!packet::read_ip(no)) << no;
+}};
+
 UTest Net__WhoeverTheOwnerBringsComesToTheGuest{"Net.WhoeverTheOwnerBringsComesToTheGuest", tag{"net"}, clause{"HAL-NET-USER"}, [] {
     Guest guest(user::Options{});
     ping(guest, 1);
