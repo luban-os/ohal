@@ -40,7 +40,7 @@ auto gpus = here.list(openhal::Kind::Gpu);      // or why they could not be read
 ## Build and test
 
 ```bash
-xlings install              # mcpp and mtest, as .xlings.json pins them
+xlings install              # mcpp and mtest, as xlings.toml pins them
 mcpp build --workspace
 mtest run --set full
 ```
