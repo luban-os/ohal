@@ -115,7 +115,7 @@ A terminal left and joined again ([the program](terminal.md)):
 ## Limits
 
 - `virtio.gpu` is a screen in two dimensions, `virtio.render` a card without one.
-- The network is IPv4 and takes no connection from outside. A Windows terminal carries the console host's drawing.
+- The network is IPv4, and a guest is come to only through its owner. A Windows terminal carries the console host's drawing.
 - `openhal.host` reads no input devices on macOS, and nothing in an ok image.
 - Providers: Linux (x86_64, arm64), Windows (x86_64) and macOS 15 on Apple silicon, where no machine was started
   yet. The Windows one can still read what its user can and reach the network.
