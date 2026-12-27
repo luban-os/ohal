@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the tools a CI job names (mcpp, mtest, okrun) at the versions of .xlings.json, through xlings, on
+# Installs the tools a CI job names (mcpp, mtest, okrun) at the versions of xlings.toml, through xlings, on
 # Linux, macOS and Windows. A download that fails is tried again: a mirror answers late after a release. On
 # Linux okrun is prepared once, as an administrator does, so that what the system lets nobody else do is tested.
 set -euo pipefail
@@ -21,7 +21,7 @@ on_the_path() {
   export PATH="$1:$PATH"
   if [ -n "$windows" ]; then cygpath -w "$1"; else echo "$1"; fi >> "$GITHUB_PATH"
 }
-version_of() { sed -n "s/^ *\"$1\": *\"\\([^\"]*\\)\".*/\\1/p" .xlings.json; }
+version_of() { sed -n "s/^$1 *= *\"\\([^\"]*\\)\".*/\\1/p" xlings.toml; }
 install() {
   local version; version=$(version_of "$1")
   for attempt in 1 2 3 4 5; do
