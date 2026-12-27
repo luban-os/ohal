@@ -25,7 +25,8 @@ version_of() { sed -n "s/^$1 *= *\"\\([^\"]*\\)\".*/\\1/p" xlings.toml; }
 install() {
   local version; version=$(version_of "$1")
   for attempt in 1 2 3 4 5; do
-    if xlings install -y "$1${version:+@$version}"; then return; fi
+    # Here, and in the home for the trees a job gets beside this one.
+    if xlings install -y "$1${version:+@$version}" && xlings install -y -g "$1${version:+@$version}"; then return; fi
     sleep 30
   done
   echo "::error::$1 $version could not be installed"; exit 1
