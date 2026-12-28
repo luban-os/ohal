@@ -139,6 +139,31 @@ std::optional<M> until(Checked& c, auto is) {
 }
 constexpr std::uint32_t kOne = kAskedFor + 1;
 
+// Wayland gives the clipboard to a program that somebody has pressed a button for, once for each press. Whoever is there (tools/ci/person.py)
+// presses upon a display that is shown.
+struct Pressed {
+    Checked&      by;
+    std::uint32_t display, width, height;
+    std::uint64_t number { 0 };
+
+    // Waits for a press from now on; on other systems nobody has to.
+    bool again() {
+        bool wayland = false;
+        there([&] { const char* const v = SDL_GetCurrentVideoDriver(); wayland = v && std::string_view(v) == "wayland"; });
+        if (!wayland) return true;
+        if (number == 0) {
+            const auto unit = link::Shared::unit(), bytes = (std::uint64_t{width} * height * 4 + unit - 1) / unit * unit;
+            std::ranges::fill(by.memory(bytes), std::byte{0xff});
+            by.send(provider::Memory{1, bytes});
+        }
+        // What was pressed before a frame is told before it is shown.
+        by.send(Frame{.display = display, .number = ++number, .memory = 1, .stride = width * 4, .width = width, .height = height});
+        return until<Shown>(by, [&](const Shown& s) { return s.number == number; }) && until<input::Report>(by, [](const input::Report& r) {
+            return std::ranges::contains(r.events | std::views::transform(input::Event::of), input::Event{input::ev::key, input::ev::middle, 1});
+        });
+    }
+};
+
 }  // namespace
 
 UTest Windows__HoldWhatOpenhalAsks{"Windows.HoldWhatOpenhalAsks", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
@@ -207,11 +232,14 @@ UTest Windows__TheClipboardIsCarriedBothWays{"Windows.TheClipboardIsCarriedBothW
     if (said("1")) skip("a person's clipboard is left alone");
     std::string        pasted;
     std::optional<Give> given;
-    bool               offered = false;
+    bool               offered = false, pressed = false;
     std::string        came;    // what was said once another program had the clipboard, for whoever reads that it was not this
     with_windows([&](Checked& c) {
         c.send(Open{.display = kOne, .title = "one", .width = 200, .height = 100});
         until<Display>(c, [](const Display&) { return true; });
+        Pressed person{c, kOne, 200, 100};
+        pressed = person.again();
+        if (!pressed) return;
         // What our user has is asked for when another program pastes it, each time that one does.
         c.send(Offer{.place = Place::clipboard, .number = 9, .types = {"text/plain;charset=utf-8"}});
         std::atomic<bool> done{false};
@@ -236,6 +264,7 @@ UTest Windows__TheClipboardIsCarriedBothWays{"Windows.TheClipboardIsCarriedBothW
         }
         pastes.join();
         // And what another program has, when our user pastes.
+        pressed = person.again();
         there([] { SDL_SetClipboardText("theirs"); });
         SDL_Event other{};
         other.clipboard.type = SDL_EVENT_CLIPBOARD_UPDATE;
@@ -251,6 +280,7 @@ UTest Windows__TheClipboardIsCarriedBothWays{"Windows.TheClipboardIsCarriedBothW
             } else if (const auto* const g = said ? std::get_if<Give>(&*said) : nullptr) given = *g;
         }
     });
+    expect(fatal(pressed)) << "nobody pressed upon the window";
     expect(pasted == "ours") << pasted;
     expect((offered && given && given->there && given->bytes == 6u)) << came << (given ? std::format("given {} bytes", given->bytes) : "nothing given") << SDL_GetError();
 }};
