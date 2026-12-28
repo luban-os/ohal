@@ -25,10 +25,10 @@ monitors = { implies = ["program"], sources = ["src/native/evdev.cppm", "src/nat
 
 [feature-deps.windows]
 compat.sdl3 = "3.4.18"
-mcpplibs.os = "0.4.24"
+mcpplibs.os = "0.4.27"
 
 [dependencies]
-openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "e669531208edc7b393b167c2f84e92fdc8a6183d" }
+openlifa.openhal = "0.7.0"
 openhal.link     = { path = "../link" }
 mcpplibs.openkal = ">=0.27.1, <0.28.0"
 
@@ -37,13 +37,13 @@ mcpplibs.openkal-linux = ">=0.28.6, <0.29.0"
 [target.macos.dependencies]
 mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
 [target.windows.dependencies]
-mcpplibs.openkal-windows = { git = "https://github.com/openkal-org/openkal-windows.git", rev = "22b8d0c1ea6a503556b52e9049295235e2e6d78e" }
+mcpplibs.openkal-windows = "0.24.12"
 
 [build]
 sources = ["src/provider.cppm", "src/headless.cppm"]
 
 [dev-dependencies]
-openlifa.openhal-conformance = { git = "https://github.com/openlifa/openhal.git", rev = "e669531208edc7b393b167c2f84e92fdc8a6183d" }
+openlifa.openhal-conformance = "0.7.0"
 mcpplibs.mtest = "0.11.6"
 openhal.client = { path = "../client" }
 compat.sdl3    = "3.4.18"

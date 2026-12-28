@@ -10,10 +10,10 @@ version     = "0.1.0"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "e669531208edc7b393b167c2f84e92fdc8a6183d" }
-openlifa.openhal-conformance = { git = "https://github.com/openlifa/openhal.git", rev = "e669531208edc7b393b167c2f84e92fdc8a6183d" }
+openlifa.openhal = "0.7.0"
+openlifa.openhal-conformance = "0.7.0"
 mcpplibs.openkal = ">=0.27.1, <0.28.0"
-mcpplibs.os      = "0.4.24"
+mcpplibs.os      = "0.4.27"
 mcpplibs.mtest   = "0.11.6"
 
 [target.linux.dependencies]
@@ -21,7 +21,7 @@ mcpplibs.openkal-linux = ">=0.28.6, <0.29.0"
 [target.macos.dependencies]
 mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
 [target.windows.dependencies]
-mcpplibs.openkal-windows = { git = "https://github.com/openkal-org/openkal-windows.git", rev = "22b8d0c1ea6a503556b52e9049295235e2e6d78e" }
+mcpplibs.openkal-windows = "0.24.12"
 
 [build]
 sources = ["src/*.cppm"]
