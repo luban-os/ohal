@@ -49,7 +49,7 @@ own="${RUNNER_TEMP:-/tmp}/wayland"; mkdir -p -m 700 "$own"
 ) >"$own/mutter.log" 2>&1 &
 there "$own/nobody"
 cases "windows of a Wayland compositor" '*display/*' OPENHAL_TEST_WINDOWS=nobody SDL_VIDEO_DRIVER=wayland WAYLAND_DISPLAY=nobody \
-  "XDG_RUNTIME_DIR=$own" "LD_LIBRARY_PATH=$(dirname "$(ldconfig -p | awk '/libwayland-client\.so\.0/ { print $NF; exit }')")"
+  "XDG_RUNTIME_DIR=$own" "LD_LIBRARY_PATH=$(dirname "$(/sbin/ldconfig -p | awk '/libwayland-client\.so\.0/ { print $NF; exit }')")"
 
 own="${RUNNER_TEMP:-/tmp}/sound"; mkdir -p "$own/pulse" "$own/pipewire"
 HOME="$own" XDG_RUNTIME_DIR="$own/pulse" pulseaudio -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no \
