@@ -90,7 +90,9 @@ std::optional<Canvas> Pictures::next(std::uint32_t width, std::uint32_t height) 
     auto& one = two_[draws_];
     const display::Rect all{0, 0, static_cast<std::int32_t>(width), static_cast<std::int32_t>(height)};
     const auto stride = width * 4;
-    const auto fresh  = !one.memory || one.width != width || one.height != height;
+    // What this one lacks is what the last one changed, where that was a picture of this size.
+    const auto& before = two_[1 - draws_];
+    const auto  fresh  = !one.memory || one.width != width || one.height != height || before.width != width || before.height != height;
     if (!one.memory || one.memory->bytes().size() < std::uint64_t{stride} * height) {
         auto memory = Memory::share(of_, std::uint64_t{stride} * height);
         if (!memory) return std::nullopt;

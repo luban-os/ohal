@@ -124,6 +124,14 @@ UTest Display__PicturesTakeTurns{"Display.PicturesTakeTurns", tag{"display"}, cl
     expect(fatal(seen.has_value()));
     for (int n = 0; n < 12; ++n) expect(seen->pixels[4 * 64 + 4 * n] == 0xff000001u + static_cast<std::uint32_t>(n)) << n;
     expect(seen->frames == 12u);
+    // One of another size between two of this one: the next is drawn whole, and nothing beyond itself.
+    const auto turn = [&](std::uint32_t width, std::uint32_t height) {
+        const auto canvas = pictures.next(width, height);
+        expect(fatal(canvas.has_value()));
+        expect(pictures.shown({.display = kOne, .number = pictures.show({})}));
+        return canvas->stale;
+    };
+    expect(turn(128, 96) == std::vector<Rect>{{0, 0, 128, 96}} && turn(64, 48) == std::vector<Rect>{{0, 0, 64, 48}});
 }};
 
 UTest Display__WhatIsHeldIsLetGo{"Display.WhatIsHeldIsLetGo", tag{"display"}, clause{"HAL-DISPLAY"}, [] {
