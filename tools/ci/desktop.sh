@@ -39,6 +39,8 @@ Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
 there /tmp/.X11-unix/X99
 cases "windows of an X server" '*display/*' OPENHAL_TEST_WINDOWS=nobody DISPLAY=:99
 
+# The programs of the cases are started by the C library they were built with, which looks in no directory of the system's by itself;
+# what is packed for others is started by the system's own.
 # GNOME's compositor, which has no X server beside it here and leaves the border of a window to the program.
 own="${RUNNER_TEMP:-/tmp}/wayland"; mkdir -p -m 700 "$own"
 (
@@ -46,7 +48,8 @@ own="${RUNNER_TEMP:-/tmp}/wayland"; mkdir -p -m 700 "$own"
   exec dbus-run-session -- sh -c 'mutter --headless --wayland --no-x11 --virtual-monitor 1280x720 --wayland-display nobody & exec /usr/bin/python3 "$0"' "$PWD/tools/ci/person.py"
 ) >"$own/mutter.log" 2>&1 &
 there "$own/nobody"
-cases "windows of a Wayland compositor" '*display/*' OPENHAL_TEST_WINDOWS=nobody SDL_VIDEO_DRIVER=wayland WAYLAND_DISPLAY=nobody "XDG_RUNTIME_DIR=$own"
+cases "windows of a Wayland compositor" '*display/*' OPENHAL_TEST_WINDOWS=nobody SDL_VIDEO_DRIVER=wayland WAYLAND_DISPLAY=nobody \
+  "XDG_RUNTIME_DIR=$own" "LD_LIBRARY_PATH=$(dirname "$(ldconfig -p | awk '/libwayland-client\.so\.0/ { print $NF; exit }')")"
 
 own="${RUNNER_TEMP:-/tmp}/sound"; mkdir -p "$own/pulse" "$own/pipewire"
 HOME="$own" XDG_RUNTIME_DIR="$own/pulse" pulseaudio -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no \
