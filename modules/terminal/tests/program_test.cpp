@@ -116,7 +116,7 @@ const child says {"openhal.terminal.says", [](std::vector<std::string> args) {
 
 // A router of XBus at the path it is given, until it is ended.
 const child routes {"openhal.terminal.routes", [](std::vector<std::string> args) {
-    xbus::Router router{xbus::RouterOptions{.root = "host/test", .listen = {{"unix", args.at(0)}}}};
+    xbus::Router router{xbus::RouterOptions{.root = "host/test", .listen = {{"unix", args.at(0)}}, .permissions = xbus::Permissions::all()}};
     if (const auto listening = router.listen(); !listening) {
         say(listening.error());
         return 1;
@@ -204,7 +204,7 @@ struct Bus {
     xbus::Address address() const { return {"local", name()}; }
     void up() {
         stop = false;
-        router = std::make_unique<xbus::Router>(xbus::RouterOptions{.root = "host/test", .listen = {address()}});
+        router = std::make_unique<xbus::Router>(xbus::RouterOptions{.root = "host/test", .listen = {address()}, .permissions = xbus::Permissions::all()});
         const auto listening = router->listen();
         expect(fatal(listening.has_value())) << listening.error_or("");
         run = std::thread([this] { router->run(stop); });
