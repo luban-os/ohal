@@ -20,7 +20,7 @@ cases() {
   done
   # Why a package did not build is said by mcpp alone.
   [ -n "$well" ] || { ! grep -q 'mcpp test --no-run failed' run.txt || mcpp test --no-run --workspace 2>&1 | grep -v '^ \{2\}\(impact\|help\)' | tail -40; exit 1; }
-  grep -qE '^run .* 0 skipped' run.txt || { echo "::error::a case was skipped"; exit 1; }
+  grep -qE '^run .* 0 skipped' run.txt || { mtest query --status skip --runs 1; echo "::error::a case was skipped"; exit 1; }
   echo "::endgroup::"
 }
 # there <file>: waits for what a server makes when it serves.
@@ -32,6 +32,8 @@ if [ "$(uname -s)" != Linux ]; then
 fi
 
 sudo apt-get update
+# SDL opens a window of Wayland by these four libraries, which every desktop of Wayland has.
+sudo apt-get install -y libwayland-client0 libwayland-cursor0 libwayland-egl1 libxkbcommon0
 sudo apt-get install -y xvfb mutter libdecor-0-plugin-1-cairo python3-gi pulseaudio pipewire pipewire-pulse wireplumber dbus
 Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
 there /tmp/.X11-unix/X99
