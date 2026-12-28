@@ -14,6 +14,7 @@ using Ip = std::uint32_t;    // an IPv4 address, the first byte highest
 
 constexpr Ip ip(std::uint32_t a, std::uint32_t b, std::uint32_t c, std::uint32_t d) { return a << 24 | b << 16 | c << 8 | d; }
 std::string text(Ip address);
+std::optional<Ip> read_ip(std::string_view text);    // four numbers with points between, and nothing else
 
 inline constexpr std::uint16_t kArp = 0x0806, kIpv4 = 0x0800;
 inline constexpr std::uint8_t  kIcmp = 1, kTcp = 6, kUdp = 17;
@@ -146,6 +147,21 @@ std::uint32_t pseudo(Ip source, Ip destination, std::uint8_t protocol, std::size
 }  // namespace
 
 std::string text(Ip a) { return std::format("{}.{}.{}.{}", a >> 24, a >> 16 & 255, a >> 8 & 255, a & 255); }
+
+std::optional<Ip> read_ip(std::string_view text) {
+    Ip out = 0;
+    for (int i = 0; i < 4; ++i) {
+        unsigned one = 0;
+        const auto [end, wrong] = std::from_chars(text.data(), text.data() + text.size(), one);
+        const auto length = static_cast<std::size_t>(end - text.data());
+        if (wrong != std::errc{} || one > 255 || length > 3) return std::nullopt;
+        out = out << 8 | one;
+        text.remove_prefix(length);
+        if (i < 3 && !text.starts_with('.')) return std::nullopt;
+        if (i < 3) text.remove_prefix(1);
+    }
+    return text.empty() ? std::optional(out) : std::nullopt;
+}
 
 std::optional<Ethernet> ethernet(Bytes frame) {
     if (frame.size() < 14) return std::nullopt;

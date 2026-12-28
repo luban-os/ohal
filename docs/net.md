@@ -35,11 +35,25 @@ not. It may wait and is called on the threads that connect. It alone decides:
   address.
 - A connection to any other address is asked for with that address as text; the gateway's, with
   `Options::loopback`, as 127.0.0.1.
-- Datagrams other than those to the name server are refused.
+- Datagrams other than those to the name server are refused, or, with `Options::datagram(from_port, address,
+  port, payload)`, are the owner's too: also those to all, 255.255.255.255 and 10.0.2.255.
+
+## Who comes to the guest
+
+Nothing listens on the host for a guest. Its owner brings it what is to come:
+
+| Function | What the guest sees |
+|---|---|
+| `open(from, port, connection, took)` | a connection from the address `from` to its `port`. The guest is asked as a host asks, at most five times a second apart; `took` says whether it took the connection, which is closed where it did not |
+| `datagram(from, from_port, port, payload)` | a datagram from that address and port |
+
+`from` is any address: a guest's own network need not hold it, and its answer goes to the gateway, which is this
+network. Guests are thereby on one network with each other where their owner opens to one what another's
+`connect` asks for, and gives each the datagrams another sends to all; no frame of one is ever seen by another.
 
 ## Bounds
 
-256 connections, of which 64 being opened; 65535 bytes held for the host on each; 64 flows of datagrams, the one
+256 connections, of which 64 being opened, and as many waiting for the guest to take them; 65535 bytes held for the host on each; 64 flows of datagrams, the one
 used longest ago giving its place; 16 names looked up at a time; 4096 names given an address, and as many
 addresses remembered for their names; 1024 frames waiting from the guest and 1024 for it; a frame from the
 guest as long as the MTU and 18 bytes. What is past a bound is refused or dropped, as a network does.

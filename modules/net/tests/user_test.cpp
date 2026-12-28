@@ -884,6 +884,99 @@ UTest Net__AnOwnerThatConnectsIsAskedByNameAndNothingElseLeaves{"Net.AnOwnerThat
     expect(eq(elsewhere.load(), 0));
 }};
 
+// Somebody whom the owner brings comes to the guest, which takes them at one port and at no other.
+UTest Net__AnAddressIsReadAsItIsWritten{"Net.AnAddressIsReadAsItIsWritten", tag{"net"}, [] {
+    for (const auto to : {packet::ip(0, 0, 0, 0), packet::ip(10, 77, 1, 15), packet::ip(255, 255, 255, 255)}) expect(packet::read_ip(packet::text(to)) == std::optional(to));
+    for (const auto* no : {"", "10", "10.0.2", "10.0.2.", "10.0.2.256", "10.0.2.15.", "10.0.2.15 ", "10.0.2.-1", "a.b.c.d", "::1", "10.0.2.0015"}) expect(!packet::read_ip(no)) << no;
+}};
+
+UTest Net__WhoeverTheOwnerBringsComesToTheGuest{"Net.WhoeverTheOwnerBringsComesToTheGuest", tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    Guest guest(user::Options{});
+    ping(guest, 1);
+    expect(eq(pinged(guest).value_or(0), 1u)) << "the network knows the guest's card by what it sent";
+    constexpr Ip kFrom = packet::ip(192, 168, 1, 12);
+    std::promise<bool> took;
+    const auto pair = kal::conn::pair(kal::conn::stream);
+    expect(fatal(pair.e == kal_ok));
+    guest.network.open(kFrom, 7411, pair.a, [&](bool is) { took.set_value(is); });
+    const auto asked = guest.packet_in();
+    const auto syn   = asked ? packet::tcp(packet::Ipv4{asked->from, user::kGuest, packet::kTcp, {}, asked->body}) : std::nullopt;
+    expect(fatal(syn && eq(asked->from, kFrom) && syn->flags == packet::kSyn && eq(syn->destination_port, 7411) && syn->mss.has_value()));
+    Tcp tcp{guest, 7411, kFrom, syn->source_port};
+    tcp.expected = syn->sequence + 1;
+    tcp.segment(packet::kSyn | packet::kAck);
+    expect(tcp.step() && eq(tcp.acknowledged, tcp.sent)) << "what it answered was heard";
+    expect(took.get_future().get());
+    const auto end = kal::conn::stream_of(pair.b);
+    expect(eq(kal_stream_write(end, "from outside", 12), kal_intptr{12}) && tcp.receive(12) && tcp.received == "from outside");
+    expect(tcp.send("from the guest"));
+    std::array<char, 32> buffer;
+    expect(eq(kal::timeout::read(end, buffer.data(), buffer.size(), kBound), kal_intptr{14}) && std::string_view(buffer.data(), 14) == "from the guest");
+    kal::conn::close(pair.b);
+    while (!tcp.ended && tcp.step()) {}
+    expect(tcp.ended);
+
+    // Where the guest takes nobody it says so, and whoever came finds the end of the connection.
+    std::promise<bool> refused;
+    const auto other = kal::conn::pair(kal::conn::stream);
+    guest.network.open(kFrom, 7412, other.a, [&](bool is) { refused.set_value(is); });
+    const auto again = guest.packet_in();
+    const auto s     = again ? packet::tcp(packet::Ipv4{again->from, user::kGuest, packet::kTcp, {}, again->body}) : std::nullopt;
+    expect(fatal(s && s->flags == packet::kSyn && s->source_port != syn->source_port));
+    Tcp nobody{guest, 7412, kFrom, s->source_port};
+    nobody.expected = s->sequence + 1, nobody.sent = 0;
+    nobody.segment(packet::kRst | packet::kAck);
+    expect(!refused.get_future().get());
+    expect(eq(kal::timeout::read(kal::conn::stream_of(other.b), buffer.data(), buffer.size(), kBound), kal_intptr{0}));
+    kal::conn::close(other.b);
+}};
+
+// A guest that says nothing is asked five times, a second apart, and then nobody waits for it.
+UTest Net__AGuestThatDoesNotAnswerIsAskedAgain{"Net.AGuestThatDoesNotAnswerIsAskedAgain", tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    Guest guest(user::Options{});
+    std::promise<bool> took;
+    const auto pair = kal::conn::pair(kal::conn::stream);
+    guest.network.open(packet::ip(192, 168, 1, 12), 7411, pair.a, [&](bool is) { took.set_value(is); });
+    std::set<std::uint32_t> places;
+    for (int i = 0; i < 5; ++i) {
+        const auto asked = guest.packet_in();
+        const auto s     = asked ? packet::tcp(packet::Ipv4{asked->from, user::kGuest, packet::kTcp, {}, asked->body}) : std::nullopt;
+        expect(fatal(s && s->flags == packet::kSyn)) << i;
+        places.insert(s->sequence);
+    }
+    expect(eq(places.size(), 1uz) && !took.get_future().get());
+    kal::conn::close(pair.b);
+}};
+
+// Datagrams are the owner's to bring as well: one to all, and one for the guest.
+UTest Net__TheOwnerBringsDatagrams{"Net.TheOwnerBringsDatagrams", tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    const auto               owner = std::make_shared<Owner>();
+    std::mutex               lock;
+    std::condition_variable  came;
+    std::vector<std::string> sent;
+    user::Options            options;
+    options.connect  = Owner::connect(owner);
+    options.datagram = [&](std::uint16_t from, Ip to, std::uint16_t port, Bytes payload) {
+        const std::scoped_lock held{lock};
+        sent.push_back(std::format("{}>{}:{} {}", from, packet::text(to), port, text(payload)));
+        came.notify_all();
+    };
+    Guest guest(std::move(options));
+    guest.send_udp(packet::ip(255, 255, 255, 255), 5000, 7412, bytes("who is there"));
+    guest.send_udp(packet::ip(192, 168, 1, 9), 5000, 7413, bytes("you"));
+    {
+        std::unique_lock held{lock};
+        expect(fatal(came.wait_for(held, kPatience, [&] { return sent.size() == 2; })));
+        expect(eq(sent[0], "5000>255.255.255.255:7412 who is there") && eq(sent[1], "5000>192.168.1.9:7413 you"));
+    }
+    guest.network.datagram(packet::ip(192, 168, 1, 9), 6000, 7412, bytes("I am"));
+    const auto got = guest.packet_in();
+    expect(got && eq(got->from, packet::ip(192, 168, 1, 9)) && eq(got->port, 6000) && eq(got->to, 7412) && eq(text(got->body), "I am"));
+    guest.network.datagram(packet::ip(192, 168, 1, 9), 6000, 7412, Frame(1473));
+    ping(guest, 3);
+    expect(eq(pinged(guest).value_or(0), 3u)) << "one larger than a frame is not given";
+}};
+
 // The bounds of the network, each at the bound and one past it.
 UTest Net__ConnectionsAndThoseBeingOpenedAreBounded{"Net.ConnectionsAndThoseBeingOpenedAreBounded",
     tag{"net"}, clause{"HAL-NET-USER"}, [] {
