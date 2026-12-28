@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs the cases of modules/display and modules/audio before a system's own windows and sound (CI job `desktop`). No case may be
-# skipped, and what a system lacks is made: on Linux an X server without a monitor, and sound servers with an endpoint nobody hears.
+# skipped, and what a system lacks is made: on Linux an X server and a Wayland compositor without a monitor, and sound servers with an
+# endpoint nobody hears.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 # modules/terminal has mcpp build another plan of this workspace while its own is built, which mcpp says of itself fails at times.
@@ -19,7 +20,7 @@ cases() {
   done
   # Why a package did not build is said by mcpp alone.
   [ -n "$well" ] || { ! grep -q 'mcpp test --no-run failed' run.txt || mcpp test --no-run --workspace 2>&1 | grep -v '^ \{2\}\(impact\|help\)' | tail -40; exit 1; }
-  grep -qE '^run .* 0 skipped' run.txt || { echo "::error::a case was skipped"; exit 1; }
+  grep -qE '^run .* 0 skipped' run.txt || { mtest query --status skip --runs 1; echo "::error::a case was skipped"; exit 1; }
   echo "::endgroup::"
 }
 # there <file>: waits for what a server makes when it serves.
@@ -31,10 +32,24 @@ if [ "$(uname -s)" != Linux ]; then
 fi
 
 sudo apt-get update
-sudo apt-get install -y xvfb pulseaudio pipewire pipewire-pulse wireplumber dbus
+# SDL opens a window of Wayland by these four libraries, which every desktop of Wayland has.
+sudo apt-get install -y libwayland-client0 libwayland-cursor0 libwayland-egl1 libxkbcommon0
+sudo apt-get install -y xvfb mutter libdecor-0-plugin-1-cairo python3-gi pulseaudio pipewire pipewire-pulse wireplumber dbus
 Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
 there /tmp/.X11-unix/X99
 cases "windows of an X server" '*display/*' OPENHAL_TEST_WINDOWS=nobody DISPLAY=:99
+
+# The programs of the cases are started by the C library they were built with, which looks in no directory of the system's by itself;
+# what is packed for others is started by the system's own.
+# GNOME's compositor, which has no X server beside it here and leaves the border of a window to the program.
+own="${RUNNER_TEMP:-/tmp}/wayland"; mkdir -p -m 700 "$own"
+(
+  export HOME="$own" XDG_RUNTIME_DIR="$own"
+  exec dbus-run-session -- sh -c 'mutter --headless --wayland --no-x11 --virtual-monitor 1280x720 --wayland-display nobody & exec /usr/bin/python3 "$0"' "$PWD/tools/ci/person.py"
+) >"$own/mutter.log" 2>&1 &
+there "$own/nobody"
+cases "windows of a Wayland compositor" '*display/*' OPENHAL_TEST_WINDOWS=nobody SDL_VIDEO_DRIVER=wayland WAYLAND_DISPLAY=nobody \
+  "XDG_RUNTIME_DIR=$own" "LD_LIBRARY_PATH=$(dirname "$(/sbin/ldconfig -p | awk '/libwayland-client\.so\.0/ { print $NF; exit }')")"
 
 own="${RUNNER_TEMP:-/tmp}/sound"; mkdir -p "$own/pulse" "$own/pipewire"
 HOME="$own" XDG_RUNTIME_DIR="$own/pulse" pulseaudio -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no \

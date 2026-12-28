@@ -19,7 +19,7 @@ taken away. A monitor is there by itself. Both are one class, and a program that
 
 | | Windows | Monitors (`--monitors`) |
 |---|---|---|
-| Systems | Linux with X11, macOS, Windows, by SDL | Linux, by DRM and evdev; a machine's, which nobody else drives |
+| Systems | Linux with Wayland or X11, macOS, Windows, by SDL | Linux, by DRM and evdev; a machine's, which nobody else drives |
 | A picture is shown | by the window system, at its pace | at the next picture of the monitor's mode |
 | Input | of the window that has it, with the text an input method gives | every device that is there, as it reports |
 | Beside pictures | clipboard, what is dropped, the file chooser, menus, the pointer's shape | the pointer's shape |
@@ -45,12 +45,16 @@ taken away. A monitor is there by itself. Both are one class, and a program that
 ## Tests
 
 The conversations are checked by openhal's own checks (`openhal.conformance`) over displays and sound in memory, over SDL's pretended
-systems, and in the CI over real ones: an X server without a monitor, a sound server with an endpoint nobody hears, and the desktops
-of macOS and Windows. A machine's monitors, input devices and sound devices are checked in a machine, by
+systems, and in the CI over real ones: an X server and a Wayland compositor without a monitor, a sound server with an endpoint nobody
+hears, and the desktops of macOS and Windows. A machine's monitors, input devices and sound devices are checked in a machine, by
 [mvm](https://github.com/luban-os/mvm)'s tests.
 
 ## Limits
 
-- A desktop of Wayland alone is reached by Xwayland.
+- On Linux SDL takes Wayland where the compositor has the protocol `fifo-v1` (GNOME 48, KDE Plasma 6.4) or no X server answers, and X11
+  otherwise. `SDL_VIDEO_DRIVER=wayland` or `x11` decides it.
+- Wayland tells no window where it lies, so `room_*` of a display has no size there; it gives the clipboard to a program that somebody
+  has pressed a button or a key for, and to no other. The border of a window on GNOME is drawn by libdecor, and without that
+  library there is none.
 - `openhal-display --monitors` draws by copying into memory of the card's, not by the card. It takes one card's monitors.
 - A window that draws its own frame has no snap menu of Windows over its button for the whole screen.

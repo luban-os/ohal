@@ -1,4 +1,4 @@
-// Displays that are windows of this system, by SDL: Win32, Cocoa and X11 from one source.
+// Displays that are windows of this system, by SDL: Win32, Cocoa, Wayland and X11 from one source.
 //
 // SDL is one for a program and its windows are of the thread that started it, so one of these lives at a time and all is done on
 // the conversation's thread. While a person sizes a window some systems keep that thread; SDL then calls a watch, and the
