@@ -43,6 +43,21 @@ std::string why() {
     return said.empty() ? "SDL says no reason" : std::string(said);
 }
 
+// A window's name. An X library that comes with the program and finds no data for its locale converts none and says so to
+// nobody: the window would be nameless in every list of the system's. So the name is said in UTF-8 as well, as it is.
+void names(SDL_Window* window, const std::string& title) {
+    SDL_SetWindowTitle(window, title.c_str());
+    const auto  of      = SDL_GetWindowProperties(window);
+    auto* const display = SDL_GetPointerProperty(of, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr);
+    const auto  number  = static_cast<unsigned long>(SDL_GetNumberProperty(of, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
+    if (!display || !number) return;
+    static SDL_SharedObject* const library = SDL_LoadObject("libX11.so.6");
+    if (!library) return;
+    const auto atom   = reinterpret_cast<unsigned long (*)(void*, const char*, int)>(SDL_LoadFunction(library, "XInternAtom"));
+    const auto change = reinterpret_cast<int (*)(void*, unsigned long, unsigned long, unsigned long, int, int, const unsigned char*, int)>(SDL_LoadFunction(library, "XChangeProperty"));
+    if (atom && change) change(display, number, atom(display, "_NET_WM_NAME", 0), atom(display, "UTF8_STRING", 0), 8, 0, reinterpret_cast<const unsigned char*>(title.data()), static_cast<int>(title.size()));
+}
+
 // A key in the system's words: SDL's scancodes are the usages of a USB keyboard, and a few of its own.
 std::uint16_t evdev_of(SDL_Scancode key) {
     if (key < std::size(kEvdevOfUsage)) return kEvdevOfUsage[key];
@@ -239,7 +254,7 @@ public:
         auto* window = w.window.get();
         const auto density = SDL_GetWindowPixelDensity(window);
         const auto units   = [&](std::uint32_t pixels) { return static_cast<int>(std::lround(static_cast<float>(pixels) / (density > 0 ? density : 1.f))); };
-        SDL_SetWindowTitle(window, s.title.c_str());
+        names(window, s.title);
         SDL_SetWindowMinimumSize(window, units(s.least_width), units(s.least_height));
         SDL_SetWindowMaximumSize(window, units(s.most_width), units(s.most_height));
         if (icon) {
@@ -369,6 +384,7 @@ private:
         SDL_DestroyProperties(properties);
         if (w.window) w.renderer.reset(SDL_CreateRenderer(w.window.get(), nullptr));
         if (!w.renderer) return talk_->say(Gone{o.display, std::format("no window can be made: {}", why())});
+        names(w.window.get(), o.title);
         SDL_SetNumberProperty(SDL_GetWindowProperties(w.window.get()), "openhal.display", o.display);
         auto& there = windows_.emplace(o.display, std::move(w)).first->second;
         there.is = {.display = o.display, .origin = Origin::hosted};
