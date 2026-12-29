@@ -255,7 +255,10 @@ std::vector<std::string> Headless::parts() const {
 
 void Headless::begin(Talk& talk) {
     const std::lock_guard held{s_->mutex};
+    // Nothing is left of the user before: neither what they were lent, nor what they had put on the clipboard. What a person had copied is.
     s_->talk = &talk;
+    s_->shapes.clear(), s_->dropped.clear(), s_->typed_to = s_->pointed_at = 0;
+    if (s_->clipboard.users) s_->clipboard = {};
     auto id = kFirst;
     for (const auto& f : s_->options.displays) {
         State::Shape s;
@@ -273,7 +276,9 @@ void Headless::begin(Talk& talk) {
                Capabilities{.device = kTouch, .kinds = input::kind::touch,
                             .axes = {ev::abs_slot, 0, 9, ev::abs_tracking, 0, 65535, ev::abs_touch_x, 0, input::kAxisMost, ev::abs_touch_y, 0, input::kAxisMost, ev::abs_touch_pressure, 0, 255}});
     if (!s_->shapes.empty()) s_->lead_typing(s_->shapes.begin()->first);
-    if (s_->options.lends) talk.say(s_->looks);
+    if (!s_->options.lends) return;
+    talk.say(s_->looks);
+    if (!s_->clipboard.types.empty()) talk.say(Offer{.place = Place::clipboard, .number = s_->clipboard.number, .types = s_->clipboard.types});
 }
 
 void Headless::frame(std::uint32_t display, std::uint64_t number, Picture picture, std::vector<Rect> changed) {
