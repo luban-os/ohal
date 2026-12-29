@@ -38,6 +38,29 @@ UTest Link__AMessageArrivesWholeWithMemoryBothSee{"Link.AMessageArrivesWholeWith
     expect(!theirs->receive().has_value());
 }};
 
+// Memory that came from one is given to the next, though it was read here meanwhile; on every system, also where it had to be mapped for that.
+UTest Link__AKeptMemoryIsHandedOn{"Link.AKeptMemoryIsHandedOn", tag{"link"}, clause{"HAL-LINK"}, [] {
+    auto one = End::pair(), other = End::pair();
+    expect(fatal(one.has_value() && other.has_value()));
+    auto made = Shared::make(Shared::unit());
+    expect(fatal(made.has_value()));
+    (*made)->bytes()[3] = std::byte{7};
+    expect(one->first->send(bytes("here"), std::span(&(*made)->file(), 1)));
+    auto came = one->second->receive();
+    expect(fatal((came && came->handles.size() == 1)));
+    const auto kept = Shared::keep(std::move(came->handles[0]), Shared::unit());
+    expect(fatal(kept.has_value()));
+    std::array<std::byte, 4> read{};
+    expect((*kept)->read(0, read) && read[3] == std::byte{7});
+    for (int i = 0; i < 2; ++i) {
+        expect(other->first->send(bytes("there"), std::span(&(*kept)->file(), 1)));
+        const auto next = other->second->receive();
+        expect(fatal((next && next->handles.size() == 1)));
+        const auto seen = Shared::map(next->handles[0], Shared::unit(), false);
+        expect((seen && (*seen)->bytes()[3] == std::byte{7}));
+    }
+}};
+
 UTest Link__AnInboxGathersWhatComes{"Link.AnInboxGathersWhatComes", tag{"link"}, clause{"HAL-LINK"}, [] {
     auto ends = End::pair();
     expect(fatal(ends.has_value()));

@@ -55,7 +55,7 @@ public:
     std::span<std::byte> bytes() const { return bytes_; }    // none where it is not mapped
     // What lies there now. False where it is not as long any more.
     bool read(std::uint64_t offset, std::span<std::byte> into) const;
-    // The file of one that was made here, to be sent; it stays this one's.
+    // The file of one that was made or kept here, to be sent; it stays this one's.
     const Held& file() const { return file_; }
 
 private:
@@ -207,8 +207,11 @@ bool memory_can_be_read() {
 std::expected<std::shared_ptr<Shared>, std::string> Shared::keep(Held held, std::uint64_t bytes) {
     const kal_file file{held.file()};
     if (!as_long_as(file, bytes)) return std::unexpected(std::string(kShorter));
-    if (!can_be_read(file)) return memory_can_be_read() ? std::unexpected("the memory file cannot be read") : map(held, bytes, false);
-    return std::shared_ptr<Shared>(new Shared({}, std::move(held), bytes));
+    if (can_be_read(file)) return std::shared_ptr<Shared>(new Shared({}, std::move(held), bytes));
+    if (memory_can_be_read()) return std::unexpected("the memory file cannot be read");
+    auto mapped = map(held, bytes, false);
+    if (mapped) (*mapped)->file_ = std::move(held);
+    return mapped;
 }
 
 std::expected<std::shared_ptr<Shared>, std::string> Shared::known(const Held& held, std::uint64_t bytes) {

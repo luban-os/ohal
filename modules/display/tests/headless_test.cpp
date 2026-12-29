@@ -295,6 +295,49 @@ UTest Display__TheSystemsBeneathIsCarried{"Display.TheSystemsBeneathIsCarried", 
     std::filesystem::remove_all(at, ignored);
 }};
 
+// One user after another at the same displays: the second finds nothing of the first, and what a person had copied.
+UTest Display__EachUserBeginsAnew{"Display.EachUserBeginsAnew", tag{"display"}, clause{"HAL-DISPLAY"}, [] {
+    Headless   backend{{.lends = true}};
+    const auto meets = [&](std::jthread& provides) -> std::shared_ptr<client::Displays> {
+        auto ends = link::End::pair();
+        provides = std::jthread{[&backend, end = std::move(ends->second)] { display::serve(end, backend); }};
+        auto met = client::Displays::at({std::move(ends->first), nullptr});
+        return met ? *std::move(met) : nullptr;
+    };
+    const auto opens = [](client::Displays& user, std::uint32_t& typed) {
+        user.say(Open{.display = kAskedFor + 1, .title = "one", .width = 40, .height = 30});
+        while (auto said = user.wait(10s))
+            if (const auto* s = std::get_if<State>(&*said); s && (s->flags & is::typed_to)) return typed = s->display, true;
+        return false;
+    };
+    std::uint32_t typed = 0;
+    {
+        std::jthread provides;
+        const auto   user = meets(provides);
+        expect(fatal(user != nullptr));
+        expect(opens(*user, typed) && typed == kAskedFor + 1);
+        user->say(Offer{.number = 4, .types = {"text/plain"}});
+        for (int i = 0; i < 1000 && backend.copied().empty(); ++i) std::this_thread::sleep_for(10ms);
+        expect(!backend.copied().empty());
+    }
+    {
+        std::jthread provides;
+        const auto   user = meets(provides);
+        expect(fatal(user != nullptr));
+        expect(opens(*user, typed) && typed == kAskedFor + 1) << "the number is free again";
+        expect(backend.copied().empty()) << "what a user that is gone had offered is not to be had";
+        backend.copies("text/plain", {std::byte{'a'}});
+        for (int i = 0; i < 1000 && backend.copied().empty(); ++i) std::this_thread::sleep_for(10ms);
+    }
+    std::jthread provides;
+    const auto   user = meets(provides);
+    expect(fatal(user != nullptr));
+    bool offered = false;
+    while (auto said = user->wait(10s))
+        if (const auto* o = std::get_if<Offer>(&*said)) { offered = o->types == std::vector<std::string>{"text/plain"}; break; }
+    expect(offered) << "what a person copied still is";
+}};
+
 UTest Display__WhatWasNotGivenIsNotThere{"Display.WhatWasNotGivenIsNotThere", tag{"display"}, clause{"HAL-DISPLAY"}, [] {
     Desk desk{{.displays = {kScreen}, .lends = true}, {"hosted"}};
     expect(fatal(desk.user != nullptr));
