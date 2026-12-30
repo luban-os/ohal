@@ -11,6 +11,9 @@ import openbus;
 import luban.xbus.node;
 import luban.xbus.router;
 import nlohmann.json;
+import openhal.terminal;
+import openhal.terminal.pty.bus;
+import openhal.terminal.pty.session;
 
 using namespace mcpplibs::mtest;
 using namespace std::chrono_literals;
@@ -201,7 +204,7 @@ struct Bus {
         std::filesystem::remove_all(at, ignored);
     }
     std::string name() const { return (at / "bus.sock").generic_string(); }
-    xbus::Address address() const { return {"local", name()}; }
+    xbus::Address address() const { return {"unix", name()}; }    // a stream, which an image's router and a program meet at
     void up() {
         stop = false;
         router = std::make_unique<xbus::Router>(xbus::RouterOptions{.root = "host/test", .listen = {address()}, .permissions = xbus::Permissions::all()});
@@ -679,4 +682,133 @@ UTest Provider__IsReachedThroughARouterThatIsAnImage{"Provider.IsReachedThroughA
     expect(look.type("quit\r"));
     expect(look.ends());
     expect(eq(terminal.status(), 3));
+}};
+
+// ── the looking side (openhal.terminal.pty.bus) ──
+
+namespace {
+
+namespace looking = openhal::terminal::pty::bus;
+
+// What a session was told: its output and its program's end.
+struct Told {
+    std::mutex                                 lock;
+    std::condition_variable                    changed;
+    std::string                                written;
+    std::optional<openhal::terminal::Status>   ended;
+
+    openhal::terminal::pty::Output output() {
+        return [this](std::span<const std::byte> bytes) {
+            const std::scoped_lock held{lock};
+            written.append(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            changed.notify_all();
+        };
+    }
+    openhal::terminal::pty::Ended end() {
+        return [this](openhal::terminal::Status status) {
+            const std::scoped_lock held{lock};
+            ended = status;
+            changed.notify_all();
+        };
+    }
+    bool shows(std::string_view what) {
+        std::unique_lock held{lock};
+        return changed.wait_for(held, 30s, [&] { return holds_text(written, what); });
+    }
+    std::optional<openhal::terminal::Status> status() {
+        std::unique_lock held{lock};
+        changed.wait_for(held, 30s, [&] { return ended.has_value(); });
+        return ended;
+    }
+};
+
+bool type(openhal::terminal::pty::Session& session, std::string_view text) { return session.type(std::as_bytes(std::span(text))); }
+
+looking::At at_of(const Bus& bus) { return {.router = bus.name(), .path = std::string(kPath)}; }
+
+openhal::terminal::Program program_of(std::string_view child) { return {.argv = copy(child), .env = {}, .cwd = {}}; }
+
+}  // namespace
+
+UTest Looking__StartsAProgramAndSeesIt{"Looking.StartsAProgramAndSeesIt", tag{"terminal"}, clause{"HAL-TERMINAL-PROGRAM"}, [] {
+    need_terminals();
+    Bus  bus;
+    Told told;
+    auto session = looking::start(at_of(bus), built(), program_of("openhal.terminal.answers"), {80, 24}, told.output(), told.end());
+    expect(fatal(session.has_value())) << session.error_or("");
+    expect((*session)->resize({100, 30}));
+    expect(type(**session, "one\r"));
+    expect(told.shows("got one by ")) << told.written;
+    expect(type(**session, "quit\r"));
+    const auto status = told.status();
+    expect(fatal(status.has_value())) << told.written;
+    expect(eq(status->code, 3));
+}};
+
+UTest Looking__IsLeftAndJoinsAgainWhenTheRouterIsStartedAnew{"Looking.IsLeftAndJoinsAgainWhenTheRouterIsStartedAnew", tag{"terminal"},
+                                                             clause{"HAL-TERMINAL-PROGRAM"}, [] {
+    need_terminals();
+    Bus  bus;
+    Told before;
+    {
+        auto session = looking::start(at_of(bus), built(), program_of("openhal.terminal.answers"), {80, 24}, before.output(), before.end());
+        expect(fatal(session.has_value())) << session.error_or("");
+        expect(type(**session, "one\r"));
+        expect(before.shows("got one by ")) << before.written;
+        (*session)->leave();
+    }
+    expect(!before.ended) << "left, not ended";
+    // As an application closed and opened again: its router goes and comes back under the same name.
+    bus.down();
+    bus.up();
+    Told after;
+    auto joined = looking::join(at_of(bus), {80, 24}, after.output(), after.end());
+    expect(fatal(joined.has_value())) << joined.error_or("");
+    expect(after.shows("got one by ")) << "what was kept: " << after.written;
+    expect(type(**joined, "two\r"));
+    expect(after.shows("got two by ")) << after.written;
+    expect(type(**joined, "quit\r"));
+    const auto status = after.status();
+    expect(fatal(status.has_value())) << after.written;
+    expect(eq(status->code, 3));
+}};
+
+UTest Looking__EndingTheSessionEndsItsProgram{"Looking.EndingTheSessionEndsItsProgram", tag{"terminal"}, clause{"HAL-TERMINAL-PROGRAM"}, [] {
+    need_terminals();
+    Bus  bus;
+    Told told;
+    {
+        auto session = looking::start(at_of(bus), built(), program_of("openhal.terminal.sized"), {80, 24}, told.output(), told.end());
+        expect(fatal(session.has_value())) << session.error_or("");
+        expect(told.shows("up")) << told.written;
+    }
+    expect(told.ended.has_value()) << "told before the session is gone";
+}};
+
+UTest Looking__SaysWhyNothingIsStarted{"Looking.SaysWhyNothingIsStarted", tag{"terminal"}, clause{"HAL-TERMINAL-PROGRAM"}, [] {
+    need_terminals();
+    Bus  bus;
+    Told told;
+    const auto none = looking::start(at_of(bus), built(), {.argv = {"/no/such/program"}, .env = {}, .cwd = {}}, {80, 24}, told.output(), told.end());
+    expect(!none.has_value());
+    expect(!none.error_or("").empty()) << "with the maker's words";
+}};
+
+// An ok image's `run` is openhal-terminal's: the maker and the router are given (elsewhere they are not read).
+UTest Looking__AnImagesSessionIsMadeByTheGivenMaker{"Looking.AnImagesSessionIsMadeByTheGivenMaker", tag{"terminal"},
+                                                    clause{"HAL-TERMINAL-PROGRAM"}, [] {
+    need_terminals();
+    if (!std::filesystem::exists("/bin/sh")) skip("written for a POSIX shell");
+    Bus bus;
+    openhal::terminal::pty::given({.maker = built(), .router = bus.name()});
+    Told told;
+    auto session = openhal::terminal::pty::run({.argv = {"/bin/sh", "-c", "read a; echo got \"$a\"; read b; exit 3"}, .env = {}, .cwd = {}},
+                                               {80, 24}, told.output(), told.end());
+    expect(fatal(session.has_value())) << session.error_or("");
+    expect(type(**session, "one\r"));
+    expect(told.shows("got one")) << told.written;
+    expect(type(**session, "quit\r"));
+    const auto status = told.status();
+    expect(fatal(status.has_value())) << told.written;
+    expect(eq(status->code, 3));
 }};

@@ -21,6 +21,7 @@ openlifa.openhal = "0.7.0"
 openbus.openbus = { git = "https://github.com/luban-os/base.git", rev = "950350cad8ed496108ede47cab4dacafadd8d56d" }
 luban.xbus      = { git = "https://github.com/luban-os/base.git", rev = "950350cad8ed496108ede47cab4dacafadd8d56d" }
 nlohmann.json   = "3.12.0"
+mcpplibs.os     = "0.4.27"  # the looking side starts openhal-terminal (bus.cppm)
 
 [build]
 sources = ["src/*.cppm"]
@@ -31,13 +32,15 @@ sources = ["src/native/posix.cpp"]
 [target.'cfg(windows)'.build]
 sources = ["src/native/windows.cpp"]
 
-[target.'cfg(not(any(linux, macos, windows)))'.build]
+[target.'cfg(os = "openkal")'.build]
+sources = ["src/native/bus.cpp"]
+
+[target.'cfg(not(any(linux, macos, windows, os = "openkal")))'.build]
 sources = ["src/native/none.cpp"]
 
 [dev-dependencies]
 openlifa.openhal-conformance = "0.7.0"
 mcpplibs.mtest = "0.11.6"
-mcpplibs.os    = "0.4.27"
 
 [test]
 programs = "directory"

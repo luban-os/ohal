@@ -23,6 +23,14 @@ using Ended = std::function<void(Status)>;
 // and `ended` are called from a thread of the session's: `ended` once, after the last of the output.
 std::expected<std::unique_ptr<Session>, std::string> run(const Program& program, Size size, Output output, Ended ended);
 
+// An image's system has no pseudo-terminal of its own to make: whoever runs the image names the program that makes
+// them (openhal-terminal, §10.7) and the openbus router they are offered on. Elsewhere this is not read.
+struct Makers {
+    std::filesystem::path maker;
+    std::string           router;    // where the router's stream socket is (it listens on `unix:<router>`)
+};
+void given(Makers makers);
+
 // Why no program can be put on a terminal here; empty when one can.
 std::string unavailable();
 
@@ -32,5 +40,21 @@ void stand_apart();
 
 // The words this program was started with, after its own name, as UTF-8.
 std::vector<std::string> words_of(int argc, char** argv);
+
+}  // namespace openhal::terminal::pty
+
+namespace openhal::terminal::pty {
+
+// What `given` said last.
+inline std::mutex           makers_guard;
+inline std::optional<Makers> makers_given;
+inline std::optional<Makers> makers() {
+    const std::scoped_lock held{makers_guard};
+    return makers_given;
+}
+void given(Makers said) {
+    const std::scoped_lock held{makers_guard};
+    makers_given = std::move(said);
+}
 
 }  // namespace openhal::terminal::pty
