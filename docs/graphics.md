@@ -61,7 +61,7 @@ waited for, and no extension listed whose commands it does not know.
 
 ## What it costs
 
-On a Linux with an RTX 4080, a frame of 256 x 256 pixels, recorded, submitted and waited for (`tools/measure` of mvulkan):
+On a Linux desktop with a discrete GPU, a frame of 256 x 256 pixels, recorded, submitted and waited for (`tools/measure` of mvulkan):
 
 | Draws | Directly | By a provider |
 |---|---|---|
