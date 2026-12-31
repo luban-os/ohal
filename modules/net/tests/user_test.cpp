@@ -934,6 +934,8 @@ UTest Net__WhoeverTheOwnerBringsComesToTheGuest{"Net.WhoeverTheOwnerBringsComesT
 // A guest that says nothing is asked five times, a second apart, and then nobody waits for it.
 UTest Net__AGuestThatDoesNotAnswerIsAskedAgain{"Net.AGuestThatDoesNotAnswerIsAskedAgain", tag{"net"}, clause{"HAL-NET-USER"}, [] {
     Guest guest(user::Options{});
+    ping(guest, 1);
+    static_cast<void>(pinged(guest));
     std::promise<bool> took;
     const auto pair = kal::conn::pair(kal::conn::stream);
     guest.network.open(packet::ip(192, 168, 1, 12), 7411, pair.a, [&](bool is) { took.set_value(is); });
@@ -945,6 +947,26 @@ UTest Net__AGuestThatDoesNotAnswerIsAskedAgain{"Net.AGuestThatDoesNotAnswerIsAsk
         places.insert(s->sequence);
     }
     expect(eq(places.size(), 1uz) && !took.get_future().get());
+    kal::conn::close(pair.b);
+}};
+
+// One that sent nothing yet, as a server that waits, is asked for the address of its card; what was for it comes then.
+UTest Net__AGuestThatWasSilentIsFound{"Net.AGuestThatWasSilentIsFound", tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    Guest guest(user::Options{});
+    constexpr Ip kFrom = packet::ip(192, 168, 1, 12);
+    const auto pair = kal::conn::pair(kal::conn::stream);
+    guest.network.open(kFrom, 7411, pair.a, {});
+    const auto first = guest.next();
+    const auto ethernet = first ? packet::ethernet(*first) : std::nullopt;
+    const auto asked = ethernet && ethernet->type == packet::kArp ? packet::arp(ethernet->payload) : std::nullopt;
+    expect(fatal(asked && asked->operation == 1 && asked->target_ip == user::kGuest && asked->sender == user::kGatewayAddress && (ethernet->destination[0] & 1)));
+    guest.network.datagram(kFrom, 6000, 7412, bytes("I am"));
+    guest.network.from_guest(packet::arp_answer(*asked, kMine));
+    const auto syn = guest.packet_in();
+    const auto s   = syn ? packet::tcp(packet::Ipv4{syn->from, user::kGuest, packet::kTcp, {}, syn->body}) : std::nullopt;
+    expect(s && s->flags == packet::kSyn && eq(s->destination_port, 7411));
+    const auto told = guest.packet_in();
+    expect(told && eq(told->to, 7412) && eq(text(told->body), "I am"));
     kal::conn::close(pair.b);
 }};
 

@@ -106,6 +106,7 @@ namespace openhal::net::user {
 
 namespace {
 
+constexpr std::size_t   kMostUnsent = 64;        // for a guest whose address is asked for
 constexpr std::size_t   kMostFrames = 1024;      // from the guest and for it, waiting
 constexpr std::size_t   kMostConnections = 256, kMostConnecting = 64, kMostFlows = 64, kMostResolving = 16, kMostNamed = 4096;
 // Where the addresses of names are taken from when the owner connects: 198.18.0.0/15, which no network of the
@@ -305,6 +306,13 @@ private:
         return sent;
     }
     void reply(Ip from, std::uint8_t protocol, packet::Bytes body) {
+        // A guest that was silent until somebody came is asked for its card's address first: a frame for another card is
+        // dropped by it, and a frame for every card is no connection's.
+        if (guest_ == packet::Mac{}) {
+            push(packet::arp_question(kGatewayAddress, kGateway, kGuest));
+            if (unsent_.size() < kMostUnsent) unsent_.push_back({from, protocol, packet::Frame(body.begin(), body.end())});
+            return;
+        }
         push(packet::ip_frame(guest_, kGatewayAddress, from, kGuest, protocol, body));
     }
 
@@ -312,6 +320,7 @@ private:
         const auto ethernet = packet::ethernet(frame);
         if (!ethernet || (ethernet->destination != kGatewayAddress && !(ethernet->destination[0] & 1))) return;
         guest_ = ethernet->source;
+        for (auto& one : std::exchange(unsent_, {})) reply(one.from, one.protocol, one.body);
         if (ethernet->type == packet::kArp) {
             const auto arp = packet::arp(ethernet->payload);
             if (arp && arp->operation == 1 && (arp->target_ip == kGateway || arp->target_ip == kNames))
@@ -768,7 +777,9 @@ private:
     std::thread                                          thread_;
     bool                                                 quit_ { false };
     std::atomic<std::uint64_t>                           rounds_ { 0 };
-    packet::Mac                                          guest_ {};
+    struct Unsent { Ip from; std::uint8_t protocol; packet::Frame body; };
+    packet::Mac                                          guest_ {};    // all zeros until it has sent something
+    std::vector<Unsent>                                  unsent_;      // for it, until then
     std::deque<packet::Frame>                            out_;
     std::map<std::uint64_t, std::unique_ptr<Connection>> connections_;
     std::map<Key, std::uint64_t>                         keys_;    // of those not dead
