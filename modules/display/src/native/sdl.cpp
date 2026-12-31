@@ -592,7 +592,7 @@ private:
         auto* const w = window_of(e.windowID);
         if (!w) return;
         const auto [x, y] = place(*w, e.x, e.y);
-        Offer offer{.place = Place::over, .number = dropping_, .display = w->id, .x = x, .y = y};
+        Offer offer{.place = Place::over, .number = dropping_, .display = w->id, .x = static_cast<std::uint32_t>(x), .y = static_cast<std::uint32_t>(y)};
         switch (e.type) {
             case SDL_EVENT_DROP_BEGIN:
                 dropped_.clear();    // the one before is no longer good
@@ -703,15 +703,19 @@ private:
     }
     static std::uint64_t when(Uint64 ticks) { return now() - std::min<std::uint64_t>(SDL_GetTicksNS() - ticks, 1'000'000'000); }
 
-    // A place in a window's units, across it from 0 to 32767.
-    static std::pair<std::uint32_t, std::uint32_t> place(const Window& w, float x, float y) {
+    // A place in a window's units, across it from 0 to 32767. While a button is held the pointer goes on being told of by
+    // the window that holds it, so the place may be outside that one (openhal §6.11).
+    static std::pair<std::int32_t, std::int32_t> place(const Window& w, float x, float y, bool held = false) {
         int width = 1, height = 1;
         SDL_GetWindowSize(w.window.get(), &width, &height);
-        const auto across = [](float v, int size) { return static_cast<std::uint32_t>(std::clamp(std::lround(v * float(input::kAxisMost) / static_cast<float>(std::max(size - 1, 1))), 0l, long{input::kAxisMost})); };
+        const auto across = [held](float v, int size) {
+            const auto at = std::lround(v * float(input::kAxisMost) / static_cast<float>(std::max(size - 1, 1)));
+            return static_cast<std::int32_t>(held ? at : std::clamp(at, 0l, long{input::kAxisMost}));
+        };
         return {across(x, width), across(y, height)};
     }
-    static std::vector<Event> at(std::pair<std::uint32_t, std::uint32_t> where) {
-        return {{ev::abs, ev::abs_x, static_cast<std::int32_t>(where.first)}, {ev::abs, ev::abs_y, static_cast<std::int32_t>(where.second)}};
+    static std::vector<Event> at(std::pair<std::int32_t, std::int32_t> where) {
+        return {{ev::abs, ev::abs_x, where.first}, {ev::abs, ev::abs_y, where.second}};
     }
 
     void show_pointer(const Window& w) {
@@ -763,7 +767,7 @@ private:
             case SDL_EVENT_DROP_COMPLETE: drops(e.drop); break;
             case SDL_EVENT_MOUSE_MOTION:
                 if (auto* const w = comes_over(e.motion.windowID, time)) {
-                    if (!SDL_GetWindowRelativeMouseMode(w->window.get())) return talk_->report(kPointer, time, at(place(*w, e.motion.x, e.motion.y)));
+                    if (!SDL_GetWindowRelativeMouseMode(w->window.get())) return talk_->report(kPointer, time, at(place(*w, e.motion.x, e.motion.y, e.motion.state != 0)));
                     w->rest_x += e.motion.xrel, w->rest_y += e.motion.yrel;
                     std::vector<Event> events;
                     for (auto [rest, code] : {std::pair{&w->rest_x, ev::rel_x}, std::pair{&w->rest_y, ev::rel_y}})
@@ -777,7 +781,7 @@ private:
                     constexpr std::array<std::uint16_t, 6> kButtons{0, ev::left, ev::middle, ev::right, ev::side, ev::extra};
                     const auto code = e.button.button < kButtons.size() ? kButtons[e.button.button] : std::uint16_t{0};
                     if (e.button.down) presses(*w);
-                    auto events = SDL_GetWindowRelativeMouseMode(w->window.get()) ? std::vector<Event>{} : at(place(*w, e.button.x, e.button.y));
+                    auto events = SDL_GetWindowRelativeMouseMode(w->window.get()) ? std::vector<Event>{} : at(place(*w, e.button.x, e.button.y, true));   // a release may be outside
                     if (code) events.push_back({ev::key, code, e.button.down ? 1 : 0});
                     talk_->report(kPointer, time, events);
                 }

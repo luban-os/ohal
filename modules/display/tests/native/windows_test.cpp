@@ -194,6 +194,21 @@ UTest Windows__WhatAPersonDoesIsTold{"Windows.WhatAPersonDoesIsTold", tag{"displ
         held(reported({{ev::abs, ev::abs_x, 0}, {ev::abs, ev::abs_y, 0}, {ev::key, ev::right, 1}}), "a button, and where");
         Checked::happens(kOne, [](SDL_Event& e, SDL_Window*, SDL_WindowID id) { e.wheel.type = SDL_EVENT_MOUSE_WHEEL, e.wheel.windowID = id, e.wheel.y = -0.5f; });
         held(reported({{ev::rel, ev::rel_wheel_hi, -60}}), "half a notch of a wheel");
+        // Held, a pointer goes on being told of by the window that holds it, also outside it (openhal §6.11).
+        const auto moved = [](float across, float down, SDL_MouseButtonFlags buttons) {
+            Checked::happens(kOne, [=](SDL_Event& e, SDL_Window* window, SDL_WindowID id) {
+                int width = 0, height = 0;
+                SDL_GetWindowSize(window, &width, &height);
+                e.motion.type = SDL_EVENT_MOUSE_MOTION, e.motion.windowID = id, e.motion.state = buttons;
+                e.motion.x = across * float(width - 1), e.motion.y = down * float(height - 1);
+            });
+        };
+        moved(-1, 0, SDL_BUTTON_LMASK);
+        held(reported({{ev::abs, ev::abs_x, -32767}, {ev::abs, ev::abs_y, 0}}), "held, it is left of the window");
+        moved(2, 1, SDL_BUTTON_LMASK);
+        held(reported({{ev::abs, ev::abs_x, 65534}, {ev::abs, ev::abs_y, 32767}}), "and right of it");
+        moved(-1, 2, 0);
+        held(reported({{ev::abs, ev::abs_x, 0}, {ev::abs, ev::abs_y, 32767}}), "not held, a place is within");
         // Text, where it is wanted: composed, and then typed; places in it are bytes.
         c.send(Typing{.display = kOne, .wanted = true, .width = 10, .height = 20});
         there([] {});
