@@ -80,6 +80,8 @@ std::optional<Query> dns(Bytes payload);
 // ── what is made ────────────────────────────────────────────────────
 
 Frame arp_answer(const Arp& asked, const Mac& own);
+// Who has `ip`? To every card, from `own`, whose address is `own_ip`.
+Frame arp_question(const Mac& own, Ip own_ip, Ip ip);
 // A frame holding an IPv4 packet with `body` of `protocol`.
 Frame ip_frame(const Mac& to, const Mac& from, Ip source, Ip destination, std::uint8_t protocol, Bytes body);
 // A segment with its checksum; `mss` goes with a SYN.
@@ -261,6 +263,19 @@ Frame arp_answer(const Arp& asked, const Mac& own) {
     put16(f, 1), put16(f, kIpv4), put8(f, 6), put8(f, 4), put16(f, 2);
     put(f, own), put32(f, asked.target_ip);
     put(f, asked.sender), put32(f, asked.sender_ip);
+    return f;
+}
+
+Frame arp_question(const Mac& own, Ip own_ip, Ip ip) {
+    Frame f;
+    Mac   all;
+    all.fill(0xff);
+    put(f, all);
+    put(f, own);
+    put16(f, kArp);
+    put16(f, 1), put16(f, kIpv4), put8(f, 6), put8(f, 4), put16(f, 1);
+    put(f, own), put32(f, own_ip);
+    put(f, Mac{}), put32(f, ip);
     return f;
 }
 
