@@ -38,6 +38,7 @@ unreleased=
 if [ -n "${GITHUB_HEAD_REF:-}" ] && git ls-remote --exit-code --heads https://github.com/openkal-org/openkal.git "$GITHUB_HEAD_REF" > /dev/null; then
   unreleased="$(mktemp -d)/unreleased.py"
   curl -fsSL --retry 5 --retry-all-errors "https://raw.githubusercontent.com/openkal-org/openkal/$GITHUB_HEAD_REF/tools/unreleased.py" -o "$unreleased"
+  echo "UNRELEASED=$unreleased" >> "$GITHUB_ENV"
 fi
 python() { if [ -n "$windows" ]; then command python "$@"; else python3 "$@"; fi; }
 
