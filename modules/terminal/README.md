@@ -14,7 +14,8 @@ openhal-terminal --check                                            # whether a 
 | `openhal.terminal.pty.kept` | what is kept for who comes later: the last output, and the modes that hold |
 | `openhal.terminal.pty.serve` | one terminal offered on openbus; what `openhal-terminal` is |
 | `openhal.terminal.pty.session` | one program on a terminal, as a system gives it |
-| `src/native/` | pseudo-terminals on Linux and macOS, the pseudo console on Windows, and none |
+| `openhal.terminal.pty.bus` | looking at a terminal another program provides on openbus: started here, or joined at its path |
+| `src/native/` | pseudo-terminals on Linux and macOS, the pseudo console on Windows, `openhal-terminal` over openbus in an ok image, and none |
 
 - It draws no screen and reads no keys: whoever looks does.
 - On Windows the console host redraws, so what is seen is its drawing of the program's output.
