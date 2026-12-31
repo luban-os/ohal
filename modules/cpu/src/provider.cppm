@@ -321,13 +321,19 @@ int serve(std::uintptr_t connection, Open open) {
         kal_message in{sizeof(kal_message), bytes.data(), bytes.size(), handles.data(), handles.size()};
         const int received = kal_conn_recv(link.connection, &in);
         if (received == kal_err_closed) break;
-        if (received != kal_ok) return 1;
+        if (received != kal_ok) {
+            std::println(std::cerr, "a machine's message was not received (openkal {})", received);
+            return 1;
+        }
         const auto message = decode(std::span(bytes).first(in.len));
         const auto carried = std::span<const kal_handle>(handles).first(in.count);
         const bool taken = message && carried.size() == handles_of(*message) && heard(link, **host, held, *message, carried);
         // Nothing a message carries outlives it (the memory file is mapped by then), whatever became of it.
         for (const auto& handle : carried) kal_close(handle);
-        if (!taken) return 1;
+        if (!taken) {
+            std::println(std::cerr, "a machine's message was not taken: {}", message ? std::format("it came with {} handles", carried.size()) : message.error());
+            return 1;
+        }
     }
     (*host)->stop();
     return 0;
