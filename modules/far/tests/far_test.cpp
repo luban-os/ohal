@@ -1,0 +1,652 @@
+// The devices of another computer against openhal's checks, as those of this one are: over a stream in one program, which takes as long as a
+// network would. And what is there alone: what is lent and what is not, that a stream that ends is a device unplugged, and that neither side
+// believes the other.
+import std;
+import mcpplibs.mtest;
+import openhal.audio.headless;
+import openhal.client.displays;
+import openhal.client.sound;
+import openhal.conformance;
+import openhal.conformance.audio;
+import openhal.conformance.display;
+import openhal.display.headless;
+import openhal.far.displays;
+import openhal.far.lends;
+import openhal.far.sounds;
+import openkal.fs;
+import openkal.types;
+
+using namespace mcpplibs::mtest;
+using namespace openhal;
+using namespace openhal::far;
+using namespace std::chrono_literals;
+namespace d = openhal::display;
+namespace a = openhal::audio;
+namespace ev = openhal::input::ev;
+using input::Event, d::Rect;
+
+namespace {
+
+struct Network {
+    std::chrono::nanoseconds each_way { 0 };              // what a byte takes
+    std::uint64_t            bytes_a_second { 0 };        // 0: as many as there are
+    std::size_t              holds { 1u << 22 };          // what it takes and lets wait, as a system's sockets do
+};
+constexpr Network kHere{}, kAway{.each_way = 15ms, .bytes_a_second = 6'000'000};
+
+using Clock = std::chrono::steady_clock;
+
+struct Pipe {
+    explicit Pipe(Network how) : how{how} {}
+    Network                                                          how;
+    std::mutex                                                       mutex;
+    std::condition_variable                                          changed;
+    std::deque<std::pair<Clock::time_point, std::vector<std::byte>>> goes;
+    std::size_t                                                      waits { 0 }, taken { 0 };    // bytes that wait; of the first piece, those that are taken
+    Clock::time_point                                                free {};
+    bool                                                             over { false };
+
+    bool send(std::span<const std::byte> bytes) {
+        while (!bytes.empty()) {
+            const auto       piece = bytes.first(std::min<std::size_t>(bytes.size(), 16384));
+            std::unique_lock held{mutex};
+            changed.wait(held, [&] { return over || waits < how.holds; });
+            if (over) return false;
+            free = std::max(free, Clock::now());
+            if (how.bytes_a_second) free += std::chrono::nanoseconds{piece.size() * 1'000'000'000 / how.bytes_a_second};
+            goes.emplace_back(free + how.each_way, std::vector<std::byte>{piece.begin(), piece.end()});
+            waits += piece.size();
+            held.unlock();
+            changed.notify_all();
+            bytes = bytes.subspan(piece.size());
+        }
+        return true;
+    }
+    std::size_t receive(std::span<std::byte> into) {
+        std::unique_lock held{mutex};
+        while (true) {
+            if (over) return 0;
+            if (goes.empty()) changed.wait(held);
+            else if (const auto at = goes.front().first; Clock::now() < at) changed.wait_until(held, at);
+            else break;
+        }
+        std::size_t n = 0;
+        while (!goes.empty() && n < into.size() && goes.front().first <= Clock::now()) {
+            const auto& piece = goes.front().second;
+            const auto  part = std::span(piece).subspan(taken, std::min(piece.size() - taken, into.size() - n));
+            std::ranges::copy(part, into.begin() + static_cast<std::ptrdiff_t>(n));
+            n += part.size(), taken += part.size(), waits -= part.size();
+            if (taken == piece.size()) goes.pop_front(), taken = 0;
+        }
+        held.unlock();
+        changed.notify_all();
+        return n;
+    }
+    void shut() {
+        {
+            const std::lock_guard held{mutex};
+            over = true;
+        }
+        changed.notify_all();
+    }
+};
+
+class Side final : public Way {
+public:
+    Side(std::shared_ptr<Pipe> out, std::shared_ptr<Pipe> in) : out_{std::move(out)}, in_{std::move(in)} {}
+    ~Side() override { shut(); }
+    bool send(std::span<const std::byte> bytes) override { return out_->send(bytes); }
+    std::size_t receive(std::span<std::byte> into) override { return in_->receive(into); }
+    // What was sent arrives before the end does, as over a network.
+    void shut() override {
+        in_->shut();
+        std::unique_lock held{out_->mutex};
+        out_->changed.wait_for(held, std::chrono::seconds{2}, [&] { return out_->over || out_->goes.empty(); });
+        held.unlock();
+        out_->shut();
+    }
+
+private:
+    std::shared_ptr<Pipe> out_, in_;
+};
+
+
+std::pair<std::shared_ptr<Way>, std::shared_ptr<Way>> between(Network how = {}) {
+    const auto there = std::make_shared<Pipe>(how), back = std::make_shared<Pipe>(how);
+    return {std::make_shared<Side>(there, back), std::make_shared<Side>(back, there)};
+}
+
+// A conversation on a thread of this program: the provider, and the end of its user.
+template <class Backend> std::shared_ptr<link::End> provided(Backend& backend, std::jthread& on, auto serve) {
+    auto ends = link::End::pair();
+    if (!ends) return nullptr;
+    on = std::jthread{[&backend, serve, end = std::move(ends->second)] { serve(end, backend, std::span<const std::string>{}); }};
+    return std::move(ends->first);
+}
+
+// Displays and a person at them over there, lent to a program here.
+struct Study {
+    d::Headless                       there;
+    std::jthread                      provides;
+    std::shared_ptr<Way>              way, other;
+    std::unique_ptr<Lent>             lent;
+    std::promise<far::Ended>          how;
+    std::future<far::Ended>           ended { how.get_future() };
+    std::jthread                      lends;
+    std::unique_ptr<d::Backend>       near;
+    std::jthread                      serves;
+    std::string                       why;
+    std::shared_ptr<client::Displays> user;
+    std::vector<std::shared_ptr<link::Shared>> made;
+    bool                              first { true };
+
+    explicit Study(d::Headless::Options options, Lending lending = {.at = "study"}, Network network = kHere) : there{std::move(options)} {
+        std::tie(way, other) = between(network);
+        auto lender = lend_displays(other, {provided(there, provides, &d::serve), nullptr}, std::move(lending));
+        if (!lender) {
+            why = lender.error();
+            return;
+        }
+        lent  = *std::move(lender);
+        lends = std::jthread{[this] { how.set_value(lent->run()); }};
+        auto backend = displays(way);
+        if (!backend) {
+            why = backend.error();
+            return;
+        }
+        near = *std::move(backend);
+        if (auto met = client::Displays::at({provided(*near, serves, &d::serve), nullptr})) user = *std::move(met);
+    }
+    ~Study() {
+        user.reset();
+        if (lent) lent->end();
+    }
+
+    template <class M> std::optional<M> until(auto is, std::vector<link::Held>* handles = nullptr) {
+        while (auto said = user->wait(10s, handles))
+            if (auto* m = std::get_if<M>(&*said); m && is(*m)) return std::move(*m);
+        return std::nullopt;
+    }
+    template <class M> std::optional<M> next(std::vector<link::Held>* handles = nullptr) { return until<M>([](const M&) { return true; }, handles); }
+
+    // openhal's harness: the user is here, the person there.
+    std::span<std::byte> memory(std::uint64_t bytes) {
+        auto shared = link::Shared::make(bytes);
+        return shared ? made.emplace_back(*std::move(shared))->bytes() : std::span<std::byte>{};
+    }
+    void send(const d::Message& m) { user->say(m, handles_of(m) ? std::span(&made.back()->file(), 1) : std::span<const link::Held>{}); }
+    std::optional<d::Message> receive() {
+        if (std::exchange(first, false)) return user->hello();
+        return user->wait(10s);
+    }
+    // A picture is on its way when its program may draw the next.
+    std::optional<conformance::Sight> sees(std::uint32_t display) {
+        std::this_thread::sleep_for(150ms);
+        auto s = there.sees(display);
+        return s ? std::optional(conformance::Sight{s->width, s->height, std::move(s->pixels)}) : std::nullopt;
+    }
+    bool types(std::uint32_t display, std::vector<Event> events) { return there.types(display, std::move(events)), true; }
+    bool points(std::uint32_t display, std::uint32_t x, std::uint32_t y) { return there.points(display, x, y), true; }
+    bool resizes(std::uint32_t, std::uint32_t, std::uint32_t) { return false; }
+    bool closes(std::uint32_t) { return false; }
+};
+static_assert(conformance::DisplayHarness<Study>);
+
+const d::Headless::Fixed kScreen{.name = "a screen", .modes = {{320, 200, 60000}, {640, 400, 60000}}};
+const d::Headless::Options kFixed{.displays = {kScreen}}, kWindows{.lends = true, .screen_width = 800, .screen_height = 600, .paced = false};
+const Lending kWindow{.at = "study", .window = "A screen for the lap", .width = 320, .height = 200};
+
+void holds(const conformance::Report& report, int least) {
+    for (const auto& line : report.failed) expect(false) << line;
+    expect(report.held >= least) << report.held;
+}
+std::string text(std::span<const std::byte> b) { return {reinterpret_cast<const char*>(b.data()), b.size()}; }
+std::vector<std::byte> bytes(std::string_view s) {
+    const auto b = std::as_bytes(std::span(s));
+    return {b.begin(), b.end()};
+}
+std::string held(const link::Held& file, std::size_t size) {
+    std::string out(size, '\0');
+    const auto n = kal_fs_read_at(kal_file{file.file()}, out.data(), out.size(), 0);
+    return out.substr(0, n > 0 ? static_cast<std::size_t>(n) : 0);
+}
+
+}  // namespace
+
+UTest Far__ADisplayOfAnotherComputerIsADisplay{"Far.ADisplayOfAnotherComputerIsADisplay", tag{"far"}, clause{"HAL-DISPLAY"}, [] {
+    for (const auto& network : {kHere, kAway}) {
+        Study one{kFixed, {.at = "study"}, network};
+        expect(fatal(one.user != nullptr)) << one.why;
+        holds(conformance::check_display(one), 14);
+        Study any{kFixed, {.at = "study"}, network};
+        expect(fatal(any.user != nullptr)) << any.why;
+        holds(conformance::check_provider<d::Message>(any, d::kInterface), 5);
+    }
+    Study study{kFixed};
+    expect(fatal(study.user != nullptr));
+    expect(!study.user->does("far") && study.user->does("display") && study.user->does("input"));
+    const auto display = study.until<provider::There>([](const auto& t) { return t.device.kind == Kind::Display; });
+    expect(fatal(display.has_value()));
+    expect(eq(display->device.traits.at("at"), "study"));
+    const auto is = study.next<d::Display>();
+    expect((is && is->origin == d::Origin::remote && is->modes.size() == 2));
+}};
+
+// What a person types and points at there is told here as their own computer would tell it: every event, in its order, and in the same reports.
+UTest Far__EveryKeyIsTheSame{"Far.EveryKeyIsTheSame", tag{"far"}, clause{"HAL-INPUT"}, [] {
+    for (const auto& network : {kHere, kAway}) {
+        d::Headless                       own{kFixed};
+        std::jthread                      provides;
+        auto                              met = client::Displays::at({provided(own, provides, &d::serve), nullptr});
+        Study                             study{kFixed, {.at = "study"}, network};
+        expect(fatal(met.has_value() && study.user != nullptr));
+        std::shared_ptr<client::Displays> here = *std::move(met);
+        const auto display_of = [](client::Displays& user) {
+            while (const auto m = user.wait(10s))
+                if (const auto* is = std::get_if<d::Display>(&*m)) return is->display;
+            return 0u;
+        };
+        const auto mine = display_of(*here), theirs = display_of(*study.user);
+        here->say(d::Take{mine, 0}), study.user->say(d::Take{theirs, 0});
+        std::mt19937 any{7};
+        constexpr int kTimes = 3000;
+        for (int i = 0; i < kTimes; ++i) {
+            const auto code = static_cast<std::uint16_t>(any() % 200 + 1);
+            const auto value = static_cast<std::int32_t>(any() % 2);
+            const auto x = any() % 32768, y = any() % 32768;
+            const auto wheel = static_cast<std::int32_t>(any() % 240) - 120;
+            for (auto* of : {&own, &study.there}) {
+                const auto display = of == &own ? mine : theirs;
+                if (i % 3 == 0) of->types(display, {{ev::key, code, value}});
+                else if (i % 3 == 1) of->points(display, x, y);
+                else of->presses(display, {{ev::rel, ev::rel_wheel_hi, wheel}});
+            }
+        }
+        for (auto* of : {&own, &study.there}) of->types(of == &own ? mine : theirs, {{ev::key, 59, 1}});    // the last
+        const auto all = [&](client::Displays& user) {
+            std::vector<std::pair<std::uint32_t, std::vector<std::uint64_t>>> out;
+            std::uint64_t before = 0;
+            while (const auto m = user.wait(10s)) {
+                const auto* r = std::get_if<input::Report>(&*m);
+                if (!r) continue;
+                expect(r->when >= before);
+                before = r->when;
+                out.emplace_back(r->device, r->events);
+                if (std::ranges::contains(r->events, Event{ev::key, 59, 1}.packed())) break;
+            }
+            return out;
+        };
+        const auto as_here = all(*here), as_there = all(*study.user);
+        expect(as_here.size() >= kTimes / 2) << as_here.size();
+        expect(as_here == as_there) << as_here.size() << "and" << as_there.size();
+    }
+}};
+
+// What is drawn here is seen there, whether it is new, scrolled or a square of it; also with more than one picture under way.
+UTest Far__APictureArrivesAsItWasDrawn{"Far.APictureArrivesAsItWasDrawn", tag{"far"}, clause{"HAL-DISPLAY"}, [] {
+    for (const auto& network : {kHere, kAway}) {
+        Study study{kWindows, kWindow, network};
+        expect(fatal(study.user != nullptr)) << study.why;
+        const auto is = study.next<d::Display>();
+        expect(fatal(is.has_value()));
+        expect(is->display < d::kAskedFor && is->origin == d::Origin::remote && is->modes.size() == 1);
+        study.user->say(d::Take{is->display, 0});
+        const auto mode = d::Mode::of(is->mode);
+        client::Pictures pictures{study.user, is->display};
+        std::vector<std::uint32_t> drawn(std::size_t{mode.width} * mode.height, 0xff000000);
+        std::mt19937 any{11};
+        const auto shows = [&](std::vector<Rect> changed) {
+            const auto canvas = pictures.next(mode.width, mode.height);
+            expect(fatal(canvas.has_value()));
+            for (std::uint32_t y = 0; y < mode.height; ++y) std::ranges::copy(std::span(drawn).subspan(std::size_t{y} * mode.width, mode.width), canvas->row(y));
+            pictures.show(std::move(changed));
+            while (const auto shown = study.next<d::Shown>())
+                if (pictures.shown(*shown)) break;
+        };
+        for (int n = 0; n < 60; ++n) {
+            if (n % 5 == 0) for (auto& p : drawn) p = 0xff000000 | (any() & 0xffffff);
+            else if (n % 5 == 3) {    // it is scrolled by so many rows
+                const auto by = std::size_t{mode.width} * 24;
+                std::ranges::copy(std::span(drawn).subspan(by), drawn.begin());
+                for (auto& p : std::span(drawn).last(by)) p = 0xff204060;
+            } else {
+                const Rect r{static_cast<std::int32_t>(any() % 200), static_cast<std::int32_t>(any() % 100), 40, 30};
+                for (auto y = r.y; y < r.y + r.height; ++y) std::ranges::fill(std::span(drawn).subspan(static_cast<std::size_t>(y) * mode.width + static_cast<std::size_t>(r.x), 40), 0xff00ff00u + static_cast<std::uint32_t>(n));
+                shows({r});
+                continue;
+            }
+            shows({});
+        }
+        std::optional<d::Seen> seen;
+        for (const auto until = std::chrono::steady_clock::now() + 10s; std::chrono::steady_clock::now() < until; std::this_thread::sleep_for(20ms)) {
+            const auto there = study.there.displays();
+            expect(fatal(there.size() == 1uz));
+            if (seen = study.there.sees(there[0]); seen && seen->pixels == drawn) break;
+        }
+        expect(seen && seen->pixels == drawn);
+    }
+}};
+
+// A window here that is a display there is its person's: they close it, and it is unplugged there.
+UTest Far__APersonTakesBackWhatIsLent{"Far.APersonTakesBackWhatIsLent", tag{"far"}, clause{"HAL-DISPLAY"}, [] {
+    Study study{kWindows, kWindow};
+    expect(fatal(study.user != nullptr)) << study.why;
+    const auto is = study.next<d::Display>();
+    expect(fatal(is.has_value()));
+    const auto there = study.there.displays();
+    expect(fatal(there.size() == 1uz));
+    expect(eq(study.there.title(there[0]), "A screen for the lap"));
+    study.there.types(there[0], {{ev::key, 42, 1}, {ev::key, 30, 1}});
+    expect(study.until<input::Report>([](const auto& r) { return std::ranges::contains(r.events, Event{ev::key, 30, 1}.packed()); }).has_value());
+    study.there.closes(there[0]);
+    // What was held is let go, everything is gone, and nothing more is done.
+    std::set<std::uint64_t> up;
+    std::set<std::uint32_t> gone;
+    bool                    ended = false;
+    while (const auto m = study.user->wait(10s)) {
+        if (const auto* r = std::get_if<input::Report>(&*m)) up.insert_range(r->events);
+        if (const auto* g = std::get_if<provider::Gone>(&*m)) gone.insert(g->number);
+        if (const auto* e = std::get_if<provider::Ended>(&*m)) {
+            ended = true;
+            expect(e->reason.contains("closed there")) << e->reason;
+            break;
+        }
+    }
+    expect(ended && gone.contains(is->display) && gone.size() >= 3) << gone.size();
+    expect(up.contains(Event{ev::key, 42, 0}.packed()) && up.contains(Event{ev::key, 30, 0}.packed()));
+    expect(fatal(study.ended.wait_for(10s) == std::future_status::ready));
+    expect(study.ended.get() == far::Ended::person);
+}};
+
+UTest Far__AStreamThatEndsIsADeviceUnplugged{"Far.AStreamThatEndsIsADeviceUnplugged", tag{"far"}, clause{"HAL-INPUT"}, [] {
+    Study study{kFixed};
+    expect(fatal(study.user != nullptr));
+    const auto is = study.next<d::Display>();
+    expect(fatal(is.has_value()));
+    study.there.types(is->display, {{ev::key, 29, 1}});
+    expect(study.until<input::Report>([](const auto& r) { return std::ranges::contains(r.events, Event{ev::key, 29, 1}.packed()); }).has_value());
+    study.way->shut();
+    expect(study.until<input::Report>([](const auto& r) { return std::ranges::contains(r.events, Event{ev::key, 29, 0}.packed()); }).has_value());
+    expect(study.until<provider::Gone>([&](const auto& g) { return g.number == is->display; }).has_value());
+    expect(study.next<provider::Ended>().has_value());
+    expect(fatal(study.ended.wait_for(10s) == std::future_status::ready));
+    expect(study.ended.get() == far::Ended::borrower);
+}};
+
+// What is not lent is not there, and not told of.
+UTest Far__WhatIsNotLentIsNotThere{"Far.WhatIsNotLentIsNotThere", tag{"far"}, clause{"HAL-PARTS"}, [] {
+    Study keys{kFixed, {.at = "study", .parts = {"input"}}};
+    expect(fatal(keys.user != nullptr));
+    expect(eq(keys.user->parts(), std::vector<std::string>{"input"}));
+    for (int devices = 0; devices < 2;) {
+        const auto t = keys.next<provider::There>();
+        expect(fatal(t.has_value()));
+        expect(t->device.kind == Kind::Input) << t->device.name;
+        ++devices;
+    }
+    Study screen{kWindows, {.at = "study", .parts = {"display"}, .window = "a", .width = 64, .height = 64}};
+    expect(fatal(screen.user != nullptr));
+    const auto t = screen.next<provider::There>();
+    expect((t && t->device.kind == Kind::Display));
+    const auto there = screen.there.displays();
+    screen.there.types(there.at(0), {{ev::key, 30, 1}});
+    screen.there.copies("text/plain", bytes("private"));
+    expect(screen.user->wait(300ms).transform([](const auto& m) { return !std::holds_alternative<input::Report>(m) && !std::holds_alternative<d::Offer>(m); }).value_or(true));
+}};
+
+// What is copied there is had here and the other way, and files that are dropped there come as files.
+UTest Far__WhatIsCopiedGoesAlong{"Far.WhatIsCopiedGoesAlong", tag{"far"}, clause{"HAL-DISPLAY"}, [] {
+    Study study{kWindows, kWindow};
+    expect(fatal(study.user != nullptr));
+    const auto is = study.next<d::Display>();
+    study.there.copies("text/plain", bytes("from the study"));
+    const auto offer = study.until<d::Offer>([](const auto& o) { return !o.types.empty(); });
+    expect(fatal(offer.has_value()));
+    study.user->say(d::Ask{offer->number, "text/plain"});
+    std::vector<link::Held> handles;
+    const auto give = study.next<d::Give>(&handles);
+    expect(fatal(give && give->there && handles.size() == 1));
+    expect(eq(held(handles[0], give->bytes), "from the study"));
+
+    study.user->say(d::Offer{.number = 5, .types = {"text/plain", "text/html"}});
+    auto pasted = std::async(std::launch::async, [&] {
+        for (int i = 0; i < 200 && !std::ranges::contains(study.there.copied(), "text/html"); ++i) std::this_thread::sleep_for(10ms);
+        return study.there.pastes("text/plain");
+    });
+    const auto ask = study.until<d::Ask>([](const auto& q) { return q.number == 5; });
+    expect(fatal(ask.has_value()));
+    auto memory = link::Shared::make(link::Shared::unit());
+    std::ranges::copy(bytes("from the lap"), (*memory)->bytes().begin());
+    study.user->say(d::Give{5, "text/plain", true, 12}, std::span(&(*memory)->file(), 1));
+    expect(eq(text(pasted.get().value_or(std::vector<std::byte>{})), "from the lap"));
+
+    const auto dir = std::filesystem::temp_directory_path() / std::format("far-{:08x}", std::random_device{}());
+    std::filesystem::create_directories(dir);
+    std::ofstream{dir / "one.txt"} << "what it holds";
+    study.there.drops(study.there.displays().at(0), 10, 10, {dir / "one.txt", dir});
+    const auto over = study.until<d::Offer>([](const auto& o) { return o.place == d::Place::over && std::ranges::contains(o.types, "text/uri-list"); });
+    expect(fatal(over.has_value()));
+    expect(eq(over->display, is->display));
+    study.user->say(d::Ask{over->number, "text/uri-list"});
+    const auto files = study.next<d::Files>(&handles);
+    expect(fatal(files && files->names == std::vector<std::string>{"one.txt"})) << "a directory is not given";
+    expect(eq(held(handles.at(0), 100), "what it holds"));
+    std::filesystem::remove_all(dir);
+}};
+
+// Whoever borrows is believed in nothing: what is no user's to say, or does not fit, ends it there, and the devices stay as they are.
+UTest Far__NeitherSideIsBelieved{"Far.NeitherSideIsBelieved", tag{"far"}, clause{"HAL-UNTRUSTED"}, [] {
+    const auto small = [](d::Message m) { return Carried{d::encode(m), {}}; };
+    // Also what a stream does not carry, as somebody would write it who does not care.
+    const auto there = [](const Carried& c) {
+        const auto measured = stream::content_of(c.message);
+        auto       whole = c;
+        whole.content.resize(static_cast<std::size_t>(measured.value_or(0)));
+        if (auto packed = stream::pack(whole)) return *std::move(packed);
+        wire::Writer out;
+        out.put(static_cast<std::uint32_t>(c.message.size()));
+        out.out.append_range(c.message);
+        return std::move(out.out);
+    };
+    const std::vector<std::vector<std::byte>> wrong{
+        there(small(d::Open{.width = 5, .height = 5})), there(small(d::Frame{.display = 3, .number = 1, .width = 64, .height = 64, .changed = {0, 0, 1, 1}})),
+        there(small(d::Display{.display = 9})), there(small(provider::There{5})), there(small(provider::Memory{1, 4096})),
+        there(small(d::Offer{.place = d::Place::over})), std::vector<std::byte>(64, std::byte{0xff}), std::vector<std::byte>(5000, std::byte{0})};
+    for (const auto& said : wrong) {
+        d::Headless  screen{kFixed};
+        std::jthread provides;
+        const auto [way, other] = between();
+        auto lent = lend_displays(other, {provided(screen, provides, &d::serve), nullptr}, {.at = "study"});
+        expect(fatal(lent.has_value()));
+        auto how = std::async(std::launch::async, [&] { return (*lent)->run(); });
+        std::this_thread::sleep_for(50ms);
+        way->send(said);
+        const bool over = how.wait_for(10s) == std::future_status::ready;
+        expect(over) << &said - wrong.data();
+        if (!over) (*lent)->end();
+        expect(how.get() == far::Ended::wrong) << &said - wrong.data() << (*lent)->why();
+    }
+    // And a provider: whatever it says, whoever uses it here is told that it is over.
+    for (const auto& said : {there(small(d::Take{1})), std::vector<std::byte>(64, std::byte{0xff})}) {
+        const auto [way, other] = between();
+        const provider::Hello hello{.interfaces = {std::string(d::kInterface)}, .parts = {"display", "far"}};
+        other->send(*stream::pack({d::encode(hello), {}}));
+        auto near = displays(way);
+        expect(fatal(near.has_value()));
+        std::jthread serves;
+        auto user = client::Displays::at({provided(**near, serves, &d::serve), nullptr});
+        expect(fatal(user.has_value()));
+        other->send(said);
+        bool ended = false;
+        while (const auto m = (*user)->wait(10s))
+            if (std::holds_alternative<provider::Ended>(*m)) { ended = true; break; }
+        expect(ended);
+    }
+    // One that has nothing to lend says so, and one that is silent is not waited for longer than was said.
+    {
+        const auto [way, other] = between();
+        d::Headless  screen{kFixed};
+        std::jthread provides;
+        auto borrows = std::async(std::launch::async, [&] { return displays(way); });
+        expect(!lend_displays(other, {provided(screen, provides, &d::serve), nullptr}, kWindow));
+        const auto none = borrows.get();
+        expect(!none && none.error().contains("no window can be opened"));
+        const auto [silent, nobody] = between();
+        expect(displays(silent, 50ms).error().contains("says nothing"));
+    }
+}};
+
+namespace {
+
+// Ears and a microphone over there.
+struct Room {
+    a::Headless                    there;
+    std::jthread                   provides;
+    std::shared_ptr<Way>           way, other;
+    std::unique_ptr<Lent>          lent;
+    std::jthread                   lends;
+    std::unique_ptr<a::Backend>    near;
+    std::jthread                   serves;
+    std::shared_ptr<link::End>     end;
+    std::optional<link::Inbox>     inbox;
+    std::string                    why;
+    std::vector<std::shared_ptr<link::Shared>> made;
+
+    explicit Room(a::Headless::Options options, Network network = kHere, Lending lending = {.at = "study"}) : there{std::move(options)} {
+        std::tie(way, other) = between(network);
+        auto lender = lend_sound(other, {provided(there, provides, &a::serve), nullptr}, std::move(lending));
+        if (!lender) {
+            why = lender.error();
+            return;
+        }
+        lent  = *std::move(lender);
+        lends = std::jthread{[this] { lent->run(); }};
+        auto backend = sounds(way);
+        if (!backend) {
+            why = backend.error();
+            return;
+        }
+        near = *std::move(backend);
+        end  = provided(*near, serves, &a::serve);
+    }
+    ~Room() {
+        inbox.reset(), end.reset();
+        if (serves.joinable()) serves.join();
+        near.reset();
+        if (lent) lent->end();
+    }
+    Room& listens() { return inbox.emplace(end), *this; }
+
+    std::span<std::byte> memory(std::uint64_t bytes) {
+        auto shared = link::Shared::make(bytes);
+        return shared ? made.emplace_back(*std::move(shared))->bytes() : std::span<std::byte>{};
+    }
+    void send(const a::Message& m) { end->send(a::encode(m), provider::handles_of(m) ? std::span(&made.back()->file(), 1) : std::span<const link::Held>{}); }
+    std::optional<a::Message> receive() {
+        const auto received = inbox->wait(10s);
+        if (!received) return std::nullopt;
+        auto m = a::decode(received->bytes);
+        return m ? std::optional(*std::move(m)) : std::nullopt;
+    }
+};
+static_assert(conformance::AudioHarness<Room>);
+
+std::vector<std::byte> counted(std::uint32_t frames, std::uint32_t from) {
+    std::vector<std::int16_t> out;
+    for (std::uint32_t i = 0; i < frames; ++i) out.insert(out.end(), {static_cast<std::int16_t>((from + i) % 30000 + 1), static_cast<std::int16_t>(-1)});
+    const auto b = std::as_bytes(std::span(out));
+    return {b.begin(), b.end()};
+}
+// Where the left channel does not go on by one, silence left out; and how many frames there were.
+std::pair<int, std::size_t> breaks(std::span<const std::byte> sound) {
+    int          n = 0;
+    std::size_t  frames = 0;
+    std::int16_t last = 0;
+    for (std::size_t i = 0; i + 4 <= sound.size(); i += 4) {
+        std::int16_t v;
+        std::memcpy(&v, &sound[i], 2);
+        if (v == 0) continue;
+        if (last != 0 && v != last % 30000 + 1) ++n;
+        last = v, ++frames;
+    }
+    return {n, frames};
+}
+// Pieces of silence between sound.
+int gaps(std::span<const std::byte> sound) {
+    int  n = 0;
+    bool was = false, began = false;
+    for (std::size_t i = 0; i + 4 <= sound.size(); i += 4) {
+        std::int16_t v;
+        std::memcpy(&v, &sound[i], 2);
+        if (v == 0 && was && began) ++n;
+        was = v != 0, began |= was;
+    }
+    return n;
+}
+
+}  // namespace
+
+UTest Far__SoundOfAnotherComputerIsSound{"Far.SoundOfAnotherComputerIsSound", tag{"far"}, clause{"HAL-AUDIO"}, [] {
+    for (const auto& network : {kHere, kAway}) {
+        Room one{{}, network};
+        expect(fatal(one.near != nullptr)) << one.why;
+        holds(conformance::check_audio(one.listens()), 20);
+        Room plays{{}, network, {.at = "study", .parts = {"play"}}};
+        expect(fatal(plays.near != nullptr)) << plays.why;
+        holds(conformance::check_audio(plays.listens()), 20);
+    }
+}};
+
+// What is played is heard there whole and in its order, and once it has begun nothing is missing in between.
+UTest Far__WhatIsPlayedIsHeardThere{"Far.WhatIsPlayedIsHeardThere", tag{"far"}, clause{"HAL-AUDIO"}, [] {
+    for (const auto& network : {kHere, kAway, Network{.each_way = 75ms, .bytes_a_second = 2'000'000}}) {
+        Room room{{.keeps = 480000}, network};
+        expect(fatal(room.near != nullptr)) << room.why;
+        auto met = client::Sound::at({room.end, nullptr});
+        expect(fatal(met.has_value()));
+        auto stream = (*met)->stream({.format = {.rate = 48000, .channels = 2}, .frames = 4096});
+        expect(fatal(stream.has_value()));
+        constexpr std::uint32_t kAll = 48000 * 2;
+        std::uint32_t           put = (*stream)->put(counted(4096, 0));
+        (*stream)->start();
+        for (const auto until = std::chrono::steady_clock::now() + 20s; put < kAll && std::chrono::steady_clock::now() < until;) {
+            if (!(*stream)->wait(256, 1s)) break;
+            put += (*stream)->put(counted(std::min(1024u, kAll - put), put));
+        }
+        expect(eq(put, kAll));
+        const auto delay = (*stream)->delay();
+        expect((*stream)->drained(5s));
+        std::this_thread::sleep_for(2 * network.each_way + 400ms);
+        const auto [sound, format] = room.there.played();
+        const auto [wrong, frames] = breaks(sound);
+        expect(eq(wrong, 0) && eq(frames, std::size_t{kAll})) << frames;
+        expect(gaps(sound) <= 1) << gaps(sound) << "of a way of" << std::chrono::duration_cast<std::chrono::milliseconds>(network.each_way).count();
+        expect(delay < 2 * network.each_way + 400ms) << std::chrono::duration_cast<std::chrono::milliseconds>(delay).count();
+    }
+}};
+
+UTest Far__WhatIsSaidThereIsRecordedHere{"Far.WhatIsSaidThereIsRecordedHere", tag{"far"}, clause{"HAL-AUDIO"}, [] {
+    for (const auto& network : {kHere, kAway}) {
+        std::uint32_t said = 0;
+        Room room{{.records_what = [&](std::span<std::byte> into, const a::Format&) {
+            const auto frames = static_cast<std::uint32_t>(into.size() / 4);
+            std::ranges::copy(counted(frames, said), into.begin());
+            said += frames;
+        }}, network};
+        expect(fatal(room.near != nullptr)) << room.why;
+        auto met = client::Sound::at({room.end, nullptr});
+        expect(fatal(met.has_value()));
+        auto stream = (*met)->stream({.direction = a::Direction::input, .format = {.rate = 48000, .channels = 2}, .frames = 8192});
+        expect(fatal(stream.has_value()));
+        (*stream)->start();
+        std::vector<std::byte> all;
+        std::vector<std::byte> piece(4 * 1024);
+        while (all.size() < 48000 * 4) {
+            if (!(*stream)->wait(1024, 5s)) break;
+            const auto n = (*stream)->take(piece);
+            all.append_range(std::span(piece).first(n * 4));
+        }
+        const auto [wrong, frames] = breaks(all);
+        expect(eq(wrong, 0) && frames >= 47000uz) << frames;
+    }
+}};

@@ -64,6 +64,8 @@ public:
     // How long until what is put now is heard, or since what is taken now was.
     std::chrono::nanoseconds delay() const;
     std::uint32_t lacked() const { return ring_.lacked(); }
+    // What was put and is not taken by the provider yet, or what it has put and nobody has taken: frames.
+    std::uint32_t under_way() const { return ring_.there(); }
     // Why it goes on no more, if it does not.
     std::optional<std::string> closed() const;
 

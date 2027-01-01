@@ -8,8 +8,8 @@ version     = "0.1.0"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = "0.7.0"
-openlifa.openhal-conformance = "0.7.0"
+openlifa.openhal = { path = "/tmp/lk-doc/rel/s2/openhal" }
+openlifa.openhal-conformance = { path = "/tmp/lk-doc/rel/s2/openhal/tests/cts" }
 
 [build]
 sources = ["src/*.cppm"]

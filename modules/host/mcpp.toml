@@ -11,7 +11,7 @@ version   = "0.1.0"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = "0.7.0"
+openlifa.openhal = { path = "/tmp/lk-doc/rel/s2/openhal" }
 
 [target.windows.build]
 sources = ["src/native/windows.cpp"]

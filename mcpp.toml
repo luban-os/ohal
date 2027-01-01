@@ -2,7 +2,7 @@
 # specification is openlifa's (openlifa/openhal). This root is the tests of `openhal.host` (tests/unit) and builds nothing
 # itself; the others have theirs beside them.
 [workspace]
-members = ["modules/disk", "modules/net", "modules/host", "modules/virtio", "modules/virtio/tests/support", "modules/cpu", "modules/cpu/tests/support", "modules/terminal", "modules/gpu", "modules/link", "modules/client", "modules/display", "modules/audio"]
+members = ["modules/disk", "modules/net", "modules/host", "modules/virtio", "modules/virtio/tests/support", "modules/cpu", "modules/cpu/tests/support", "modules/terminal", "modules/gpu", "modules/link", "modules/client", "modules/display", "modules/audio", "modules/far"]
 
 [workspace.toolchain]
 default = "gcc@16.1.0"
@@ -30,10 +30,10 @@ programs = "directory"
 discover = ["tests/**/*.cpp"]
 
 [dev-dependencies]
-openlifa.openhal-conformance = "0.7.0"
+openlifa.openhal-conformance = { path = "/tmp/lk-doc/rel/s2/openhal/tests/cts" }
 mcpplibs.mtest   = "0.11.6"
 nlohmann.json    = "3.12.0"
-openlifa.openhal = "0.7.0"
+openlifa.openhal = { path = "/tmp/lk-doc/rel/s2/openhal" }
 openhal.host     = { path = "modules/host" }
 # base, by commit (D84)
 opensal.opensal       = { git = "https://github.com/luban-os/base.git", rev = "950350cad8ed496108ede47cab4dacafadd8d56d" }
