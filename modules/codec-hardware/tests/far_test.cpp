@@ -1,5 +1,8 @@
 // The whole way of a picture of 3840 by 2160 to a display of another computer, with the hardware of this one at both ends: a program draws,
 // what it drew is encoded, goes over a network, is decoded and given to whoever shows it. OPENHAL_TEST_MEASURE says how many a second.
+//
+// Between two computers that are there: OPENHAL_TEST_LENDS=<port> at the one that shows, OPENHAL_TEST_AT=<address>:<port> at the one that draws.
+// Each says which picture it had when, by its own clock.
 import std;
 import mcpplibs.mtest;
 import openhal.client.displays;
@@ -10,6 +13,9 @@ import openhal.far.displays;
 import openhal.far.lends;
 import openhal.far.testing;
 import openhal.link.talk;
+import openkal.conn;
+import openkal.stream;
+import openkal.types;
 
 using namespace mcpplibs::mtest;
 using namespace openhal;
@@ -99,6 +105,40 @@ std::shared_ptr<link::End> provided(d::Backend& backend, std::jthread& on) {
     return std::move(ends->first);
 }
 
+// A film of so many pictures upon the first display, as quickly as it takes them: when each was given to it, when the hundredth was, and how long
+// drawing took of all.
+struct Drew {
+    std::vector<std::uint64_t> gave;
+    std::uint64_t              begun { 0 }, draws { 0 };
+};
+Drew draws_a_film(const std::shared_ptr<client::Displays>& user, std::uint32_t count) {
+    constexpr int kDrawn = 24;
+    static const auto drawn = [] {
+        std::vector<std::vector<std::byte>> all;
+        for (int i = 0; i < kDrawn; ++i) codec::testing::draw(all.emplace_back(std::size_t{kWidth} * 4 * kHeight), std::size_t{kWidth} * 4, kWidth, kHeight, i * 2, Shows::film);
+        return all;
+    }();
+    client::Pictures pictures{user, 1};
+    Drew did{.gave = std::vector<std::uint64_t>(count + 1)};
+    for (std::uint32_t n = 1; n <= count; ++n) {
+        auto canvas = pictures.next(kWidth, kHeight);
+        while (!canvas) {
+            const auto said = user->wait(5s);
+            if (!said) break;
+            if (const auto* shown = std::get_if<d::Shown>(&*said)) pictures.shown(*shown);
+            canvas = pictures.next(kWidth, kHeight);
+        }
+        if (!expect(canvas.has_value())) break;
+        const auto starts = link::now();
+        std::memcpy(canvas->bytes.data(), drawn[n % kDrawn].data(), drawn[0].size());
+        marks(canvas->row(0), canvas->stride / 4, n);
+        did.gave[n] = link::now(), did.draws += did.gave[n] - starts;
+        if (n == 100) did.begun = did.gave[n];
+        pictures.show({});
+    }
+    return did;
+}
+
 }  // namespace
 
 UTest CodecHardware__AFilmOnAnotherComputer{"CodecHardware.AFilmOnAnotherComputer", tag{"codec"}, tag{"hardware"}, clause{"HAL-DISPLAY"}, [] {
@@ -106,40 +146,22 @@ UTest CodecHardware__AFilmOnAnotherComputer{"CodecHardware.AFilmOnAnotherCompute
     if (!asked || !*asked) return skip("OPENHAL_TEST_MEASURE says how many pictures a second");
     if (const auto has = codec::hardware(); !has) return skip(has.error());
     const auto rate = static_cast<std::uint32_t>(std::atoi(asked));
-    constexpr int kPictures = 600, kDrawn = 24;
-    std::vector<std::vector<std::byte>> drawn;
-    for (int i = 0; i < kDrawn; ++i) codec::testing::draw(drawn.emplace_back(std::size_t{kWidth} * 4 * kHeight), std::size_t{kWidth} * 4, kWidth, kHeight, i * 2, Shows::film);
-    for (const auto& [name, network] : {std::pair{"1 Gbit/s, 0.5 ms there and back", Network{.each_way = 250us, .bytes_a_second = 125'000'000}}, std::pair{"50 Mbit/s, 30 ms there and back", Network{.each_way = 15ms, .bytes_a_second = 6'250'000}}}) {
+    constexpr int kPictures = 600;
+    for (const auto& [name, network] : {std::pair{"1 Gbit/s, 0.5 ms there and back", Network{.each_way = 250us, .bytes_a_second = 125'000'000}}, std::pair{"50 Mbit/s, 30 ms there and back", Network{.each_way = 15ms, .bytes_a_second = 6'250'000}},
+                                         std::pair{"22 Mbit/s without a wire, which stands still four times a second", Network{.each_way = 2ms, .bytes_a_second = 2'800'000, .stands = 90ms, .every = 200ms}}}) {
         Notes there{rate};
-        std::jthread provides, serves;
+        std::jthread provides;
         auto [way, other] = between<Way>(network);
         auto lent = lend_displays(other, {provided(there, provides), nullptr}, {.at = "study"}, ours);
         if (!expect(lent.has_value())) return;
         std::jthread lends{[&] { (*lent)->run(); }};
         auto near = displays(way, 10s, ours);
         if (!expect(near.has_value())) return;
+        std::jthread serves;    // gone before what it serves is
         auto user = client::Displays::at({provided(**near, serves), nullptr}).value_or(nullptr);
         user->say(d::Take{1, 0});
-        client::Pictures pictures{user, 1};
         std::this_thread::sleep_for(1500ms);         // both cards are ready
-        std::vector<std::uint64_t> gave(kPictures + 1);
-        std::uint64_t begun = 0, draws = 0;
-        for (std::uint32_t n = 1; n <= kPictures; ++n) {
-            auto canvas = pictures.next(kWidth, kHeight);
-            while (!canvas) {
-                const auto said = user->wait(5s);
-                if (!said) break;
-                if (const auto* shown = std::get_if<d::Shown>(&*said)) pictures.shown(*shown);
-                canvas = pictures.next(kWidth, kHeight);
-            }
-            if (!expect(canvas.has_value())) break;
-            const auto starts = link::now();
-            std::memcpy(canvas->bytes.data(), drawn[n % kDrawn].data(), drawn[0].size());
-            marks(canvas->row(0), canvas->stride / 4, n);
-            gave[n] = link::now(), draws += gave[n] - starts;
-            if (n == 100) begun = gave[n];
-            pictures.show({});
-        }
+        const auto [gave, begun, draws] = draws_a_film(user, kPictures);
         const auto drew = static_cast<double>(link::now() - begun) / 1e9;
         std::this_thread::sleep_for(500ms);
         std::vector<double> took;
@@ -151,9 +173,82 @@ UTest CodecHardware__AFilmOnAnotherComputer{"CodecHardware.AFilmOnAnotherCompute
         std::ranges::sort(took);
         std::println("{}: the program drew {:.0f} a second, {} of {} were shown; {:.1f} ms after they were drawn (99 %: {:.1f})", name, (kPictures - 100) / drew, took.size(), kPictures - 99,
                      took.empty() ? 0 : took[took.size() / 2], took.empty() ? 0 : took[took.size() * 99 / 100]);
-        std::println("  drawing took {:.2f} ms each", static_cast<double>(draws) / kPictures / 1e6);
+        std::println("  the first was seen after {:.0f} ms; drawing took {:.2f} ms each", there.seen[1] != 0 ? static_cast<double>(there.seen[1] - gave[1]) / 1e6 : -1, static_cast<double>(draws) / kPictures / 1e6);
         expect(took.size() > 300);
         user.reset();
         (*lent)->end();
     }
+}};
+
+namespace {
+// A connection between two computers.
+class Wire final : public Way {
+public:
+    explicit Wire(kal_conn at) : at_{at}, stream_{kal_stream_of({kal::kind::conn, at.h})} {}
+    ~Wire() override { kal_close({kal::kind::conn, at_.h}); }
+    bool send(std::span<const std::byte> bytes) override {
+        while (!bytes.empty()) {
+            const auto n = kal_stream_write(stream_, bytes.data(), bytes.size());
+            if (n <= 0) return false;
+            bytes = bytes.subspan(static_cast<std::size_t>(n));
+        }
+        return true;
+    }
+    std::size_t receive(std::span<std::byte> into) override { return static_cast<std::size_t>(std::max<kal_intptr>(kal_stream_read(stream_, into.data(), into.size()), 0)); }
+    void shut() override { kal_conn_shutdown(at_, 3); }
+
+private:
+    kal_conn   at_;
+    kal_stream stream_;
+};
+// `192.168.1.5:47812`, or a port alone: at every address of this computer.
+std::optional<kal_endpoint> place_of(std::string_view text) {
+    kal_endpoint out{};
+    std::vector<unsigned> numbers;
+    for (const auto* at = text.data(); at < text.data() + text.size(); ++at) {
+        const auto [end, error] = std::from_chars(at, text.data() + text.size(), numbers.emplace_back());
+        if (error != std::errc{}) return std::nullopt;
+        at = end;
+    }
+    if (numbers.size() != 1 && numbers.size() != 5) return std::nullopt;
+    out.addr_len = 4, out.port = static_cast<decltype(out.port)>(numbers.back());
+    for (std::size_t i = 0; i + 1 < numbers.size(); ++i) out.addr[i] = static_cast<unsigned char>(numbers[i]);
+    return out;
+}
+std::uint64_t by_the_clock() { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count()); }
+}  // namespace
+
+UTest CodecHardware__AFilmBetweenTwoComputers{"CodecHardware.AFilmBetweenTwoComputers", tag{"codec"}, tag{"hardware"}, clause{"HAL-DISPLAY"}, [] {
+    const auto* const lends = std::getenv("OPENHAL_TEST_LENDS");
+    const auto* const at    = std::getenv("OPENHAL_TEST_AT");
+    const auto* const rate  = std::getenv("OPENHAL_TEST_MEASURE");
+    if (!rate || (!lends && !at)) return skip("OPENHAL_TEST_LENDS and OPENHAL_TEST_AT say which two");
+    const auto end = place_of(lends ? lends : at);
+    if (!expect(end.has_value())) return;
+    const kal_place place{.size = sizeof(kal_place), .dir = {}, .name = nullptr, .len = 0, .endpoint = &*end};
+    kal_conn        wire{};
+    // Of the clock a person's day goes by, what this program's is behind.
+    const auto behind = by_the_clock() - link::now() / 1000;
+    if (lends) {
+        kal_listener listens{};
+        if (!expect(kal_conn_listen(0, &place, &listens) == kal_ok && kal_conn_accept(listens, &wire) == kal_ok)) return;
+        kal_close({kal::kind::listener, listens.h});
+        Notes there{static_cast<std::uint32_t>(std::atoi(rate))};
+        std::jthread provides;
+        auto lent = lend_displays(std::make_shared<Wire>(wire), {provided(there, provides), nullptr}, {.at = "study"}, ours);
+        if (!expect(lent.has_value())) return;
+        (*lent)->run();
+        for (std::size_t n = 0; n < there.seen.size(); ++n) if (there.seen[n] != 0) std::println("SEEN {} {}", n, there.seen[n] / 1000 + behind);
+        return;
+    }
+    if (!expect(kal_conn_open(0, &place, &wire) == kal_ok)) return;
+    auto near = displays(std::make_shared<Wire>(wire), 10s, ours);
+    if (!expect(near.has_value())) return;
+    std::jthread serves;
+    auto user = client::Displays::at({provided(**near, serves), nullptr}).value_or(nullptr);
+    user->say(d::Take{1, 0});
+    std::this_thread::sleep_for(1500ms);
+    const auto did = draws_a_film(user, 1200);
+    for (std::size_t n = 1; n < did.gave.size(); ++n) std::println("GAVE {} {}", n, did.gave[n] / 1000 + behind);
+    std::this_thread::sleep_for(500ms);
 }};

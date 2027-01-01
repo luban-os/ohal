@@ -23,6 +23,7 @@ import openhal.far.meets;
 import openhal.far.pace;
 import openhal.far.picture;
 import openhal.link.talk;
+import openhal.stream;
 import openkal.fs;
 
 namespace openhal::far {
@@ -42,7 +43,12 @@ constexpr std::uint32_t kLooked = 60;                            // pictures of 
 constexpr double        kFew = 1. / 16;                          // and how much is other where it is none
 constexpr std::size_t   kCoding = 2;                             // pictures that are encoded at a time: the next comes to the encoder while the one before is
 constexpr std::uint32_t kLeftOut = 100;                          // pictures one after another that were not encoded, after which none is any more
-constexpr std::int32_t  kBand = 1 << 19;                         // pixels that are made exact at a time
+constexpr std::int32_t  kBand = 1 << 19, kLeastBand = 1 << 16;   // pixels that are made exact at a time: as many as are on the way for
+constexpr double        kBandLasts = 0.04;                       // ... so many seconds, where that is known
+// What would be on its way for so long goes part by part. Before anything was measured, over a network of 100 Mbit/s.
+constexpr std::uint64_t kTooLong = 150'000'000;
+constexpr double        kAsIfKnown = 12.5e6;
+constexpr std::int64_t  kLarge = 1 << 20;                        // pixels, below which none is looked at for that
 
 struct Drawn {
     d::Display                    is;
@@ -67,6 +73,7 @@ struct Drawn {
     std::deque<Other>             coding;               // what else belongs to each picture that is encoded now
     std::uint64_t                 behind { 0 };         // the frame before the film: nothing of it goes while that is on its way, for it would wait behind it
     std::optional<Rect>           owed;                 // what is not exact there yet
+    std::uint64_t                 slow { 0 };           // ... and how long that is on its way, until somebody was asked to make a film of it
 };
 
 class Near final : public d::Backend {
@@ -274,7 +281,7 @@ private:
         for (const auto& s : all_ | std::views::values) {
             if (s.answers && pace_.may() && !s.waits && free(s)) by(*s.answers);
             if (s.plays && s.coding.empty() && !s.waits) by(s.touched + kRests);
-            if (s.owed && pace_.may() && !s.waits && s.coding.empty()) by(0);
+            if (s.owed && !s.plays && pace_.may() && !s.waits && s.coding.empty()) by(0);
         }
         return at;
     }
@@ -310,6 +317,7 @@ private:
         if (std::exchange(s.whole, false)) {
             s.owed.reset(), s.plays = false;
             if (!compares_.other(s.kept, said, rows(picture))) throw link::Misfit{"a memory is shorter than was said"};
+            if (const auto takes = lasts_on_the_way(s, std::array{all}); takes > kTooLong) return says_its_size(display, s), by_and_by(display, s, takes);
             return says(display, s, {.changed = {all}}, nullptr);
         }
         // What is a film is not looked at: that is what takes the time.
@@ -326,7 +334,47 @@ private:
             }
         }
         if (other->shifts.empty() && other->changed.empty()) return;
+        if (other->shifts.empty())
+            if (const auto takes = lasts_on_the_way(s, other->changed); takes > kTooLong) return by_and_by(display, s, takes);
         says(display, s, *std::move(other), nullptr);
+    }
+
+    // How long these would be on their way, of large ones: by a sixteenth of them, made short as a stream does.
+    std::uint64_t lasts_on_the_way(Drawn& s, std::span<const Rect> in) {
+        const auto pixels = std::ranges::fold_left(in | std::views::transform(area), std::int64_t{0}, std::plus{});
+        if (pixels < kLarge) return 0;
+        std::vector<Rect> some;
+        std::int64_t      looked = 0;
+        for (const auto& r : in)
+            for (auto y = r.y; y < r.y + r.height; y += 128) some.push_back({r.x, y, r.width, std::min(8, r.y + r.height - y)}), looked += area(some.back());
+        const auto each = static_cast<double>(stream::compress(pixels_of(s.kept, some)).size()) / static_cast<double>(looked);
+        return static_cast<std::uint64_t>(each * static_cast<double>(pixels) / (pace_.carries() > 0 ? pace_.carries() : kAsIfKnown) * 1e9);
+    }
+    // The size of a picture that would take long is there at once, in one colour of its own, which is next to nothing on a stream.
+    void says_its_size(std::uint32_t display, Drawn& s) {
+        Picture plain;
+        plain.sized(s.kept.width, s.kept.height);
+        std::ranges::fill(plain.pixels, s.kept.pixels[s.kept.pixels.size() / 2 + s.kept.width / 2]);
+        std::swap(s.kept, plain);
+        says(display, s, {.changed = {{0, 0, static_cast<std::int32_t>(s.kept.width), static_cast<std::int32_t>(s.kept.height)}}}, nullptr, false);
+        std::swap(s.kept, plain);
+    }
+    // What would take so long is made exact a part after another, and whatever changes meanwhile goes before the next. Where somebody can encode it, it
+    // is there as a film first.
+    void by_and_by(std::uint32_t display, Drawn& s, std::uint64_t takes) {
+        drops(s), s.owed = Rect{0, 0, static_cast<std::int32_t>(s.kept.width), static_cast<std::int32_t>(s.kept.height)}, s.slow = takes, s.touched = now();
+        films(display, s);
+    }
+    // What is not exact goes as a film from now on, where somebody encodes one. Nobody is asked twice for the same picture.
+    bool films(std::uint32_t display, Drawn& s) {
+        const auto video = films_.video();
+        if (!video) return false;
+        const auto lasts = std::exchange(s.slow, 0);
+        const Rect all{0, 0, static_cast<std::int32_t>(s.kept.width) & ~1, static_cast<std::int32_t>(s.kept.height) & ~1};
+        const auto form = std::ranges::find_if(kForms, [&](std::string_view f) { return std::ranges::contains(reads_, f) && does(*video, codec::Way::encodes, f, static_cast<std::uint32_t>(all.width), static_cast<std::uint32_t>(all.height), lasts); });
+        if (form == kForms.end() || !(s.film = Goes::begin(video, *form, all, pace(s)))) return false;
+        begins(s), plays(display, s, {}, now());
+        return s.plays;
     }
 
     static Rows rows(const d::Picture& picture) { return [&picture](std::int32_t x, std::int32_t y, std::span<std::uint32_t> into) { return picture.row(x, y, into); }; }
@@ -441,7 +489,9 @@ private:
         if (s.waits || !s.coding.empty()) return;
         if (s.plays && now() - s.touched >= kRests) ends(s);
         if (!s.owed || s.plays || !pace_.may()) return;
-        const auto high = std::min(s.owed->height, std::max(kBand / s.owed->width, 16));
+        if (s.slow && films(display, s)) return;
+        const auto pixels = static_cast<std::int32_t>(std::clamp(pace_.carries() * kBandLasts, double{kLeastBand}, double{kBand}));
+        const auto high = std::min(s.owed->height, std::max(pixels / s.owed->width, 16));
         const Rect band{s.owed->x, s.owed->y, s.owed->width, high};
         s.owed->y += high, s.owed->height -= high;
         if (s.owed->height == 0) s.owed.reset();

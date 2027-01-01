@@ -19,9 +19,27 @@ that is, who encodes and decodes it, and how long a picture takes.
 - Where no hardware encodes, VP9 by a program does: pictures up to 1280 by 720, and larger ones where they are longer on the way as they are
   than a program takes for them, 20 nanoseconds a pixel. Over 14 Mbit/s one of 1920 by 1080 has 1.6 MB as it is, and 16 KB as
   video. A program decodes any size.
+- What changes at once and would be on its way for more than 0.15 seconds goes as a film from its first picture on. How long that is, is told from
+  a sixteenth of its rows, made short as the stream does, and from what the network was seen to carry; 100 Mbit/s where nothing was seen yet.
 - The picture before the first of the film has arrived: what is sent raw may be four megabytes, and a film behind it would wait.
 - One picture in sixty is compared, one row in sixteen, to see whether it still is a film. Afterwards the place is sent once more, whole and
   without a loss, as it is where nothing changed for 0.15 seconds.
+
+## A large picture on a slow network
+
+A window of 3840 by 2160 that opens has nine megabytes as it is, two to five seconds on a Wi-Fi. Nothing waits for them:
+
+1. The size of the picture goes first, in one colour: 130 KB.
+2. The picture goes as the first of a film, where somebody here encodes one.
+3. It is made exact part by part, each no longer on its way than 0.04 seconds. What the program changes meanwhile goes before the next part.
+
+From the end of drawing until the picture is seen, 3840 by 2160, both ends on one computer, H.265 by a GeForce RTX 4080 (2027-01):
+
+| Network | As one whole | So |
+|---|---|---|
+| 1 Gbit/s, 0.5 ms | 0.17 to 0.20 s | 0.15 s |
+| 50 Mbit/s, 30 ms | 0.90 s | 0.18 to 0.20 s |
+| 22 Mbit/s, which stands still four times a second | 1.8 s | 0.20 s |
 
 ## Pictures a second
 
@@ -74,6 +92,21 @@ The same two with hardware at both, a GeForce RTX 4080 that encodes and the M1 P
 
 The network is the limit here and not the size of the picture. Messages of 16 KB by themselves, 60 a second, were half of them 45 ms later than the
 quickest and one in a hundred 228 ms; messages of 1500 bytes paused for up to 190 ms.
+
+Where that comes from was looked for with the same two at 120 pictures a second (2027-01-02), by `CodecHardware.AFilmBetweenTwoComputers`, which needs
+nothing but this repository and one TCP connection:
+
+| | |
+|---|---|
+| The router answers the Linux within | 3 ms, and 1 to 2 % later than 30 ms |
+| The router answers the Mac within | 7 ms, and 15 to 30 % later than 30 ms |
+| Nothing arrives for more than 60 ms | 3 to 4 times a second, a third of the time together |
+| 120 a second are drawn | 83 to 97 arrive, and 62 to 74 are seen, for those that arrive at once are one |
+
+The radio of the Mac leaves the network for a tenth of a second several times a second, and no program of this computer's changes that. More under way
+at a time had 120 drawn and 86 seen, each 25 ms later: what was drawn while nothing arrives is old when it is there. Datagrams of the same size at the
+same beat, without an answer, arrived 102 to 114 a second and as late; with a sixth or a third more of them to repair from it was the same, for
+what is lost there is lost for a tenth of a second together.
 
 ## The hardware
 
