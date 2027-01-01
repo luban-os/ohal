@@ -29,6 +29,12 @@ UTest Codec__PicturesAreAsTheyWere{"Codec.PicturesAreAsTheyWere", tag{"codec"}, 
     }
 }};
 
+UTest Codec__ColoursAreKept{"Codec.ColoursAreKept", tag{"codec"}, clause{"HAL-CODEC"}, [] {
+    Room room{by_vp9()};
+    Pair pair{room, {.form = "vp9", .width = 640, .height = 384, .pace = {.quality = 95}, .shows = Shows::colours}};
+    for (int i = 0; i < 3; ++i) if (const auto went = pair.go(i); i == 2) expect(went.failed.empty() && went.off <= 3) << went.failed << went.off;
+}};
+
 UTest Codec__WhatWasLostIsMadeGood{"Codec.WhatWasLostIsMadeGood", tag{"codec"}, clause{"HAL-CODEC"}, [] {
     Room room{by_vp9()};
     Pair pair{room, {.form = "vp9"}};

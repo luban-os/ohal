@@ -37,6 +37,102 @@ UTest CodecHardware__EachFormItSays{"CodecHardware.EachFormItSays", tag{"codec"}
     }
 }};
 
+UTest CodecHardware__ColoursAreKept{"CodecHardware.ColoursAreKept", tag{"codec"}, tag{"hardware"}, clause{"HAL-CODEC"}, [] {
+    auto has = hardware();
+    if (!has) return skip(has.error());
+    Room room{[&has](std::shared_ptr<link::End> end) { serve(std::move(end), **has); }};
+    for (const auto& c : room.video->can()) {
+        if (c.way != Way::encodes) continue;
+        for (const auto colours : {codec::kind::halved, codec::kind::full, codec::kind::deep, codec::kind::deep_full}) {
+            if ((c.kinds & colours) == 0 || !room.video->does(Way::decodes, c.form, colours, 1280, 768)) continue;
+            Pair pair{room, {.form = c.form, .width = 1280, .height = 768, .kind = colours, .pace = {.quality = 95}, .shows = Shows::colours, .device = c.device}};
+            Pair::Went went;
+            for (int i = 0; i < 3; ++i) went = pair.go(i);
+            expect(went.failed.empty() && went.off <= (colours >= codec::kind::deep ? 12 : 3)) << c.form << "by" << room.video->codecs().at(c.device - 1).name << "kind" << colours << went.failed << went.off;
+        }
+    }
+}};
+
+// OPENHAL_TEST_MADE: a directory with sequences others made, each picture after its length in four bytes, and OPENHAL_TEST_MAKE: one in
+// which this system's are written down. So that what one maker's hardware encodes is seen to be decoded by another's.
+UTest CodecHardware__WhatOthersMade{"CodecHardware.WhatOthersMade", tag{"codec"}, tag{"hardware"}, clause{"HAL-CODEC"}, [] {
+    const auto *const made = std::getenv("OPENHAL_TEST_MADE"), *const make = std::getenv("OPENHAL_TEST_MAKE");
+    if (!made && !make) return skip("OPENHAL_TEST_MADE says where there are sequences of others");
+    auto has = hardware();
+    if (!has) return skip(has.error());
+    Room room{[&has](std::shared_ptr<link::End> end) { serve(std::move(end), **has); }};
+    using Clock = std::chrono::steady_clock;
+    constexpr std::uint32_t kWidth = 3840, kHeight = 2160;
+    if (make) {
+        const auto out = room.video->coder({.way = Way::encodes, .form = "hevc", .width = kWidth, .height = kHeight, .pace = {.rate = 120'000, .bits = 80'000'000, .quality = 80}}).value_or(nullptr);
+        std::ofstream file{std::filesystem::path{make} / (room.video->codecs().front().vendor + ".hevc"), std::ios::binary};
+        for (int i = 0; i < 240; ++i) {
+            const auto from = out->place(5s);
+            if (!expect(from.has_value())) return;
+            draw(from->picture, from->stride, kWidth, kHeight, i * 2, i < 120 ? Shows::page : Shows::film);
+            out->give(*from);
+            const auto one = out->done(5s);
+            if (!expect(one && one->failed.empty())) return;
+            const auto size = static_cast<std::uint32_t>(one->place.bytes.size());
+            file.write(reinterpret_cast<const char*>(&size), 4), file.write(reinterpret_cast<const char*>(one->place.bytes.data()), size);
+            out->let_go(one->place);
+        }
+    }
+    if (!made) return;
+    for (const auto& entry : std::filesystem::directory_iterator{made}) {
+        std::ifstream file{entry.path(), std::ios::binary};
+        std::vector<std::vector<char>> pictures;
+        for (std::uint32_t size; file.read(reinterpret_cast<char*>(&size), 4) && size < 1u << 28;) file.read(pictures.emplace_back(size).data(), size);
+        const auto in = room.video->coder({.way = Way::decodes, .form = entry.path().extension().string().substr(1), .width = kWidth, .height = kHeight}).value_or(nullptr);
+        if (!in) continue;
+        std::vector<Clock::time_point> given(pictures.size() + 1);
+        std::vector<double> took;
+        std::string failed;
+        double worst = 99;
+        std::atomic<std::size_t> seen = 0;
+        std::jthread end{[&](std::stop_token over) {
+            while (!over.stop_requested()) {
+                const auto one = in->done(100ms);
+                if (!one) continue;
+                took.push_back(ms(Clock::now() - given[one->number]));
+                if (!one->failed.empty()) failed = one->failed;
+                in->let_go(one->place), ++seen;
+            }
+        }};
+        const auto from = Clock::now();
+        for (std::size_t i = 0; i < pictures.size(); ++i) {
+            std::this_thread::sleep_until(from + std::chrono::nanoseconds{1'000'000'000 * i / 120});
+            const auto to = in->place(5s);
+            if (!expect(to.has_value())) return;
+            std::memcpy(to->bytes.data(), pictures[i].data(), pictures[i].size());
+            given[i + 1] = Clock::now();
+            in->give(*to, static_cast<std::uint32_t>(pictures[i].size()));
+        }
+        for (int i = 0; i < 300 && seen < pictures.size(); ++i) std::this_thread::sleep_for(10ms);
+        const auto all = ms(Clock::now() - from);
+        end.request_stop(), end.join();
+        // Once more, the last of each half looked at.
+        const auto again = room.video->coder({.way = Way::decodes, .form = entry.path().extension().string().substr(1), .width = kWidth, .height = kHeight}).value_or(nullptr);
+        std::vector<std::byte> pixels(std::size_t{kWidth} * 4 * kHeight);
+        for (std::size_t i = 0; i < pictures.size(); ++i) {
+            const auto to = again->place(5s);
+            if (!to) break;
+            std::memcpy(to->bytes.data(), pictures[i].data(), pictures[i].size());
+            again->give(*to, static_cast<std::uint32_t>(pictures[i].size()));
+            const auto one = again->done(5s);
+            if (!one) break;
+            if (i % 40 == 39) {
+                draw(pixels, std::size_t{kWidth} * 4, kWidth, kHeight, static_cast<int>(i) * 2, i < 120 ? Shows::page : Shows::film);
+                worst = std::min(worst, alike({.picture = pixels, .stride = kWidth * 4}, one->place, kWidth, kHeight));
+            }
+            again->let_go(one->place);
+        }
+        std::println("{}: {} of {} decoded, {:.0f} a second; {:.1f} ms each (99 %: {:.1f}); at the worst {:.1f} dB {}", entry.path().filename().string(), seen.load(), pictures.size(), static_cast<double>(seen) * 1000 / all, share(took, .5),
+                     share(took, .99), worst, failed);
+        expect(failed.empty() && seen == pictures.size() && worst > 24) << entry.path().string() << failed << worst;
+    }
+}};
+
 // OPENHAL_TEST_MEASURE: pictures a second, and how many of them. Written down, not judged.
 UTest CodecHardware__HowLongAPictureTakes{"CodecHardware.HowLongAPictureTakes", tag{"codec"}, tag{"hardware"}, clause{"HAL-CODEC"}, [] {
     const auto* const asked = std::getenv("OPENHAL_TEST_MEASURE");
@@ -45,14 +141,14 @@ UTest CodecHardware__HowLongAPictureTakes{"CodecHardware.HowLongAPictureTakes", 
     if (!has) return skip(has.error());
     Room room{[&has](std::shared_ptr<link::End> end) { serve(std::move(end), **has); }};
     const auto rate = static_cast<std::uint32_t>(std::atoi(asked));
-    const std::uint32_t kWidth = std::getenv("W") ? 1280 : 3840, kHeight = std::getenv("W") ? 720 : 2160, kStride = kWidth * 4;
-    const int kPictures = std::getenv("SHORT") ? 130 : 360;
+    constexpr std::uint32_t kWidth = 3840, kHeight = 2160, kStride = kWidth * 4;
+    constexpr int kPictures = 360;
     for (const auto shows : {Shows::page, Shows::film}) {
         std::vector<std::vector<std::byte>> drawn;
         for (int i = 0; i < 24; ++i) draw(drawn.emplace_back(std::size_t{kStride} * kHeight), kStride, kWidth, kHeight, i * 2, shows);
         for (const std::string form : {"hevc", "h264", "av1"}) {
             if (!room.video->does(Way::encodes, form, codec::kind::halved, kWidth, kHeight) || !room.video->does(Way::decodes, form, codec::kind::halved, kWidth, kHeight)) continue;
-            Pair pair{room, {.form = form, .width = kWidth, .height = kHeight, .pace = {.rate = rate * 1000, .bits = std::getenv("NOBITS") ? 0u : 80'000'000, .quality = 80}}};
+            Pair pair{room, {.form = form, .width = kWidth, .height = kHeight, .pace = {.rate = rate * 1000, .bits = 80'000'000, .quality = 80}}};
             using Clock = std::chrono::steady_clock;
             std::vector<Clock::time_point> began(kPictures + 1), coded(kPictures + 1), shown(kPictures + 1);
             std::atomic<std::size_t> bytes = 0;

@@ -3,6 +3,7 @@ module;
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
 #include <VideoToolbox/VideoToolbox.h>
+#include <dispatch/dispatch.h>
 module openhal.codec.system;
 
 import std;
@@ -44,9 +45,14 @@ const Form& form_of(std::string_view name) { return *std::ranges::find(kForms, n
 
 OSType pixels_of(std::uint32_t kind) { return kind == kind::deep ? kCVPixelFormatType_ARGB2101010LEPacked : kCVPixelFormatType_32BGRA; }
 
-void copy(const std::byte* from, std::size_t from_stride, std::byte* to, std::size_t to_stride, std::size_t row, std::size_t rows) {
-    if (from_stride == to_stride) return void(std::memcpy(to, from, from_stride * (rows - 1) + row));
-    for (std::size_t y = 0; y < rows; ++y) std::memcpy(to + y * to_stride, from + y * from_stride, row);
+// Rows from one place to another, by several processors: 33 megabytes of a picture of 3840 by 2160 are too many for one in its time.
+struct Across { const std::byte* from; std::size_t from_stride; std::byte* to; std::size_t to_stride, row, rows; };
+void copy(const Across& all) {
+    constexpr std::size_t kParts = 8;
+    dispatch_apply_f(kParts, DISPATCH_APPLY_AUTO, const_cast<Across*>(&all), [](void* of, std::size_t part) {
+        const auto& a = *static_cast<const Across*>(of);
+        for (auto y = a.rows * part / kParts; y < a.rows * (part + 1) / kParts; ++y) std::memcpy(a.to + y * a.to_stride, a.from + y * a.from_stride, a.row);
+    });
 }
 
 constexpr std::array kCode{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
@@ -67,6 +73,8 @@ public:
         set(kVTCompressionPropertyKey_ColorPrimaries, kCMFormatDescriptionColorPrimaries_ITU_R_709_2);
         set(kVTCompressionPropertyKey_TransferFunction, kCMFormatDescriptionTransferFunction_ITU_R_709_2);
         set(kVTCompressionPropertyKey_YCbCrMatrix, kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2);
+        const auto matrix = dictionary({{kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2}});
+        set(kVTCompressionPropertyKey_PixelTransferProperties, matrix.get());
         set(kVTCompressionPropertyKey_ProfileLevel, type_ == kCMVideoCodecType_H264 ? kVTProfileLevel_H264_High_AutoLevel : as.kind == kind::deep ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel);
         paced(as.pace);
         VTCompressionSessionPrepareToEncodeFrames(session_.get());
@@ -83,8 +91,12 @@ protected:
         Ref<CVPixelBufferRef> into;
         if (const auto r = CVPixelBufferPoolCreatePixelBuffer(nullptr, VTCompressionSessionGetPixelBufferPool(session_.get()), into.into())) return answer({.number = picture.number, .reason = why("there is no place for a picture", r)});
         CVPixelBufferLockBaseAddress(into.get(), 0);
-        copy(picture.pixels.data(), picture.stride, static_cast<std::byte*>(CVPixelBufferGetBaseAddress(into.get())), CVPixelBufferGetBytesPerRow(into.get()), std::size_t{as_.width} * 4, as_.height);
+        copy({picture.pixels.data(), picture.stride, static_cast<std::byte*>(CVPixelBufferGetBaseAddress(into.get())), CVPixelBufferGetBytesPerRow(into.get()), std::size_t{as_.width} * 4, as_.height});
         CVPixelBufferUnlockBaseAddress(into.get(), 0);
+        // Its colours are those of the sequence: without a word of it they are taken for another standard's, and changed.
+        for (const auto& [what, is] : {std::pair{kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2}, std::pair{kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2},
+                                       std::pair{kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2}})
+            CVBufferSetAttachment(into.get(), what, is, kCVAttachmentMode_ShouldPropagate);
         const bool whole = picture.whole || next_whole_.exchange(false);
         const auto asked = whole ? dictionary({{kVTEncodeFrameOptionKey_ForceKeyFrame, kCFBooleanTrue}}) : Ref<CFDictionaryRef>{};
         when_ += std::max<std::int64_t>(1'000'000'000 / pace_.rate, 1);    // microseconds
@@ -242,6 +254,9 @@ private:
         const VTDecompressionOutputCallbackRecord back{&Decoder::decoded, this};
         if (const auto s = VTDecompressionSessionCreate(nullptr, format_.get(), only.get(), wanted.get(), &back, session_.into())) return std::unexpected(why("the hardware does not decode it", s));
         VTSessionSetProperty(session_.get(), kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
+        // The pixels are the sequence's: they are not changed for a screen, which whoever shows them knows.
+        const auto as_they_are = dictionary({{kVTPixelTransferPropertyKey_DestinationColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2}, {kVTPixelTransferPropertyKey_DestinationTransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2}});
+        VTSessionSetProperty(session_.get(), kVTDecompressionPropertyKey_PixelTransferProperties, as_they_are.get());
         return {};
     }
 
@@ -254,7 +269,7 @@ private:
         else if (CVPixelBufferGetWidth(image) != as_.width || CVPixelBufferGetHeight(image) != as_.height) broken_ = true, out.reason = "the picture is of another size";
         else {
             CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
-            copy(static_cast<const std::byte*>(CVPixelBufferGetBaseAddress(image)), CVPixelBufferGetBytesPerRow(image), picture->pixels.data(), picture->stride, std::size_t{as_.width} * 4, as_.height);
+            copy({static_cast<const std::byte*>(CVPixelBufferGetBaseAddress(image)), CVPixelBufferGetBytesPerRow(image), picture->pixels.data(), picture->stride, std::size_t{as_.width} * 4, as_.height});
             CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
         }
         answer(std::move(out));
