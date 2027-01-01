@@ -27,9 +27,10 @@ private:
     std::shared_ptr<client::Video> video_;
     std::jthread                   starts_;
 };
-// What both can, the first that hardware of this side does; small pictures a program may do.
+// What both can, the first that hardware of this side does. A program does what is small; larger pictures where each lasts longer on the way
+// as it is, `lasts` nanoseconds, than a program takes for it; and it decodes any, which is a third of the work.
 inline constexpr std::array kForms{codec::form::hevc, codec::form::av1, codec::form::h264, codec::form::vp9};
-bool does(const client::Video& video, codec::Way way, std::string_view form, std::uint32_t width, std::uint32_t height);
+bool does(const client::Video& video, codec::Way way, std::string_view form, std::uint32_t width, std::uint32_t height, std::uint64_t lasts = 0);
 
 std::int64_t      area(const Rect& r);
 std::optional<Rect> common(const Rect& a, const Rect& b);
@@ -38,7 +39,8 @@ std::vector<Rect> without(const Rect& all, const Rect& hole);    // what is left
 // Looks at what each picture cost, and says when a part of it is a film.
 class Weighs {
 public:
-    std::optional<Rect> weighs(std::uint64_t now, std::uint64_t bytes, std::span<const Rect> changed, std::uint32_t width, std::uint32_t height);
+    // `lasts`: nanoseconds it is on the way.
+    std::optional<Rect> weighs(std::uint64_t now, std::uint64_t bytes, std::uint64_t lasts, std::span<const Rect> changed, std::uint32_t width, std::uint32_t height);
     void forgets() { heavy_.clear(); }
 
 private:
@@ -115,7 +117,8 @@ namespace openhal::far {
 
 namespace {
 constexpr std::uint64_t kHeavy = 96u << 10, kWithin = 700'000'000;       // bytes of a picture, and nanoseconds in which three of them come
-constexpr std::uint64_t kVeryHeavy = 1u << 20, kSlowly = 3'000'000'000;    // of these two are enough, which take their time
+constexpr std::uint64_t kVeryHeavy = 1u << 20, kLong = 100'000'000, kSlowly = 3'000'000'000;    // of these, or of any that are on the way so long, two are enough
+constexpr std::uint64_t kByAProgram = 20;    // nanoseconds a program takes for a pixel: a picture of 1920 by 1080 in 40 ms
 constexpr std::int32_t  kLeastWide = 160, kLeastHigh = 96, kGrain = 16;
 }  // namespace
 
@@ -141,9 +144,10 @@ void Films::gives_up() {
     video_.reset();
 }
 
-bool does(const client::Video& video, codec::Way way, std::string_view form, std::uint32_t width, std::uint32_t height) {
+bool does(const client::Video& video, codec::Way way, std::string_view form, std::uint32_t width, std::uint32_t height, std::uint64_t lasts) {
     const auto hardware = video.does(way, form, codec::kind::halved, width, height);
-    return hardware && (*hardware || std::uint64_t{width} * height <= 1280u * 720u);
+    const auto pixels   = std::uint64_t{width} * height;
+    return hardware && (*hardware || way == codec::Way::decodes || pixels <= 1280u * 720u || lasts > pixels * kByAProgram);
 }
 
 std::int64_t area(const Rect& r) { return std::int64_t{r.width} * r.height; }
@@ -164,8 +168,8 @@ std::vector<Rect> without(const Rect& all, const Rect& hole) {
     return out;
 }
 
-std::optional<Rect> Weighs::weighs(std::uint64_t now, std::uint64_t bytes, std::span<const Rect> changed, std::uint32_t width, std::uint32_t height) {
-    const std::size_t enough = bytes >= kVeryHeavy ? 2 : 3;
+std::optional<Rect> Weighs::weighs(std::uint64_t now, std::uint64_t bytes, std::uint64_t lasts, std::span<const Rect> changed, std::uint32_t width, std::uint32_t height) {
+    const std::size_t enough = bytes >= kVeryHeavy || lasts >= kLong ? 2 : 3;
     std::erase_if(heavy_, [&](const One& o) { return now - o.when > (enough == 2 ? kSlowly : kWithin); });
     if (bytes < kHeavy || changed.empty()) return std::nullopt;
     const auto both = [](const Rect& a, const Rect& b) {

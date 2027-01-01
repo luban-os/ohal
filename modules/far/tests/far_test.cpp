@@ -321,6 +321,34 @@ UTest Far__AFilmGoesAsVideo{"Far.AFilmGoesAsVideo", tag{"far"}, clause{"HAL-FAR"
     }
 }};
 
+// Where no hardware encodes, a program does where that is quicker than the way: over one of 14 Mbit/s a picture as it is lasts half a second.
+UTest Far__OverASlowWayAProgramMakesTheFilm{"Far.OverASlowWayAProgramMakesTheFilm", tag{"far"}, clause{"HAL-FAR"}, [] {
+    Study study{kWindows, {.at = "study", .window = "A film", .width = 1920, .height = 1080}, {.each_way = 2ms, .bytes_a_second = 1'750'000}, by_vp9};
+    expect(fatal(study.user != nullptr)) << study.why;
+    const auto is = study.next<d::Display>();
+    expect(fatal(is.has_value()));
+    study.user->say(d::Take{is->display, 0});
+    const auto mode = d::Mode::of(is->mode);
+    client::Pictures pictures{study.user, is->display};
+    const auto& way = static_cast<Side<Way>&>(*study.way);
+    std::vector<std::uint64_t> sent;
+    for (int n = 0; n < 24; ++n) {
+        const auto canvas = pictures.next(mode.width, mode.height);
+        expect(fatal(canvas.has_value()));
+        for (std::uint32_t y = 0; y < mode.height; ++y)
+            for (std::uint32_t x = 0; x < mode.width; ++x) {
+                const auto light = 60 + (((x + static_cast<std::uint32_t>(n) * 24) >> 4) * 73 ^ ((y + static_cast<std::uint32_t>(n) * 16) >> 4) * 151) % 130 + ((x / 4 * 31 + y / 4 * 17 + static_cast<std::uint32_t>(n) * 7) & 15);
+                canvas->row(y)[x] = 0xff000000u | light << 16 | light << 8 | (255 - light);
+            }
+        pictures.show({});
+        while (const auto shown = study.next<d::Shown>())
+            if (pictures.shown(*shown)) break;
+        sent.push_back(way.sent());
+    }
+    const auto each = (sent.back() - sent[sent.size() - 9]) / 8;
+    expect(each < 200'000) << each << "bytes a picture, of which one as it is has a million";
+}};
+
 // A window here that is a display there is its person's: they close it, and it is unplugged there.
 UTest Far__APersonTakesBackWhatIsLent{"Far.APersonTakesBackWhatIsLent", tag{"far"}, clause{"HAL-FAR"}, [] {
     Study study{kWindows, kWindow};

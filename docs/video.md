@@ -14,9 +14,11 @@ that is, who encodes and decodes it, and how long a picture takes.
 
 ## When a part is a film
 
-- The same place changed again and again at a length worth it: three pictures of 96 KiB and more within 0.7 seconds, or two of 1 MiB within
-  three. And both sides have a codec for one form and that size. Where there is no hardware, VP9 by a program does it at the sizes it
-  is quick enough for.
+- The same place changed again and again at a length worth it: three pictures of 96 KiB and more within 0.7 seconds; or two within three
+  seconds that are longer than 1 MiB, or on the way for 0.1 seconds. And both sides have a codec for one form and that size.
+- Where no hardware encodes, VP9 by a program does: pictures up to 1280 by 720, and larger ones where they are longer on the way as they are
+  than a program takes for them, 20 nanoseconds a pixel. Over 14 Mbit/s one of 1920 by 1080 has 1.6 MB as it is, and 16 KB as
+  video. A program decodes any size.
 - The picture before the first of the film has arrived: what is sent raw may be four megabytes, and a film behind it would wait.
 - One picture in sixty is compared, one row in sixteen, to see whether it still is a film. Afterwards the place is sent once more, whole and
   without a loss, as it is where nothing changed for 0.15 seconds.

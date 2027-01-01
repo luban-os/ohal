@@ -360,10 +360,11 @@ private:
         auto& s = whose->second;
         const auto sent = std::move(s.sent.extract(frame).mapped());
         if (s.plays || reads_.empty()) return;
-        const auto at = s.weighs.weighs(now(), bytes, sent, s.kept.width, s.kept.height);
+        const auto lasts = pace_.rate() > 0 ? static_cast<std::uint64_t>(static_cast<double>(bytes) / pace_.rate() * 1e9) : 0;    // on the way
+        const auto at = s.weighs.weighs(now(), bytes, lasts, sent, s.kept.width, s.kept.height);
         const auto video = at ? films_.video() : nullptr;
         if (!video) return;
-        const auto form = std::ranges::find_if(kForms, [&](std::string_view f) { return std::ranges::contains(reads_, f) && does(*video, codec::Way::encodes, f, static_cast<std::uint32_t>(at->width), static_cast<std::uint32_t>(at->height)); });
+        const auto form = std::ranges::find_if(kForms, [&](std::string_view f) { return std::ranges::contains(reads_, f) && does(*video, codec::Way::encodes, f, static_cast<std::uint32_t>(at->width), static_cast<std::uint32_t>(at->height), lasts); });
         if (form == kForms.end()) return;
         if (!s.film || s.film->at != *at) s.film = Goes::begin(video, *form, *at, pace(s));
         if (s.film) begins(s);
