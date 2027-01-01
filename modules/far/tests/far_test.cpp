@@ -140,7 +140,7 @@ std::string held(link::Held file, std::size_t size) {
 
 }  // namespace
 
-UTest Far__ADisplayOfAnotherComputerIsADisplay{"Far.ADisplayOfAnotherComputerIsADisplay", tag{"far"}, clause{"HAL-DISPLAY"}, [] {
+UTest Far__ADisplayOfAnotherComputerIsADisplay{"Far.ADisplayOfAnotherComputerIsADisplay", tag{"far"}, clause{"HAL-FAR"}, [] {
     for (const auto& network : {kHere, kAway}) {
         Study one{kFixed, {.at = "study"}, network};
         expect(fatal(one.user != nullptr)) << one.why;
@@ -160,7 +160,7 @@ UTest Far__ADisplayOfAnotherComputerIsADisplay{"Far.ADisplayOfAnotherComputerIsA
 }};
 
 // What a person types and points at there is told here as their own computer would tell it: every event, in its order, and in the same reports.
-UTest Far__EveryKeyIsTheSame{"Far.EveryKeyIsTheSame", tag{"far"}, clause{"HAL-INPUT"}, [] {
+UTest Far__EveryKeyIsTheSame{"Far.EveryKeyIsTheSame", tag{"far"}, clause{"HAL-FAR"}, [] {
     for (const auto& network : {kHere, kAway}) {
         d::Headless                       own{kFixed};
         std::jthread                      provides;
@@ -210,7 +210,7 @@ UTest Far__EveryKeyIsTheSame{"Far.EveryKeyIsTheSame", tag{"far"}, clause{"HAL-IN
 }};
 
 // What is drawn here is seen there, whether it is new, scrolled or a square of it; also with more than one picture under way.
-UTest Far__APictureArrivesAsItWasDrawn{"Far.APictureArrivesAsItWasDrawn", tag{"far"}, clause{"HAL-DISPLAY"}, [] {
+UTest Far__APictureArrivesAsItWasDrawn{"Far.APictureArrivesAsItWasDrawn", tag{"far"}, clause{"HAL-FAR"}, [] {
     for (const auto& network : {kHere, kAway}) {
         Study study{kWindows, kWindow, network};
         expect(fatal(study.user != nullptr)) << study.why;
@@ -255,7 +255,7 @@ UTest Far__APictureArrivesAsItWasDrawn{"Far.APictureArrivesAsItWasDrawn", tag{"f
 }};
 
 // What changes as a whole again and again goes as video, and is exact once it rests; what lies beside it is exact at any time.
-UTest Far__AFilmGoesAsVideo{"Far.AFilmGoesAsVideo", tag{"far"}, clause{"HAL-DISPLAY"}, [] {
+UTest Far__AFilmGoesAsVideo{"Far.AFilmGoesAsVideo", tag{"far"}, clause{"HAL-FAR"}, [] {
     for (const bool all : {false, true}) {
         Study study{kWindows, {.at = "study", .window = "A film", .width = 640, .height = 360}, {.each_way = 2ms, .bytes_a_second = 20'000'000}, by_vp9};
         expect(fatal(study.user != nullptr)) << study.why;
@@ -322,7 +322,7 @@ UTest Far__AFilmGoesAsVideo{"Far.AFilmGoesAsVideo", tag{"far"}, clause{"HAL-DISP
 }};
 
 // A window here that is a display there is its person's: they close it, and it is unplugged there.
-UTest Far__APersonTakesBackWhatIsLent{"Far.APersonTakesBackWhatIsLent", tag{"far"}, clause{"HAL-DISPLAY"}, [] {
+UTest Far__APersonTakesBackWhatIsLent{"Far.APersonTakesBackWhatIsLent", tag{"far"}, clause{"HAL-FAR"}, [] {
     Study study{kWindows, kWindow};
     expect(fatal(study.user != nullptr)) << study.why;
     const auto is = study.next<d::Display>();
@@ -352,7 +352,7 @@ UTest Far__APersonTakesBackWhatIsLent{"Far.APersonTakesBackWhatIsLent", tag{"far
     expect(study.ended.get() == far::Ended::person);
 }};
 
-UTest Far__AStreamThatEndsIsADeviceUnplugged{"Far.AStreamThatEndsIsADeviceUnplugged", tag{"far"}, clause{"HAL-INPUT"}, [] {
+UTest Far__AStreamThatEndsIsADeviceUnplugged{"Far.AStreamThatEndsIsADeviceUnplugged", tag{"far"}, clause{"HAL-FAR"}, [] {
     Study study{kFixed};
     expect(fatal(study.user != nullptr));
     const auto is = study.next<d::Display>();
@@ -368,7 +368,7 @@ UTest Far__AStreamThatEndsIsADeviceUnplugged{"Far.AStreamThatEndsIsADeviceUnplug
 }};
 
 // What is not lent is not there, and not told of.
-UTest Far__WhatIsNotLentIsNotThere{"Far.WhatIsNotLentIsNotThere", tag{"far"}, clause{"HAL-PARTS"}, [] {
+UTest Far__WhatIsNotLentIsNotThere{"Far.WhatIsNotLentIsNotThere", tag{"far"}, clause{"HAL-FAR"}, [] {
     Study keys{kFixed, {.at = "study", .parts = {"input"}}};
     expect(fatal(keys.user != nullptr));
     expect(eq(keys.user->parts(), std::vector<std::string>{"input"}));
@@ -389,7 +389,7 @@ UTest Far__WhatIsNotLentIsNotThere{"Far.WhatIsNotLentIsNotThere", tag{"far"}, cl
 }};
 
 // What is copied there is had here and the other way, and files that are dropped there come as files.
-UTest Far__WhatIsCopiedGoesAlong{"Far.WhatIsCopiedGoesAlong", tag{"far"}, clause{"HAL-DISPLAY"}, [] {
+UTest Far__WhatIsCopiedGoesAlong{"Far.WhatIsCopiedGoesAlong", tag{"far"}, clause{"HAL-FAR"}, [] {
     Study study{kWindows, kWindow};
     expect(fatal(study.user != nullptr));
     const auto is = study.next<d::Display>();
@@ -429,7 +429,7 @@ UTest Far__WhatIsCopiedGoesAlong{"Far.WhatIsCopiedGoesAlong", tag{"far"}, clause
 }};
 
 // Whoever borrows is believed in nothing: what is no user's to say, or does not fit, ends it there, and the devices stay as they are.
-UTest Far__NeitherSideIsBelieved{"Far.NeitherSideIsBelieved", tag{"far"}, clause{"HAL-UNTRUSTED"}, [] {
+UTest Far__NeitherSideIsBelieved{"Far.NeitherSideIsBelieved", tag{"far"}, clause{"HAL-FAR"}, [] {
     const auto small = [](d::Message m) { return Carried{d::encode(m), {}}; };
     // Also what a stream does not carry, as somebody would write it who does not care.
     const auto there = [](const Carried& c) {
@@ -580,7 +580,7 @@ int gaps(std::span<const std::byte> sound) {
 
 }  // namespace
 
-UTest Far__SoundOfAnotherComputerIsSound{"Far.SoundOfAnotherComputerIsSound", tag{"far"}, clause{"HAL-AUDIO"}, [] {
+UTest Far__SoundOfAnotherComputerIsSound{"Far.SoundOfAnotherComputerIsSound", tag{"far"}, clause{"HAL-FAR"}, [] {
     for (const auto& network : {kHere, kAway}) {
         Room one{{}, network};
         expect(fatal(one.near != nullptr)) << one.why;
@@ -592,7 +592,7 @@ UTest Far__SoundOfAnotherComputerIsSound{"Far.SoundOfAnotherComputerIsSound", ta
 }};
 
 // What is played is heard there whole and in its order, and once it has begun nothing is missing in between.
-UTest Far__WhatIsPlayedIsHeardThere{"Far.WhatIsPlayedIsHeardThere", tag{"far"}, clause{"HAL-AUDIO"}, [] {
+UTest Far__WhatIsPlayedIsHeardThere{"Far.WhatIsPlayedIsHeardThere", tag{"far"}, clause{"HAL-FAR"}, [] {
     for (const auto& network : {kHere, kAway, Network{.each_way = 75ms, .bytes_a_second = 2'000'000}}) {
         Room room{{.keeps = 480000}, network};
         expect(fatal(room.near != nullptr)) << room.why;
@@ -619,7 +619,7 @@ UTest Far__WhatIsPlayedIsHeardThere{"Far.WhatIsPlayedIsHeardThere", tag{"far"}, 
     }
 }};
 
-UTest Far__WhatIsSaidThereIsRecordedHere{"Far.WhatIsSaidThereIsRecordedHere", tag{"far"}, clause{"HAL-AUDIO"}, [] {
+UTest Far__WhatIsSaidThereIsRecordedHere{"Far.WhatIsSaidThereIsRecordedHere", tag{"far"}, clause{"HAL-FAR"}, [] {
     for (const auto& network : {kHere, kAway}) {
         std::uint32_t said = 0;
         Room room{{.records_what = [&](std::span<std::byte> into, const a::Format&) {

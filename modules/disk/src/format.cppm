@@ -27,6 +27,9 @@ public:
 };
 using Opened = Result<std::shared_ptr<Open>>;
 
+// Where a disk lies in a file, what keeps the file writes pieces of so many bytes at the least, whatever it says its sectors are.
+inline constexpr std::uint64_t kApart = 4096;
+
 // A way for a disk to lie in a file: openhal's `Store`.
 class Format {
 public:

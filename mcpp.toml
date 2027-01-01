@@ -30,10 +30,10 @@ programs = "directory"
 discover = ["tests/**/*.cpp"]
 
 [dev-dependencies]
-openlifa.openhal-conformance = { path = "/tmp/lk-doc/rel/s2/openhal/tests/cts" }
+openlifa.openhal-conformance = { git = "https://github.com/openlifa/openhal.git", rev = "a071ebbdb9cabe7bb658776b93e9c4016d5c4226" }
 mcpplibs.mtest   = "0.11.6"
 nlohmann.json    = "3.12.0"
-openlifa.openhal = { path = "/tmp/lk-doc/rel/s2/openhal" }
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "a071ebbdb9cabe7bb658776b93e9c4016d5c4226" }
 openhal.host     = { path = "modules/host" }
 # base, by commit (D84)
 opensal.opensal       = { git = "https://github.com/luban-os/base.git", rev = "950350cad8ed496108ede47cab4dacafadd8d56d" }

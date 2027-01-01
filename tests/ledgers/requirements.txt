@@ -34,6 +34,15 @@ HAL-AUDIO-SYSTEM
 # together on it: a tone stays as loud as it was with everything else 60 dB beneath, and a sum stays within what there is
 HAL-AUDIO-MIX
 
+# the displays, the input and the sound of another computer are devices of this one over a stream: a picture arrives as it was drawn,
+# what changes as a whole again and again goes as video, and when the stream ends they are unplugged; neither side believes the
+# other (openhal §3.13 to §3.17, §6.13 to §6.18)
+HAL-FAR
+
+# video is encoded and decoded for a program over a connection, on every system: what was encoded is decoded as it looked, a picture that
+# was lost is referred to by none after it, and nobody reads a picture that is its user's again (openhal §13)
+HAL-CODEC
+
 # openhal's devices as virtio: console, random source, control channel as a named port, over one checked queue
 HAL-VIRTIO-DEVICES
 

@@ -11,14 +11,14 @@ version     = "0.1.0"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = { path = "/tmp/lk-doc/rel/s2/openhal" }
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "a071ebbdb9cabe7bb658776b93e9c4016d5c4226" }
 openhal.virtio-layout = { path = "../virtio-layout" }
 
 [build]
 sources = ["src/*.cppm"]
 
 [dev-dependencies]
-openlifa.openhal-conformance = { path = "/tmp/lk-doc/rel/s2/openhal/tests/cts" }
+openlifa.openhal-conformance = { git = "https://github.com/openlifa/openhal.git", rev = "a071ebbdb9cabe7bb658776b93e9c4016d5c4226" }
 mcpplibs.mtest = "0.11.6"
 openhal.virtio-harness = { path = "tests/support" }
 

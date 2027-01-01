@@ -16,7 +16,7 @@ main = "src/main.cpp"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = { path = "/tmp/lk-doc/rel/s2/openhal" }
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "a071ebbdb9cabe7bb658776b93e9c4016d5c4226" }
 openhal.codec    = { path = "../codec" }
 openhal.link     = { path = "../link" }
 mcpplibs.openkal = ">=0.27.1, <0.28.0"
@@ -38,7 +38,7 @@ compat.nv-codec-headers = "12.1.14.1"
 [build]
 sources = ["src/units.cppm", "src/system.cppm", "src/native/program.cpp"]
 [target.'cfg(any(windows, all(linux, not(arch = "aarch64"))))'.build]
-sources = ["src/vulkan/*.cppm", "src/vulkan/*.cpp", "src/nvidia/*.cppm", "src/nvidia/*.cpp", "src/native/khronos.cpp"]
+sources = ["src/native/vulkan/*.cppm", "src/native/vulkan/*.cpp", "src/native/nvidia/*.cppm", "src/native/nvidia/*.cpp", "src/native/khronos.cpp"]
 [target.macos.build]
 sources = ["src/native/videotoolbox.cpp"]
 ldflags = ["-Wl,-framework,VideoToolbox", "-Wl,-framework,CoreMedia", "-Wl,-framework,CoreVideo", "-Wl,-framework,CoreFoundation"]
@@ -52,7 +52,7 @@ openhal.codec-testing = { path = "../codec/tests/support" }
 openhal.far           = { path = "../far" }
 openhal.far-testing   = { path = "../far/tests/support" }
 openhal.display       = { path = "../display", default-features = false }
-openlifa.openhal-conformance = { path = "/tmp/lk-doc/rel/s2/openhal/tests/cts" }
+openlifa.openhal-conformance = { git = "https://github.com/openlifa/openhal.git", rev = "a071ebbdb9cabe7bb658776b93e9c4016d5c4226" }
 
 [test]
 programs = "directory"

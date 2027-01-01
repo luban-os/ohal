@@ -4,7 +4,7 @@
 export module openhal.virtio.block;
 
 import std;
-import openhal.disk;
+import openhal.disk.sectors;
 import openhal.machine;
 import openhal.virtio;
 import openhal.virtio.layout;
@@ -14,11 +14,11 @@ export namespace openhal::virtio {
 class Block final : public Submitting {
 public:
     // A disk of `bytes` bytes (its whole sectors), asked through `move`; the guest reads `name`, at most
-    // 20 bytes, as its identity.
-    Block(std::uint64_t bytes, bool read_only, machine::Move move, std::string_view name = "ohal");
+    // 20 bytes, as its identity. `apart`: the size a write harms nothing beside it at (openhal's `Traits`), which its file systems keep to.
+    Block(std::uint64_t bytes, bool read_only, machine::Move move, std::string_view name = "ohal", std::uint64_t apart = 512);
     // A disk that answers where it is asked.
     template <disk::Disk D>
-    Block(D& disk, bool read_only, std::string_view name = "ohal") : Block(disk.size(), read_only, asking(disk), name) {}
+    Block(D& disk, bool read_only, std::string_view name = "ohal") : Block(disk.size(), read_only, asking(disk), name, apart_of(disk)) {}
     ~Block() override { abandon(); }
 
     // A disk that answers where it is asked, as a `Move`: for an owner that asks it on a context of its own.
@@ -37,6 +37,11 @@ public:
 
 private:
     class Sectors;
+    template <disk::Disk D>
+    static std::uint64_t apart_of(const D& disk) {
+        if constexpr (requires { { disk.traits() } -> std::same_as<disk::Traits>; }) return disk.traits().apart;
+        else return 512;
+    }
 
     std::shared_ptr<Request> prepare(std::uint32_t queue, const Chain& chain) override;
     // Answers a request the disk is not asked about: its status at the end of its writable part, after `before`
@@ -64,7 +69,7 @@ constexpr std::uint32_t kMostZeroes = kLargest / kSector, kMostDiscard = 1u << 2
 
 std::uint64_t features(bool read_only) {
     namespace does = of::feature;
-    return does::segments_most | does::geometry | does::block_size | does::flush | (read_only ? does::read_only : does::discard | does::write_zeroes);
+    return does::segments_most | does::geometry | does::block_size | does::topology | does::flush | (read_only ? does::read_only : does::discard | does::write_zeroes);
 }
 
 }  // namespace
@@ -97,13 +102,14 @@ private:
     std::uint64_t          offset_, length_;
 };
 
-Block::Block(std::uint64_t bytes, bool read_only, machine::Move move, std::string_view name)
+Block::Block(std::uint64_t bytes, bool read_only, machine::Move move, std::string_view name, std::uint64_t apart)
     : Submitting("block", layout::device::block, 1, features(read_only)), sectors_(bytes / kSector), read_only_(read_only), move_(std::move(move)),
       name_(name.substr(0, of::kIdentity)) {
     of::Config is{};
     is.sectors = sectors_, is.block_size = of::kSector;
     is.segments_most = kQueueSize - 2;    // of a request
     is.cylinders = static_cast<std::uint16_t>(std::min<std::uint64_t>(sectors_ / (16 * 63), 65535)), is.heads = 16, is.track_sectors = 63;
+    is.physical_exponent = static_cast<std::uint8_t>(std::countr_zero(std::max<std::uint64_t>(apart / kSector, 1)));
     is.discard_sectors = kMostDiscard, is.discard_ranges = is.discard_alignment = 1;
     is.zeroes_sectors = kMostZeroes, is.zeroes_ranges = 1;
     config_ = bytes_of(is);
