@@ -17,9 +17,9 @@ std::unique_ptr<Profile> Profile::of(const card::Card& card, Way way, std::uint3
                   .tuningMode = VK_VIDEO_ENCODE_TUNING_MODE_ULTRA_LOW_LATENCY_KHR};
     p->encodes = {.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_PROFILE_INFO_KHR, .pNext = &p->hint, .stdProfileIdc = named};
     p->decodes = {.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PROFILE_INFO_KHR, .stdProfileIdc = named};
-    const auto depth = deep ? VK_VIDEO_COMPONENT_BIT_DEPTH_10_BIT_KHR : VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR;
+    const VkVideoComponentBitDepthFlagsKHR depth = deep ? VK_VIDEO_COMPONENT_BIT_DEPTH_10_BIT_KHR : VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR;
     p->profile = {.sType = VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR, .pNext = way == Way::encodes ? static_cast<const void*>(&p->encodes) : &p->decodes, .videoCodecOperation = operation,
-                  .chromaSubsampling = halved ? VK_VIDEO_CHROMA_SUBSAMPLING_420_BIT_KHR : VK_VIDEO_CHROMA_SUBSAMPLING_444_BIT_KHR, .lumaBitDepth = depth, .chromaBitDepth = depth};
+                  .chromaSubsampling = static_cast<VkVideoChromaSubsamplingFlagsKHR>(halved ? VK_VIDEO_CHROMA_SUBSAMPLING_420_BIT_KHR : VK_VIDEO_CHROMA_SUBSAMPLING_444_BIT_KHR), .lumaBitDepth = depth, .chromaBitDepth = depth};
     p->list    = {.sType = VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR, .profileCount = 1, .pProfiles = &p->profile};
     p->format  = halved ? (deep ? VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 : VK_FORMAT_G8_B8R8_2PLANE_420_UNORM)
                         : (deep ? VK_FORMAT_G10X6_B10X6R10X6_2PLANE_444_UNORM_3PACK16 : VK_FORMAT_G8_B8R8_2PLANE_444_UNORM);
