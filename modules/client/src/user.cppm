@@ -51,6 +51,8 @@ public:
     ~Memory();
     std::uint32_t        id() const { return id_; }
     std::span<std::byte> bytes() const { return shared_ ? shared_->bytes() : std::span<std::byte>{}; }
+    // Of what was shared here: for another provider.
+    const link::Held& file() const { return shared_->file(); }
 
 private:
     Memory(std::shared_ptr<User> with, std::uint32_t id) : with_{std::move(with)}, id_{id} {}

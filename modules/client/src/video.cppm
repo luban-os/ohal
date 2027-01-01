@@ -13,8 +13,9 @@ class Coder;
 class Video : public User, public std::enable_shared_from_this<Video> {
 public:
     // The provider OPENHAL_CODEC names, or `openhal-codec` (§3.5).
-    static std::expected<std::shared_ptr<Video>, std::string> open(std::span<const std::string> words = {});
-    static std::expected<std::shared_ptr<Video>, std::string> at(link::Provider provider);
+    // `woken` is called, on a thread of its own, when something has come.
+    static std::expected<std::shared_ptr<Video>, std::string> open(std::function<void()> woken = {}, std::span<const std::string> words = {});
+    static std::expected<std::shared_ptr<Video>, std::string> at(link::Provider provider, std::function<void()> woken = {});
     ~Video() { leave(); }
 
     const std::vector<Device>& codecs() const { return codecs_; }
@@ -39,7 +40,7 @@ private:
         std::deque<codec::Coded>   done;
         std::optional<std::string> closed;
     };
-    explicit Video(link::Provider provider) : User{std::move(provider), [this] { hear(); }} {}
+    Video(link::Provider provider, std::function<void()> woken) : User{std::move(provider), [this] { hear(); }}, woken_{std::move(woken)} {}
     void hear();
 
     mutable std::mutex              mutex_;
@@ -49,6 +50,7 @@ private:
     std::vector<codec::Can>         can_;
     std::map<std::uint32_t, Coding> coders_;
     std::uint32_t                   next_ { 1 };
+    std::function<void()>           woken_;
 };
 
 // One thread gives pictures, and one takes them.
@@ -74,6 +76,12 @@ public:
     std::optional<Place> place(std::chrono::nanoseconds most = {});
     // It goes, `bytes` long where it is decoded; its number, greater than the one before.
     std::uint64_t give(const Place& place, std::uint32_t bytes = 0, bool whole = false);
+    // The same of a picture that lies in other memory of this provider's, whose stays as it is until it is answered: the place is for its bytes.
+    std::uint64_t give(const Place& place, const Memory& memory, std::uint64_t offset, std::uint32_t stride, std::uint32_t bytes = 0, bool whole = false);
+    // The places' memory, for another provider that is to read a picture where it lies, and where that is.
+    const link::Held& file() const { return memory_->file(); }
+    std::uint64_t     file_bytes() const { return memory_->bytes().size(); }
+    std::uint64_t     lies(const Place& place) const { return place.number * (pixels_ + room_); }
     std::optional<Done> done(std::chrono::nanoseconds most = {});
     void let_go(const Place& place);
 
@@ -108,12 +116,12 @@ constexpr std::uint64_t kLine = 64, kPage = 4096;
 constexpr std::uint64_t up(std::uint64_t v, std::uint64_t to) { return (v + to - 1) / to * to; }
 }  // namespace
 
-std::expected<std::shared_ptr<Video>, std::string> Video::open(std::span<const std::string> words) {
-    return link::reach("OPENHAL_CODEC", "openhal-codec", words).and_then([](link::Provider provider) { return at(std::move(provider)); });
+std::expected<std::shared_ptr<Video>, std::string> Video::open(std::function<void()> woken, std::span<const std::string> words) {
+    return link::reach("OPENHAL_CODEC", "openhal-codec", words).and_then([&](link::Provider provider) { return at(std::move(provider), std::move(woken)); });
 }
 
-std::expected<std::shared_ptr<Video>, std::string> Video::at(link::Provider provider) {
-    std::shared_ptr<Video> made{new Video{std::move(provider)}};
+std::expected<std::shared_ptr<Video>, std::string> Video::at(link::Provider provider, std::function<void()> woken) {
+    std::shared_ptr<Video> made{new Video{std::move(provider), std::move(woken)}};
     if (auto met = made->meet(); !met) return std::unexpected(met.error());
     {
         const std::lock_guard held{made->mutex_};
@@ -144,6 +152,7 @@ void Video::hear() {
         }
     }
     changed_.notify_all();
+    if (woken_) woken_();
 }
 
 std::optional<bool> Video::does(codec::Way way, std::string_view form, std::uint32_t kind, std::uint32_t width, std::uint32_t height) const {
@@ -194,14 +203,14 @@ std::optional<Coder::Place> Coder::place(std::chrono::nanoseconds most) {
     return at(static_cast<std::uint32_t>(at_ - used_.begin()));
 }
 
-std::uint64_t Coder::give(const Place& place, std::uint32_t bytes, bool whole) {
+std::uint64_t Coder::give(const Place& place, std::uint32_t bytes, bool whole) { return give(place, *memory_, lies(place), stride_, bytes, whole); }
+std::uint64_t Coder::give(const Place& place, const Memory& memory, std::uint64_t offset, std::uint32_t stride, std::uint32_t bytes, bool whole) {
     const auto number = [&] {
         const std::lock_guard held{of_->mutex_};
         under_way_.emplace(++last_, place.number);
         return last_;
     }();
-    const auto from = place.number * (pixels_ + room_);
-    of_->say(codec::Code{number_, number, whole, {memory_->id(), from}, stride_, {memory_->id(), from + pixels_},
+    of_->say(codec::Code{number_, number, whole, {memory.id(), offset}, stride, {memory_->id(), lies(place) + pixels_},
                          wish_.way == codec::Way::encodes ? static_cast<std::uint32_t>(std::min<std::uint64_t>(room_, 1u << 28)) : bytes});
     return number;
 }

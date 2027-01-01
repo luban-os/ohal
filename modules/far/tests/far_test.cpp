@@ -6,6 +6,7 @@ import mcpplibs.mtest;
 import openhal.audio.headless;
 import openhal.client.displays;
 import openhal.client.sound;
+import openhal.codec.vp9;
 import openhal.conformance;
 import openhal.conformance.audio;
 import openhal.conformance.display;
@@ -45,8 +46,10 @@ struct Pipe {
     std::size_t                                                      waits { 0 }, taken { 0 };    // bytes that wait; of the first piece, those that are taken
     Clock::time_point                                                free {};
     bool                                                             over { false };
+    std::atomic<std::uint64_t>                                       sent { 0 };
 
     bool send(std::span<const std::byte> bytes) {
+        sent += bytes.size();
         while (!bytes.empty()) {
             const auto       piece = bytes.first(std::min<std::size_t>(bytes.size(), 16384));
             std::unique_lock held{mutex};
@@ -107,6 +110,10 @@ public:
     }
 
 private:
+public:
+    std::uint64_t sent() const { return out_->sent; }
+
+private:
     std::shared_ptr<Pipe> out_, in_;
 };
 
@@ -122,6 +129,19 @@ template <class Backend> std::shared_ptr<link::End> provided(Backend& backend, s
     if (!ends) return nullptr;
     on = std::jthread{[&backend, serve, end = std::move(ends->second)] { serve(end, backend, std::span<const std::string>{}); }};
     return std::move(ends->first);
+}
+
+// Video by a program, for either side.
+std::expected<link::Provider, std::string> by_vp9() {
+    struct Serves {
+        std::unique_ptr<codec::Backend> backend { codec::by_program() };
+        std::jthread                    on;
+    };
+    auto ends = link::End::pair();
+    if (!ends) return std::unexpected(ends.error());
+    auto serves = std::make_shared<Serves>();
+    serves->on = std::jthread{[&backend = *serves->backend, end = std::move(ends->second)] { codec::serve(end, backend); }};
+    return link::Provider{std::move(ends->first), std::move(serves)};
 }
 
 // Displays and a person at them over there, lent to a program here.
@@ -140,16 +160,16 @@ struct Study {
     std::vector<std::shared_ptr<link::Shared>> made;
     bool                              first { true };
 
-    explicit Study(d::Headless::Options options, Lending lending = {.at = "study"}, Network network = kHere) : there{std::move(options)} {
+    explicit Study(d::Headless::Options options, Lending lending = {.at = "study"}, Network network = kHere, Codecs codecs = {}) : there{std::move(options)} {
         std::tie(way, other) = between(network);
-        auto lender = lend_displays(other, {provided(there, provides, &d::serve), nullptr}, std::move(lending));
+        auto lender = lend_displays(other, {provided(there, provides, &d::serve), nullptr}, std::move(lending), codecs);
         if (!lender) {
             why = lender.error();
             return;
         }
         lent  = *std::move(lender);
         lends = std::jthread{[this] { how.set_value(lent->run()); }};
-        auto backend = displays(way);
+        auto backend = displays(way, 10s, codecs);
         if (!backend) {
             why = backend.error();
             return;
@@ -324,6 +344,72 @@ UTest Far__APictureArrivesAsItWasDrawn{"Far.APictureArrivesAsItWasDrawn", tag{"f
             if (seen = study.there.sees(there[0]); seen && seen->pixels == drawn) break;
         }
         expect(seen && seen->pixels == drawn);
+    }
+}};
+
+// What changes as a whole again and again goes as video, and is exact once it rests; what lies beside it is exact at any time.
+UTest Far__AFilmGoesAsVideo{"Far.AFilmGoesAsVideo", tag{"far"}, clause{"HAL-DISPLAY"}, [] {
+    for (const bool all : {false, true}) {
+        Study study{kWindows, {.at = "study", .window = "A film", .width = 640, .height = 360}, {.each_way = 2ms, .bytes_a_second = 20'000'000}, by_vp9};
+        expect(fatal(study.user != nullptr)) << study.why;
+        const auto is = study.next<d::Display>();
+        expect(fatal(is.has_value()));
+        study.user->say(d::Take{is->display, 0});
+        const auto mode = d::Mode::of(is->mode);
+        client::Pictures pictures{study.user, is->display};
+        std::vector<std::uint32_t> drawn(std::size_t{mode.width} * mode.height, 0xfff0f0f0);
+        const Rect film = all ? Rect{0, 0, static_cast<std::int32_t>(mode.width), static_cast<std::int32_t>(mode.height)} : Rect{160, 80, 320, 240};
+        const auto draws = [&](int n) {
+            for (auto y = film.y; y < film.y + film.height; ++y)
+                for (auto x = film.x; x < film.x + film.width; ++x) {
+                    const auto light = static_cast<std::uint32_t>(60 + (((x + n * 3) >> 4) * 73 ^ ((y + n * 2) >> 4) * 151) % 130 + ((x * 31 + y * 17 + n * 7) & 15));
+                    drawn[static_cast<std::size_t>(y) * mode.width + static_cast<std::size_t>(x)] = 0xff000000u | light << 16 | light << 8 | (255 - light);
+                }
+        };
+        const auto shows = [&](std::vector<Rect> changed) {
+            const auto canvas = pictures.next(mode.width, mode.height);
+            expect(fatal(canvas.has_value()));
+            for (std::uint32_t y = 0; y < mode.height; ++y) std::ranges::copy(std::span(drawn).subspan(std::size_t{y} * mode.width, mode.width), canvas->row(y));
+            pictures.show(std::move(changed));
+            while (const auto shown = study.next<d::Shown>())
+                if (pictures.shown(*shown)) break;
+        };
+        shows({});
+        std::this_thread::sleep_for(300ms);      // whoever codes is started
+        const auto& way = static_cast<Side&>(*study.way);
+        std::uint64_t later = 0;
+        constexpr int kPictures = 60;
+        for (int n = 0; n < kPictures; ++n) {
+            if (n == 30) later = way.sent();
+            draws(n);
+            // Beside it somebody types.
+            if (!all && n % 10 == 9) for (auto& p : std::span(drawn).subspan(std::size_t{20} * mode.width + static_cast<std::size_t>(n) * 2, 8)) p = 0xff101010;
+            shows(all ? std::vector<Rect>{} : std::vector{film, Rect{0, 16, static_cast<std::int32_t>(mode.width), 8}});
+        }
+        const auto each = (way.sent() - later) / (kPictures - 30);
+        const auto raw  = static_cast<std::uint64_t>(film.width) * static_cast<std::uint64_t>(film.height) * 4;
+        expect(each < raw / 5) << each << "bytes a picture of" << raw;
+        std::this_thread::sleep_for(60ms);       // what is seen now is the film's, and much like what was drawn
+        const auto there = study.there.displays();
+        const auto apart = [&] {
+            const auto seen = study.there.sees(there.at(0));
+            if (!seen || seen->pixels.size() != drawn.size()) return 999;
+            int most = 0;
+            std::uint64_t sum = 0;
+            for (std::size_t i = 0; i < drawn.size(); ++i) {
+                const auto d = std::abs(static_cast<int>(seen->pixels[i] >> 8 & 255) - static_cast<int>(drawn[i] >> 8 & 255));
+                most = std::max(most, d), sum += static_cast<std::uint64_t>(d);
+            }
+            return most == 0 ? 0 : static_cast<int>(1 + sum / drawn.size());
+        };
+        expect(apart() < 14) << apart();
+        int left = apart();
+        for (const auto until = std::chrono::steady_clock::now() + 5s; left != 0 && std::chrono::steady_clock::now() < until; left = apart()) std::this_thread::sleep_for(20ms);
+        expect(left == 0) << "once it rests nothing is lost" << left;
+        // And it goes on, and rests again.
+        for (int n = 0; n < 20; ++n) draws(200 + n), shows(all ? std::vector<Rect>{} : std::vector{film});
+        for (const auto until = std::chrono::steady_clock::now() + 5s; (left = apart()) != 0 && std::chrono::steady_clock::now() < until;) std::this_thread::sleep_for(20ms);
+        expect(left == 0) << left;
     }
 }};
 
