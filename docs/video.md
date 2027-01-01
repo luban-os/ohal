@@ -33,13 +33,14 @@ A window of 3840 by 2160 that opens has nine megabytes as it is, two to five sec
 2. The picture goes as the first of a film, where somebody here encodes one.
 3. It is made exact part by part, each no longer on its way than 0.04 seconds. What the program changes meanwhile goes before the next part.
 
-From the end of drawing until the picture is seen, 3840 by 2160, both ends on one computer, H.265 by a GeForce RTX 4080 (2027-01):
+From the end of drawing until the picture is seen, 3840 by 2160, H.265 by a GeForce RTX 4080; both ends on one computer but in the last line (2027-01):
 
 | Network | As one whole | So |
 |---|---|---|
 | 1 Gbit/s, 0.5 ms | 0.17 to 0.20 s | 0.15 s |
 | 50 Mbit/s, 30 ms | 0.90 s | 0.18 to 0.20 s |
 | 22 Mbit/s, which stands still four times a second | 1.8 s | 0.20 s |
+| a Linux and a MacBook over the Wi-Fi below | 1.6 to 2.8 s, and up to 5.4 s | 0.33 to 0.50 s |
 
 ## Pictures a second
 

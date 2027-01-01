@@ -123,7 +123,7 @@ Drew draws_a_film(const std::shared_ptr<client::Displays>& user, std::uint32_t c
     for (std::uint32_t n = 1; n <= count; ++n) {
         auto canvas = pictures.next(kWidth, kHeight);
         while (!canvas) {
-            const auto said = user->wait(5s);
+            const auto said = user->wait(20s);
             if (!said) break;
             if (const auto* shown = std::get_if<d::Shown>(&*said)) pictures.shown(*shown);
             canvas = pictures.next(kWidth, kHeight);
@@ -237,7 +237,8 @@ UTest CodecHardware__AFilmBetweenTwoComputers{"CodecHardware.AFilmBetweenTwoComp
         std::jthread provides;
         auto lent = lend_displays(std::make_shared<Wire>(wire), {provided(there, provides), nullptr}, {.at = "study"}, ours);
         if (!expect(lent.has_value())) return;
-        (*lent)->run();
+        const auto how = (*lent)->run();    // of a program that ends, `borrower`
+        expect(how == Ended::borrower) << (*lent)->why();
         for (std::size_t n = 0; n < there.seen.size(); ++n) if (there.seen[n] != 0) std::println("SEEN {} {}", n, there.seen[n] / 1000 + behind);
         return;
     }
@@ -246,6 +247,13 @@ UTest CodecHardware__AFilmBetweenTwoComputers{"CodecHardware.AFilmBetweenTwoComp
     if (!expect(near.has_value())) return;
     std::jthread serves;
     auto user = client::Displays::at({provided(**near, serves), nullptr}).value_or(nullptr);
+    if (!expect(user != nullptr)) return;
+    // It is taken once it is there, which a network tells of when it does.
+    for (bool there = false; !there;) {
+        const auto said = user->wait(10s);
+        if (!expect(said.has_value())) return;
+        there = std::holds_alternative<d::Display>(*said);
+    }
     user->say(d::Take{1, 0});
     std::this_thread::sleep_for(1500ms);
     const auto did = draws_a_film(user, 1200);
