@@ -41,8 +41,11 @@ public:
     bool over() const;
     // Why, where the other side said what is no message; empty where the stream has ended by itself.
     std::string why() const;
-    // What was said is let go, at most so long from now.
+    // What was said is let go, and whoever hears that it was the last closes the stream: waited for at most so long. What they say until
+    // then is read and let go. A stream that is closed with some of that unread ends at once, and what had been said last is lost with it.
     void finish(std::chrono::nanoseconds most);
+    // Nothing passes from now on.
+    void shut() { way_->shut(); }
 
 private:
     // What may wait here that nobody has taken: then no more is read.
@@ -59,7 +62,7 @@ private:
     std::deque<Carried>     come_;
     std::deque<Taken>       taken_;
     std::size_t             bytes_ { 0 };    // of `come_`
-    bool                    over_ { false }, leaving_ { false }, writing_ { false };
+    bool                    over_ { false }, leaving_ { false }, writing_ { false }, deaf_ { false };
     std::string             why_;
     std::jthread            reader_, writer_;
 };
@@ -119,8 +122,13 @@ std::string Line::why() const {
     return why_;
 }
 void Line::finish(std::chrono::nanoseconds most) {
+    const auto       until = std::chrono::steady_clock::now() + most;
     std::unique_lock held{mutex_};
-    changed_.wait_for(held, most, [&] { return over_ || (goes_.empty() && !writing_); });
+    deaf_ = true;
+    come_.clear();
+    changed_.notify_all();
+    changed_.wait_until(held, until, [&] { return over_ || (goes_.empty() && !writing_); });
+    changed_.wait_until(held, until, [&] { return over_; });
 }
 
 void Line::reads() {
@@ -137,8 +145,9 @@ void Line::reads() {
             if (!one || !*one) break;
             {
                 std::unique_lock held{mutex_};
-                changed_.wait(held, [&] { return leaving_ || (come_.size() < kMost && bytes_ < kMostBytes); });
+                changed_.wait(held, [&] { return leaving_ || deaf_ || (come_.size() < kMost && bytes_ < kMostBytes); });
                 if (leaving_) return;
+                if (deaf_) continue;
                 bytes_ += (*one)->content.size();
                 come_.push_back(**std::move(one));
             }
@@ -169,7 +178,14 @@ void Line::writes() {
         }
         const auto packed = stream::pack(one.first, measure_);
         if (!packed) continue;    // more than a stream carries
-        if (!way_->send(*packed)) return way_->shut();    // whoever reads says that it is over
+        if (!way_->send(*packed)) {
+            // The other side has closed it, and what it said last may be unread here still: whoever reads says that it is over.
+            std::unique_lock held{mutex_};
+            writing_ = false;
+            changed_.wait_for(held, std::chrono::seconds{1}, [&] { return leaving_ || over_; });
+            held.unlock();
+            return way_->shut();
+        }
         if (one.second == 0) continue;
         {
             const std::lock_guard held{mutex_};

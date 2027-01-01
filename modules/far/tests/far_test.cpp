@@ -513,6 +513,70 @@ UTest Far__GamepadsAreAPartOfTheirOwn{"Far.GamepadsAreAPartOfTheirOwn", tag{"far
     }
 }};
 
+// The reason of an end is heard, whoever was saying something just then (§3.14). Over a network that is no matter of course.
+namespace {
+
+// The other side said its last and closed: nothing can be sent any more, and what it said comes a moment later. Closed here before, it is lost.
+struct Closing final : Way {
+    std::mutex              mutex;
+    std::condition_variable changed;
+    bool                    failed { false }, shut_ { false };
+    std::vector<std::byte>  last;
+    bool send(std::span<const std::byte>) override {
+        const std::lock_guard held{mutex};
+        failed = true, changed.notify_all();
+        return false;
+    }
+    std::size_t receive(std::span<std::byte> into) override {
+        std::unique_lock held{mutex};
+        changed.wait(held, [&] { return shut_ || failed; });
+        if (changed.wait_for(held, 50ms, [&] { return shut_; }) || last.empty()) return 0;
+        std::ranges::copy(last, into.begin());
+        return std::exchange(last, {}).size();
+    }
+    void shut() override {
+        const std::lock_guard held{mutex};
+        shut_ = true, changed.notify_all();
+    }
+};
+
+}  // namespace
+
+UTest Far__TheLastWordIsHeard{"Far.TheLastWordIsHeard", tag{"far"}, clause{"HAL-FAR"}, [] {
+    const auto last = wire::encode(provider::Common{provider::Ended{"it was taken back"}});
+    const auto way  = std::make_shared<Closing>();
+    way->last       = stream::pack({last, {}}).value();
+    Line                   line{way, [] {}};
+    std::optional<Carried> one;
+    line.say(last);    // of anything: it does not go any more
+    for (const auto until = std::chrono::steady_clock::now() + 5s; !one && !line.over() && std::chrono::steady_clock::now() < until; one = line.next()) std::this_thread::sleep_for(1ms);
+    expect(one && one->message == last) << "what was said last was lost";
+}};
+
+// Whoever ends it waits until the other side has closed, which goes on talking meanwhile: closed with that unread, a stream ends at once.
+UTest Far__WhoEndsItHearsTheOtherOut{"Far.WhoEndsItHearsTheOtherOut", tag{"far"}, clause{"HAL-FAR"}, [] {
+    const auto last = wire::encode(provider::Common{provider::Ended{"it was taken back"}});
+    auto [here, there] = between<Way>();
+    Line       one{here, [] {}};
+    std::atomic<bool> closed {false}, heard {false};
+    std::jthread other{[&, there = there] {
+        Line line{there, [] {}};
+        for (int i = 0; i < 400 && !heard; ++i) {
+            line.say(wire::encode(provider::Common{provider::Forget{1}}));
+            std::this_thread::sleep_for(1ms);
+            if (const auto said = line.next()) heard = said->message == last;
+        }
+        std::this_thread::sleep_for(100ms);
+        closed = true;
+        line.shut();
+    }};
+    one.say(last);
+    const auto began = std::chrono::steady_clock::now();
+    one.finish(5s);
+    expect(heard && closed) << "it was closed before the other side had";
+    expect(std::chrono::steady_clock::now() - began < 4s);
+}};
+
 // What is copied there is had here and the other way, and files that are dropped there come as files.
 UTest Far__WhatIsCopiedGoesAlong{"Far.WhatIsCopiedGoesAlong", tag{"far"}, clause{"HAL-FAR"}, [] {
     Study study{kWindows, kWindow};

@@ -233,6 +233,7 @@ private:
             ends_.clear();
             all = std::exchange(all_, {});
         }
+        line_->shut();
         for (const auto& s : all | std::views::values) fails(*s, why);
     }
 
