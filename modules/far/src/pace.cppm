@@ -30,10 +30,12 @@ public:
     double        rate() const;
     // Bytes a second that whoever decides how long a picture is may make them: as many as come without waiting. 0 while nothing is known.
     double        bears() const { return bears_; }
+    // Bytes a second the way was seen to carry, of what was long enough to tell; 0 where nothing was. `rate` is less where little goes.
+    double        carries() const { return carried_.empty() ? 0 : std::ranges::max(carried_); }
 
 private:
     static constexpr std::size_t   kMost = 64;
-    static constexpr std::uint64_t kLeast = 64u << 10, kFirst = 256u << 10, kForgets = 10'000'000'000, kLate = 2'000'000'000;    // bytes; nanoseconds after which a least time is asked for anew, and of what is of late
+    static constexpr std::uint64_t kLong = 256u << 10, kLeast = 64u << 10, kFirst = 256u << 10, kForgets = 10'000'000'000, kLate = 2'000'000'000;    // bytes; nanoseconds after which a least time is asked for anew, and of what is of late
     struct One { std::uint64_t number { 0 }, bytes { 0 }, at { 0 }, arrived { 0 }, arrived_at { 0 }; };
     std::uint64_t window() const { return window_; }
 
@@ -45,6 +47,7 @@ private:
     std::uint64_t            window_ { kFirst };
     std::deque<std::pair<std::uint64_t, double>> rates_;               // when, and bytes a second: the greatest of late counts
     std::deque<std::pair<std::uint64_t, std::uint64_t>> took_;         // when, and how long it was under way: those of late
+    std::deque<double>       carried_;                                 // of the last few that were long
     double                   bears_ { 0 }, bore_ { 0 };                // and where that was too much last
     std::uint64_t            lowered_ { 0 };
 };
@@ -70,6 +73,11 @@ void Pace::arrives(std::uint64_t number, std::uint64_t now) {
     under_way_.erase(under_way_.begin(), of + 1);
     const auto took = now - last.at;
     if (least_ == 0 || took <= least_ || now - least_at_ > kForgets) least_ = std::max<std::uint64_t>(took, 1), least_at_ = now;
+    // What is long says how quick the way is: of less, most of the time it takes is the answer's.
+    if (const auto much = arrived_ - last.arrived; last.bytes && much >= kLong) {
+        carried_.push_back(static_cast<double>(much) * 1e9 / static_cast<double>(std::max<std::uint64_t>(took, 1)));
+        if (carried_.size() > 5) carried_.pop_front();
+    }
     // What arrived since this one went, in that time.
     const auto began = std::max(last.arrived_at, last.at);
     if (now > began && last.bytes) rates_.emplace_back(now, static_cast<double>(arrived_ - last.arrived) * 1e9 / static_cast<double>(now - last.at));

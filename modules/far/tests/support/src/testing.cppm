@@ -12,6 +12,8 @@ struct Network {
     std::chrono::nanoseconds each_way { 0 };              // what a byte takes
     std::uint64_t            bytes_a_second { 0 };        // 0: as many as there are
     std::size_t              holds { 1u << 22 };          // what it takes and lets wait, as a system's sockets do
+    // It stands still so long, about so often, and then gives all it held at once: as a wireless network does.
+    std::chrono::nanoseconds stands { 0 }, every { 0 };
 };
 inline constexpr Network kHere{}, kAway{.each_way = 15ms, .bytes_a_second = 6'000'000};
 
@@ -25,6 +27,13 @@ struct Pipe {
     std::deque<std::pair<Clock::time_point, std::vector<std::byte>>> goes;
     std::size_t                                                      waits { 0 }, taken { 0 };    // bytes that wait; of the first piece, those that are taken
     Clock::time_point                                                free {};
+    Clock::time_point                                                stands { Clock::now() + how.every }, until {};    // when it stands still next, and until when it did last
+    std::mt19937_64                                                  dice { 7 };
+    Clock::time_point goes_on(Clock::time_point at) {
+        const auto about = [&](std::chrono::nanoseconds of) { return std::chrono::nanoseconds{static_cast<std::int64_t>(static_cast<double>(of.count()) * std::uniform_real_distribution{0.5, 1.5}(dice))}; };
+        while (how.stands > 0ns && at >= stands) until = stands + about(how.stands), stands = until + about(how.every);
+        return std::max(at, at < until ? until : at);
+    }
     bool                                                             over { false };
     std::atomic<std::uint64_t>                                       sent { 0 };
 
@@ -37,7 +46,7 @@ struct Pipe {
             if (over) return false;
             free = std::max(free, Clock::now());
             if (how.bytes_a_second) free += std::chrono::nanoseconds{piece.size() * 1'000'000'000 / how.bytes_a_second};
-            goes.emplace_back(free + how.each_way, std::vector<std::byte>{piece.begin(), piece.end()});
+            goes.emplace_back(goes_on(free) + how.each_way, std::vector<std::byte>{piece.begin(), piece.end()});
             waits += piece.size();
             held.unlock();
             changed.notify_all();

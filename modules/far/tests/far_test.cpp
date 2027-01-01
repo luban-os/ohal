@@ -321,6 +321,62 @@ UTest Far__AFilmGoesAsVideo{"Far.AFilmGoesAsVideo", tag{"far"}, clause{"HAL-FAR"
     }
 }};
 
+// A large picture over a slow way holds nothing up: what its program changes meanwhile does not wait for all of it, and in the end it is as it was
+// drawn. Where somebody here makes a film of it, it is there as a whole at once.
+UTest Far__ALargePictureHoldsNothingUp{"Far.ALargePictureHoldsNothingUp", tag{"far"}, clause{"HAL-FAR"}, [] {
+    for (const bool encodes : {false, true}) {
+        Study study{kWindows, {.at = "study", .window = "A photograph", .width = 1920, .height = 1080}, {.each_way = 2ms, .bytes_a_second = 2'500'000}, encodes ? Codecs{by_vp9} : Codecs{}};
+        expect(fatal(study.user != nullptr)) << study.why;
+        const auto is = study.next<d::Display>();
+        expect(fatal(is.has_value()));
+        study.user->say(d::Take{is->display, 0});
+        const auto mode = d::Mode::of(is->mode);
+        client::Pictures pictures{study.user, is->display};
+        std::vector<std::uint32_t> drawn(std::size_t{mode.width} * mode.height);
+        std::mt19937 dice{7};
+        for (std::uint32_t y = 0; y < mode.height; ++y)
+            for (std::uint32_t x = 0; x < mode.width; ++x) drawn[y * mode.width + x] = 0xff000000u | (x * 200 / mode.width) << 16 | (y * 200 / mode.height) << 8 | (dice() & 31);
+        const auto paints = [&] {
+            auto canvas = pictures.next(mode.width, mode.height);
+            while (!canvas) {
+                const auto shown = study.next<d::Shown>();
+                if (!expect(shown.has_value())) return;
+                pictures.shown(*shown), canvas = pictures.next(mode.width, mode.height);
+            }
+            for (std::uint32_t y = 0; y < mode.height; ++y) std::ranges::copy(std::span(drawn).subspan(y * mode.width, mode.width), canvas->row(y));
+            pictures.show({});
+        };
+        // How far what is seen there is off, a colour of a pixel; 255 while nothing of its size is seen.
+        const auto off = [&] {
+            const auto sees = study.there.sees(study.there.displays().front());
+            if (!sees || sees->width != mode.width || sees->pixels.size() != drawn.size()) return 255.;
+            double sum = 0, count = 0;
+            for (std::size_t i = 0; i < drawn.size(); i += 251, ++count)
+                for (const int by : {0, 8, 16}) sum += std::abs(static_cast<int>(sees->pixels[i] >> by & 255) - static_cast<int>(drawn[i] >> by & 255));
+            return sum / count / 3;
+        };
+        const auto within = [&](std::chrono::milliseconds most, auto is_so) {
+            const auto from = Clock::now();
+            while (!is_so())
+                if (Clock::now() - from > most) return -1.;
+                else std::this_thread::sleep_for(5ms);
+            return std::chrono::duration<double, std::milli>(Clock::now() - from).count();
+        };
+        if (encodes) std::this_thread::sleep_for(300ms);    // whoever encodes is there
+        paints();
+        const auto there = within(1500ms, [&] { return off() < (encodes ? 12 : 200); });
+        expect(there >= 0) << "nothing like it was seen within a second and a half, of three that all of it takes";
+        // A stripe is drawn at the foot, which is the last that is made exact.
+        for (auto i = drawn.size() - std::size_t{mode.width} * 20; i < drawn.size(); ++i) drawn[i] = 0xffffffffu;
+        paints();
+        const auto stripe = within(1000ms, [&] { const auto sees = study.there.sees(study.there.displays().front()); return sees && sees->pixels.size() == drawn.size() && (sees->pixels.back() & 0xf0f0f0) == 0xf0f0f0; });
+        expect(stripe >= 0) << "what was drawn later waited for what was there before";
+        const auto exact = within(20s, [&] { return off() == 0; });
+        expect(exact >= 0);
+        if (std::getenv("OPENHAL_TEST_MEASURE")) std::println("{}: there after {:.0f} ms, a change after {:.0f} ms, exact after {:.0f} ms more", encodes ? "as a film" : "part by part", there, stripe, exact);
+    }
+}};
+
 // Where no hardware encodes, a program does where that is quicker than the way: over one of 14 Mbit/s a picture as it is lasts half a second.
 UTest Far__OverASlowWayAProgramMakesTheFilm{"Far.OverASlowWayAProgramMakesTheFilm", tag{"far"}, clause{"HAL-FAR"}, [] {
     Study study{kWindows, {.at = "study", .window = "A film", .width = 1920, .height = 1080}, {.each_way = 2ms, .bytes_a_second = 1'750'000}, by_vp9};
