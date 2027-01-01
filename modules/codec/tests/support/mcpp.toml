@@ -1,0 +1,15 @@
+# What the cases of openhal.codec share: a provider in this process, pictures that move, and a way through both of its halves.
+[package]
+namespace = "openhal"
+name      = "codec-testing"
+version   = "0.1.0"
+
+[targets.codec-testing]
+kind = "lib"
+
+[dependencies]
+openlifa.openhal = { path = "/tmp/lk-doc/rel/s2/openhal" }
+openhal.client   = { path = "../../../client" }
+
+[build]
+sources = ["src/*.cppm"]

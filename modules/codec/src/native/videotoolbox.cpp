@@ -1,0 +1,300 @@
+// The video hardware of a Mac, by VideoToolbox.
+module;
+#ifdef __APPLE__
+#include <CoreMedia/CoreMedia.h>
+#include <CoreVideo/CoreVideo.h>
+#include <VideoToolbox/VideoToolbox.h>
+#endif
+module openhal.codec.system;
+
+#ifdef __APPLE__
+import std;
+import openhal.codec.units;
+
+namespace openhal::codec {
+
+namespace {
+
+// What Core Foundation counts, let go with this.
+template <class T>
+class Ref {
+public:
+    Ref() = default;
+    explicit Ref(T it) : it_{it} {}
+    Ref(Ref&& o) noexcept : it_{std::exchange(o.it_, nullptr)} {}
+    Ref& operator=(Ref&& o) noexcept { return std::swap(it_, o.it_), *this; }
+    ~Ref() { if (it_) CFRelease(it_); }
+    T get() const { return it_; }
+    explicit operator bool() const { return it_ != nullptr; }
+    T* into() { return &(*this = Ref{}).it_; }
+
+private:
+    T it_ { nullptr };
+};
+Ref<CFNumberRef> number(double v) { return Ref{CFNumberCreate(nullptr, kCFNumberDoubleType, &v)}; }
+Ref<CFNumberRef> number(std::int64_t v) { return Ref{CFNumberCreate(nullptr, kCFNumberSInt64Type, &v)}; }
+Ref<CFDictionaryRef> dictionary(std::initializer_list<std::pair<CFStringRef, CFTypeRef>> of) {
+    std::vector<const void*> keys, values;
+    for (const auto& [k, v] : of) keys.push_back(k), values.push_back(v);
+    return Ref{CFDictionaryCreate(nullptr, keys.data(), values.data(), static_cast<CFIndex>(of.size()), &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks)};
+}
+
+std::string why(std::string_view what, OSStatus status) { return std::format("{} (VideoToolbox says {})", what, static_cast<int>(status)); }
+
+struct Form { std::string_view name; CMVideoCodecType type; std::uint32_t kinds, width, height; };
+constexpr std::array kForms{Form{form::hevc, kCMVideoCodecType_HEVC, kind::halved | kind::deep, 8192, 4320}, Form{form::h264, kCMVideoCodecType_H264, kind::halved, 4096, 2304}};
+const Form& form_of(std::string_view name) { return *std::ranges::find(kForms, name, &Form::name); }
+
+OSType pixels_of(std::uint32_t kind) { return kind == kind::deep ? kCVPixelFormatType_ARGB2101010LEPacked : kCVPixelFormatType_32BGRA; }
+
+void copy(const std::byte* from, std::size_t from_stride, std::byte* to, std::size_t to_stride, std::size_t row, std::size_t rows) {
+    if (from_stride == to_stride) return void(std::memcpy(to, from, from_stride * (rows - 1) + row));
+    for (std::size_t y = 0; y < rows; ++y) std::memcpy(to + y * to_stride, from + y * from_stride, row);
+}
+
+constexpr std::array kCode{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
+
+class Encoder final : public InTurn {
+public:
+    Encoder(const Open& as, Answers answers) : InTurn{std::move(answers)}, as_{as}, type_{form_of(as.form).type} {
+        const auto only = dictionary({{kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, kCFBooleanTrue}});
+        const auto surface = dictionary({});
+        const auto format = number(std::int64_t{pixels_of(as.kind)}), width = number(std::int64_t{as.width}), height = number(std::int64_t{as.height});
+        const auto given = dictionary({{kCVPixelBufferPixelFormatTypeKey, format.get()}, {kCVPixelBufferWidthKey, width.get()}, {kCVPixelBufferHeightKey, height.get()}, {kCVPixelBufferIOSurfacePropertiesKey, surface.get()}});
+        if (const auto r = VTCompressionSessionCreate(nullptr, static_cast<int>(as.width), static_cast<int>(as.height), type_, only.get(), given.get(), nullptr, &Encoder::coded, this, session_.into()))
+            throw std::runtime_error{why("the hardware does not encode it", r)};
+        set(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+        set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
+        set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue);
+        set(kVTCompressionPropertyKey_MaxKeyFrameInterval, number(std::int64_t{1} << 30).get());
+        set(kVTCompressionPropertyKey_ColorPrimaries, kCMFormatDescriptionColorPrimaries_ITU_R_709_2);
+        set(kVTCompressionPropertyKey_TransferFunction, kCMFormatDescriptionTransferFunction_ITU_R_709_2);
+        set(kVTCompressionPropertyKey_YCbCrMatrix, kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2);
+        set(kVTCompressionPropertyKey_ProfileLevel, type_ == kCMVideoCodecType_H264 ? kVTProfileLevel_H264_High_AutoLevel : as.kind == kind::deep ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel);
+        paced(as.pace);
+        VTCompressionSessionPrepareToEncodeFrames(session_.get());
+        begin();
+    }
+    ~Encoder() override {
+        end();
+        VTCompressionSessionCompleteFrames(session_.get(), kCMTimeInvalid);
+        VTCompressionSessionInvalidate(session_.get());
+    }
+
+protected:
+    void one(Picture picture) override {
+        Ref<CVPixelBufferRef> into;
+        if (const auto r = CVPixelBufferPoolCreatePixelBuffer(nullptr, VTCompressionSessionGetPixelBufferPool(session_.get()), into.into())) return answer({.number = picture.number, .reason = why("there is no place for a picture", r)});
+        CVPixelBufferLockBaseAddress(into.get(), 0);
+        copy(picture.pixels.data(), picture.stride, static_cast<std::byte*>(CVPixelBufferGetBaseAddress(into.get())), CVPixelBufferGetBytesPerRow(into.get()), std::size_t{as_.width} * 4, as_.height);
+        CVPixelBufferUnlockBaseAddress(into.get(), 0);
+        const bool whole = picture.whole || next_whole_.exchange(false);
+        const auto asked = whole ? dictionary({{kVTEncodeFrameOptionKey_ForceKeyFrame, kCFBooleanTrue}}) : Ref<CFDictionaryRef>{};
+        when_ += std::max<std::int64_t>(1'000'000'000 / pace_.rate, 1);    // microseconds
+        last_ = picture.number;
+        const auto number = picture.number;
+        auto held = std::make_unique<Picture>(std::move(picture));
+        if (const auto r = VTCompressionSessionEncodeFrame(session_.get(), into.get(), CMTimeMake(when_, 1'000'000), kCMTimeInvalid, asked.get(), held.get(), nullptr)) {
+            next_whole_ = true;
+            return answer({.number = number, .reason = why("the picture was not encoded", r)});
+        }
+        static_cast<void>(held.release());    // `coded` has it
+    }
+    void paced(const Pace& pace) override {
+        pace_ = pace;
+        set(kVTCompressionPropertyKey_ExpectedFrameRate, number(pace.rate / 1000.0).get());
+        set(kVTCompressionPropertyKey_Quality, number(pace.quality / 100.0).get());
+        if (pace.bits == 0) return;
+        set(kVTCompressionPropertyKey_AverageBitRate, number(static_cast<std::int64_t>(pace.bits)).get());
+        // Twice the share in a tenth of a second, so that no picture holds up what comes after it for long.
+        const auto bytes = number(static_cast<std::int64_t>(pace.bits / 8 / 5)), seconds = number(0.1);
+        const std::array<const void*, 2> limit{bytes.get(), seconds.get()};
+        set(kVTCompressionPropertyKey_DataRateLimits, Ref{CFArrayCreate(nullptr, const_cast<const void**>(limit.data()), 2, &kCFTypeArrayCallBacks)}.get());
+    }
+    void had(std::uint64_t number) override { if (number != last_) next_whole_ = true; }
+
+private:
+    void set(CFStringRef what, CFTypeRef to) { VTSessionSetProperty(session_.get(), what, to); }
+
+    static void coded(void* self, void* frame, OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample) { static_cast<Encoder*>(self)->take(std::unique_ptr<Picture>{static_cast<Picture*>(frame)}, status, flags, sample); }
+    void take(std::unique_ptr<Picture> picture, OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample) {
+        Answer out{.number = picture->number};
+        const auto no = [&](std::string reason) { next_whole_ = true, out.bytes = 0, out.reason = std::move(reason), answer(std::move(out)); };
+        if (status != 0) return no(why("the picture was not encoded", status));
+        if ((flags & kVTEncodeInfo_FrameDropped) != 0 || !sample) return no("the encoder left the picture out");
+        const auto about = CMSampleBufferGetSampleAttachmentsArray(sample, false);
+        out.whole = !about || CFArrayGetCount(about) == 0 || !CFDictionaryContainsKey(static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(about, 0)), kCMSampleAttachmentKey_NotSync);
+        const auto put = [&](const void* bytes, std::size_t count) {
+            if (out.bytes + kCode.size() + count > picture->bytes.size()) return false;
+            std::ranges::copy(kCode, picture->bytes.begin() + out.bytes);
+            std::memcpy(picture->bytes.data() + out.bytes + kCode.size(), bytes, count);
+            out.bytes += static_cast<std::uint32_t>(kCode.size() + count);
+            return true;
+        };
+        const std::string little = std::format("{} bytes do not hold the picture", picture->bytes.size());
+        if (out.whole) {
+            const auto format = CMSampleBufferGetFormatDescription(sample);
+            const auto get = type_ == kCMVideoCodecType_H264 ? &CMVideoFormatDescriptionGetH264ParameterSetAtIndex : &CMVideoFormatDescriptionGetHEVCParameterSetAtIndex;
+            std::size_t count = 0;
+            get(format, 0, nullptr, nullptr, &count, nullptr);
+            for (std::size_t i = 0; i < count; ++i) {
+                const std::uint8_t* bytes = nullptr;
+                std::size_t         size  = 0;
+                if (get(format, i, &bytes, &size, nullptr, nullptr) == 0 && !put(bytes, size)) return no(little);
+            }
+        }
+        // Each unit has its length before it, in four bytes from the highest.
+        const auto block = CMSampleBufferGetDataBuffer(sample);
+        const auto all   = CMBlockBufferGetDataLength(block);
+        std::vector<std::byte> kept;
+        char* at = nullptr;
+        std::size_t run = 0;
+        if (CMBlockBufferGetDataPointer(block, 0, &run, nullptr, &at) != 0 || run != all) kept.resize(all), CMBlockBufferCopyDataBytes(block, 0, all, kept.data()), at = reinterpret_cast<char*>(kept.data());
+        for (std::size_t i = 0; i + 4 <= all;) {
+            std::uint32_t size;
+            std::memcpy(&size, at + i, 4);
+            size = std::byteswap(size);
+            if (size > all - i - 4) break;
+            if (!put(at + i + 4, size)) return no(little);
+            i += 4 + size;
+        }
+        answer(std::move(out));
+    }
+
+    Open                     as_;
+    CMVideoCodecType         type_;
+    Ref<VTCompressionSessionRef> session_;
+    Pace                     pace_ {};
+    std::int64_t             when_ { 0 };
+    std::uint64_t            last_ { 0 };
+    std::atomic<bool>        next_whole_ { true };
+};
+
+class Decoder final : public InTurn {
+public:
+    Decoder(const Open& as, Answers answers) : InTurn{std::move(answers)}, as_{as}, newer_{as.form == form::hevc} { begin(); }
+    ~Decoder() override {
+        end();
+        let_go();
+    }
+
+protected:
+    void one(Picture picture) override {
+        const auto no = [&](std::string reason, bool whole = false) { broken_ = true, answer({.number = picture.number, .whole = whole, .reason = std::move(reason)}); };
+        std::vector<Written> parameters, parts;
+        bool whole = false;
+        for (const auto& unit : units_of(picture.bytes, newer_)) {
+            if (unit.is == Unit::video_parameters || unit.is == Unit::sequence_parameters || unit.is == Unit::picture_parameters) parameters.push_back(unit);
+            else if (unit.is != Unit::other) parts.push_back(unit), whole |= unit.is == Unit::whole;
+        }
+        if (parts.empty()) return no("the bytes hold no picture");
+        if (broken_ && !whole) return no("a picture before it is missing");
+        if (whole && !parameters.empty())
+            if (const auto made = knows(parameters); !made) return no(made.error(), true);
+        if (!session_) return no("nothing says what the sequence is", whole);
+        broken_ = false;
+
+        std::size_t size = 0;
+        for (const auto& p : parts) size += 4 + p.bytes.size();
+        Ref<CMBlockBufferRef> block;
+        Ref<CMSampleBufferRef> sample;
+        if (const auto r = CMBlockBufferCreateWithMemoryBlock(nullptr, nullptr, size, nullptr, nullptr, 0, size, kCMBlockBufferAssureMemoryNowFlag, block.into())) return no(why("there is no memory for it", r), whole);
+        for (std::size_t at = 0; const auto& p : parts) {
+            const auto length = std::byteswap(static_cast<std::uint32_t>(p.bytes.size()));
+            CMBlockBufferReplaceDataBytes(&length, block.get(), at, 4);
+            CMBlockBufferReplaceDataBytes(p.bytes.data(), block.get(), at + 4, p.bytes.size());
+            at += 4 + p.bytes.size();
+        }
+        if (const auto r = CMSampleBufferCreateReady(nullptr, block.get(), format_.get(), 1, 0, nullptr, 1, &size, sample.into())) return no(why("the picture is not one", r), whole);
+        const auto number = picture.number;
+        picture.whole = whole;
+        auto held = std::make_unique<Picture>(std::move(picture));
+        if (const auto r = VTDecompressionSessionDecodeFrame(session_.get(), sample.get(), kVTDecodeFrame_EnableAsynchronousDecompression | kVTDecodeFrame_1xRealTimePlayback, held.get(), nullptr)) {
+            broken_ = true;
+            return answer({.number = number, .whole = whole, .reason = why("the picture was not decoded", r)});
+        }
+        static_cast<void>(held.release());    // `shown` has it
+    }
+
+private:
+    void let_go() {
+        if (!session_) return;
+        VTDecompressionSessionWaitForAsynchronousFrames(session_.get());
+        VTDecompressionSessionInvalidate(session_.get());
+        session_ = {};
+    }
+
+    // A session for what the sequence says of itself; the one there is stays where it says the same.
+    std::expected<void, std::string> knows(std::span<const Written> parameters) {
+        std::vector<const std::uint8_t*> at;
+        std::vector<std::size_t>         sizes;
+        for (const auto& p : parameters) at.push_back(reinterpret_cast<const std::uint8_t*>(p.bytes.data())), sizes.push_back(p.bytes.size());
+        Ref<CMVideoFormatDescriptionRef> format;
+        const auto r = newer_ ? CMVideoFormatDescriptionCreateFromHEVCParameterSets(nullptr, at.size(), at.data(), sizes.data(), 4, nullptr, format.into())
+                              : CMVideoFormatDescriptionCreateFromH264ParameterSets(nullptr, at.size(), at.data(), sizes.data(), 4, format.into());
+        if (r != 0) return std::unexpected(why("the sequence is not one", r));
+        if (session_ && format_ && CMFormatDescriptionEqual(format.get(), format_.get())) return {};
+        if (const auto size = CMVideoFormatDescriptionGetDimensions(format.get()); size.width != static_cast<int>(as_.width) || size.height != static_cast<int>(as_.height))
+            return std::unexpected(std::format("the picture is {} by {}", size.width, size.height));
+        let_go();
+        format_ = std::move(format);
+        const auto only = dictionary({{kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder, kCFBooleanTrue}});
+        const auto pixels = number(std::int64_t{pixels_of(as_.kind)});
+        const auto surface = dictionary({});
+        const auto wanted = dictionary({{kCVPixelBufferPixelFormatTypeKey, pixels.get()}, {kCVPixelBufferIOSurfacePropertiesKey, surface.get()}});
+        const VTDecompressionOutputCallbackRecord back{&Decoder::decoded, this};
+        if (const auto s = VTDecompressionSessionCreate(nullptr, format_.get(), only.get(), wanted.get(), &back, session_.into())) return std::unexpected(why("the hardware does not decode it", s));
+        VTSessionSetProperty(session_.get(), kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
+        return {};
+    }
+
+    static void decoded(void* self, void* frame, OSStatus status, VTDecodeInfoFlags flags, CVImageBufferRef image, CMTime, CMTime) {
+        static_cast<Decoder*>(self)->shown(std::unique_ptr<Picture>{static_cast<Picture*>(frame)}, status, flags, image);
+    }
+    void shown(std::unique_ptr<Picture> picture, OSStatus status, VTDecodeInfoFlags flags, CVImageBufferRef image) {
+        Answer out{.number = picture->number, .whole = picture->whole};
+        if (status != 0 || (flags & kVTDecodeInfo_FrameDropped) != 0 || !image) broken_ = true, out.reason = why("the picture was not decoded", status);
+        else if (CVPixelBufferGetWidth(image) != as_.width || CVPixelBufferGetHeight(image) != as_.height) broken_ = true, out.reason = "the picture is of another size";
+        else {
+            CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+            copy(static_cast<const std::byte*>(CVPixelBufferGetBaseAddress(image)), CVPixelBufferGetBytesPerRow(image), picture->pixels.data(), picture->stride, std::size_t{as_.width} * 4, as_.height);
+            CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+        }
+        answer(std::move(out));
+    }
+
+    Open                                 as_;
+    bool                                 newer_;
+    std::atomic<bool>                    broken_ { true };
+    Ref<CMVideoFormatDescriptionRef>     format_;
+    Ref<VTDecompressionSessionRef>       session_;
+};
+
+class Hardware final : public Backend {
+public:
+    std::vector<Codec> codecs() override {
+        Codec one{.device = {.kind = Kind::Codec, .id = "videotoolbox", .name = "VideoToolbox", .vendor = "apple", .traits = {{"builtin", "1"}}}};
+        for (const auto& form : kForms) {
+            for (const auto way : {Way::encodes, Way::decodes}) {
+                if (way == Way::decodes && !VTIsHardwareDecodeSupported(form.type)) continue;
+                one.can.push_back({.form = std::string{form.name}, .way = way, .kinds = form.kinds, .width = form.width, .height = form.height, .hardware = true});
+            }
+        }
+        return {std::move(one)};
+    }
+    std::expected<std::unique_ptr<Coder>, std::string> open(const std::string&, const Open& as, Answers answers) override {
+        try {
+            if (as.way == Way::encodes) return std::make_unique<Encoder>(as, std::move(answers));
+            return std::make_unique<Decoder>(as, std::move(answers));
+        } catch (const std::runtime_error& e) {
+            return std::unexpected(e.what());
+        }
+    }
+};
+
+}  // namespace
+
+std::expected<std::unique_ptr<Backend>, std::string> hardware() { return std::make_unique<Hardware>(); }
+
+}  // namespace openhal::codec
+#endif
