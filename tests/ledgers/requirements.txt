@@ -18,6 +18,10 @@ HAL-LINK
 # check, a part that was not given is not there, and what does not fit ends the conversation with its reason (openhal §6, §7)
 HAL-DISPLAY
 
+# what a display means to a person who has the system read it goes by a connection of its own: to a user that says it has words the
+# provider knows, for as long as somebody reads, and to nobody else (openhal §6.19 to §6.21)
+HAL-DISPLAY-SUBJECT
+
 # `openhal-display` gives windows of the system on Linux, macOS and Windows: their size, keys, text, clipboard and files are a
 # person's, and a user is told where there are none (openhal §6)
 HAL-DISPLAY-WINDOWS

@@ -85,7 +85,7 @@ public:
 
     std::vector<std::string> parts() const override {
         auto all = hello_.parts;
-        std::erase(all, std::string(provider::kFar));
+        std::erase_if(all, [](const std::string& p) { return p == provider::kFar || p == d::part::subject; });    // a stream passes no connection
         return all;
     }
     bool copies() const override { return true; }

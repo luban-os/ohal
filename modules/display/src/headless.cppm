@@ -28,6 +28,7 @@ public:
         std::uint32_t      screen_width { 0 }, screen_height { 0 };    // the one they lie on, each at its top left until it is moved; 0: none is told
         bool               paced { true };       // a frame is shown at its mode's next picture, and not at once
         std::uint64_t      most_pixels { std::uint64_t{1} << 26 };    // of all displays together that a user asks for: they are this program's memory
+        std::vector<std::string> read_in;        // the protocols in which somebody can have the displays that are asked for read to them
     };
     explicit Headless(Options options);
     ~Headless() override;
@@ -54,6 +55,11 @@ public:
     void drops(std::uint32_t display, std::uint32_t x, std::uint32_t y, std::vector<std::filesystem::path> files);
     void chooses(std::function<std::vector<std::filesystem::path>(const Pick&)> how);
     void has_the_system(Looks looks);
+    // Somebody has the displays read to them (§6.19), or nobody any more; of which node a display is the picture, and the reader's end of the
+    // connection, none where nobody reads or no display speaks this protocol.
+    void                       reads(bool somebody);
+    std::optional<Speaks>      speaks(std::uint32_t display) const;
+    std::shared_ptr<link::End> reading(const std::string& protocol) const;
 
     std::vector<std::string> parts() const override;
     bool copies() const override { return true; }
@@ -120,6 +126,7 @@ struct Headless::State {
     std::map<std::uint64_t, std::vector<std::filesystem::path>>     dropped;
     std::function<std::vector<std::filesystem::path>(const Pick&)>  chooser;
     Looks                                                           looks;
+    Subjects                                                        subjects;
 
     void later(std::function<void()> what) {
         {
@@ -182,6 +189,7 @@ struct Headless::State {
         if (found == shapes.end()) return;
         const auto of = found->second.of;
         shapes.erase(found);
+        subjects.gone(display);
         if (typed_to == display) lead_typing(of);
         if (pointed_at == display) {    // and not where a person points at another
             talk->let_go(kPointer, now());
@@ -241,7 +249,10 @@ struct Headless::State {
     }
 };
 
-Headless::Headless(Options options) : s_{std::make_unique<State>()} { s_->options = std::move(options); }
+Headless::Headless(Options options) : s_{std::make_unique<State>()} {
+    s_->options  = std::move(options);
+    s_->subjects = Subjects{s_->options.read_in};
+}
 Headless::~Headless() = default;
 
 std::vector<std::string> Headless::parts() const {
@@ -249,6 +260,7 @@ std::vector<std::string> Headless::parts() const {
     const auto add = [&](std::initializer_list<std::string_view> names) { parts.append_range(names | std::views::transform([](auto n) { return std::string(n); })); };
     if (!s_->options.displays.empty()) add({part::display});
     if (s_->options.lends) add({part::hosted, part::text, part::exchange, part::drop, part::pick});
+    if (s_->options.lends && !s_->options.read_in.empty()) add({part::subject});
     add({part::pointers, input::part::input});
     return parts;
 }
@@ -259,6 +271,7 @@ void Headless::begin(Talk& talk) {
     s_->talk = &talk;
     s_->shapes.clear(), s_->dropped.clear(), s_->typed_to = s_->pointed_at = 0;
     if (s_->clipboard.users) s_->clipboard = {};
+    s_->subjects.begin(talk);
     auto id = kFirst;
     for (const auto& f : s_->options.displays) {
         State::Shape s;
@@ -323,7 +336,8 @@ void Headless::told(const Message& message) {
         if (auto* s = s_->at(typing->display)) s->wants_text = typing->wanted;
     } else if (const auto* offer = std::get_if<Offer>(&message)) {
         s_->clipboard = {offer->number, true, offer->types, {}};
-    } else if (const auto* ask = std::get_if<Ask>(&message)) s_->answers(*ask);
+    } else if (const auto* speaks = std::get_if<Speaks>(&message)) s_->subjects.speaks(*speaks);
+    else if (const auto* ask = std::get_if<Ask>(&message)) s_->answers(*ask);
     else if (const auto* pick = std::get_if<Pick>(&message))
         say_files(*s_->talk, pick->number, s_->chooser ? s_->chooser(*pick) : std::vector<std::filesystem::path>{}, pick->what == What::save);
 }
@@ -467,6 +481,17 @@ void Headless::drops(std::uint32_t display, std::uint32_t x, std::uint32_t y, st
 void Headless::chooses(std::function<std::vector<std::filesystem::path>(const Pick&)> how) {
     const std::lock_guard held{s_->mutex};
     s_->chooser = std::move(how);
+}
+void Headless::reads(bool somebody) {
+    s_->later([s = s_.get(), somebody] { s->subjects.read(somebody); });
+}
+std::optional<Speaks> Headless::speaks(std::uint32_t display) const {
+    const std::lock_guard held{s_->mutex};
+    return s_->subjects.of(display);
+}
+std::shared_ptr<link::End> Headless::reading(const std::string& protocol) const {
+    const std::lock_guard held{s_->mutex};
+    return s_->subjects.end(protocol);
 }
 void Headless::has_the_system(Looks looks) {
     s_->later([s = s_.get(), looks] {

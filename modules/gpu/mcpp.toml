@@ -17,7 +17,7 @@ main = "src/main.cpp"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = "0.8.0"
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "18ce93fd553e4cb1d50e197b15509bd5b728b7f6" }
 luban.venus      = { git = "https://github.com/luban-os/mvulkan.git", rev = "aa2c10c54a931fe8adad2108c82b2107b2d58d65" }   # until it is indexed
 compat.vulkan-headers = "1.4.357.0"
 mcpplibs.openkal = ">=0.27.1, <0.28.0"
@@ -41,7 +41,7 @@ sources = ["src/native/khronos.cpp"]
 sources = ["src/native/none.cpp"]
 
 [dev-dependencies]
-openlifa.openhal-conformance = "0.8.0"
+openlifa.openhal-conformance = { git = "https://github.com/openlifa/openhal.git", rev = "18ce93fd553e4cb1d50e197b15509bd5b728b7f6" }
 mcpplibs.mtest = "0.11.6"
 
 [test]

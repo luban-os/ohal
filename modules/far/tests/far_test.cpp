@@ -616,7 +616,7 @@ UTest Far__NeitherSideIsBelieved{"Far.NeitherSideIsBelieved", tag{"far"}, clause
             other->send(*stream::pack({d::encode(d::File{n, name, content.size()}), content}));
         };
         gives(3, "unasked.txt"), gives(3, "");
-        (*user)->say(d::Pick{.number = 4, .display = 1, .what = d::What::files});
+        (*user)->say(d::Pick{.number = d::kPicked + 4, .display = 1, .what = d::What::files});
         std::this_thread::sleep_for(200ms);    // the question is there before its answer
         gives(4, "asked.txt"), gives(4, "");
         std::vector<link::Held> handles;

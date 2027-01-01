@@ -141,7 +141,7 @@ public:
         if (window_ && !user_->does(d::part::hosted)) return refused(*line_, "no window can be opened on this computer");
         auto hello = user_->hello();
         // Its windows are not lent: whoever borrows a display has that one, and no other.
-        std::erase_if(hello.parts, [&](const std::string& p) { return p == d::part::hosted || p == provider::kFar || !lent(p); });
+        std::erase_if(hello.parts, [&](const std::string& p) { return p == d::part::hosted || p == d::part::subject || p == provider::kFar || !lent(p); });
         if (window_ && lent(d::part::display)) hello.parts.emplace_back(d::part::display);
         hello.parts.emplace_back(provider::kFar);
         parts_ = hello.parts;
