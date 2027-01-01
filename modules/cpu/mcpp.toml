@@ -18,7 +18,7 @@ main = "src/main.cpp"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "a071ebbdb9cabe7bb658776b93e9c4016d5c4226" }
+openlifa.openhal = "0.8.0"
 mcpplibs.openkal = ">=0.27.1, <0.28.0"
 
 [target.linux.dependencies]
@@ -54,7 +54,7 @@ ldflags = ["-Wl,-framework,Hypervisor"]
 sources = ["src/native/none.cpp"]
 
 [dev-dependencies]
-openlifa.openhal-conformance = { git = "https://github.com/openlifa/openhal.git", rev = "a071ebbdb9cabe7bb658776b93e9c4016d5c4226" }
+openlifa.openhal-conformance = "0.8.0"
 mcpplibs.mtest      = "0.11.6"
 mcpplibs.os         = "0.4.27"
 openhal.cpu-harness = { path = "tests/support" }

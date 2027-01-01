@@ -11,7 +11,7 @@ license     = "Apache-2.0"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "a071ebbdb9cabe7bb658776b93e9c4016d5c4226" }
+openlifa.openhal = "0.8.0"
 openhal.link     = { path = "../link" }
 openhal.client   = { path = "../client" }
 openhal.display  = { path = "../display", default-features = false }
@@ -29,7 +29,7 @@ mcpplibs.openkal-windows = "0.24.14"
 sources = ["src/*.cppm"]
 
 [dev-dependencies]
-openlifa.openhal-conformance = { git = "https://github.com/openlifa/openhal.git", rev = "a071ebbdb9cabe7bb658776b93e9c4016d5c4226" }
+openlifa.openhal-conformance = "0.8.0"
 mcpplibs.mtest = "0.11.6"
 openhal.codec = { path = "../codec" }
 openhal.far-testing = { path = "tests/support" }

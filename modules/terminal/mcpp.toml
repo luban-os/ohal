@@ -16,10 +16,10 @@ main = "src/main.cpp"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "a071ebbdb9cabe7bb658776b93e9c4016d5c4226" }
+openlifa.openhal = "0.8.0"
 # The program's bus: openbus and base's node of it (luban.xbus), by commit of base (D84).
-openbus.openbus = { git = "https://github.com/luban-os/base.git", rev = "950350cad8ed496108ede47cab4dacafadd8d56d" }
-luban.xbus      = { git = "https://github.com/luban-os/base.git", rev = "950350cad8ed496108ede47cab4dacafadd8d56d" }
+openbus.openbus = { git = "https://github.com/luban-os/base.git", rev = "82d4d475c278405f568fad44e7edc1c41aacf7bf" }
+luban.xbus      = { git = "https://github.com/luban-os/base.git", rev = "82d4d475c278405f568fad44e7edc1c41aacf7bf" }
 nlohmann.json   = "3.12.0"
 mcpplibs.os     = "0.4.27"  # the looking side starts openhal-terminal (bus.cppm)
 
@@ -39,7 +39,7 @@ sources = ["src/native/bus.cpp"]
 sources = ["src/native/none.cpp"]
 
 [dev-dependencies]
-openlifa.openhal-conformance = { git = "https://github.com/openlifa/openhal.git", rev = "a071ebbdb9cabe7bb658776b93e9c4016d5c4226" }
+openlifa.openhal-conformance = "0.8.0"
 mcpplibs.mtest = "0.11.6"
 
 [test]
