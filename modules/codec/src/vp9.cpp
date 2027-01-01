@@ -71,6 +71,7 @@ private:
     Answer made(const Picture& picture) {
         Answer out{.number = picture.number};
         to_planes(picture.pixels, picture.stride, as_.width, as_.height, halved_, {{image_->planes[0], image_->planes[1], image_->planes[2]}, strides(*image_)});
+        picture.read();
         const auto step = static_cast<unsigned long>(std::max<std::uint64_t>(std::uint64_t{kSecond} * 1000 / pace_.rate, 1));
         const auto flags = picture.whole || next_whole_ ? static_cast<vpx_enc_frame_flags_t>(macros::VPX_EFLAG_FORCE_KF) : 0;
         if (vpx_codec_encode(&context_, image_, when_, step, flags, macros::VPX_DL_REALTIME) != VPX_CODEC_OK) return out.reason = why(context_, "the picture was not encoded"), out;

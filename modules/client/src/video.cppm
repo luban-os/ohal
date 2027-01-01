@@ -38,6 +38,7 @@ private:
     friend class Coder;
     struct Coding {
         std::deque<codec::Coded>   done;
+        std::uint64_t              read { 0 };             // the last picture that is not looked at any more
         std::optional<std::string> closed;
     };
     Video(link::Provider provider, std::function<void()> woken) : User{std::move(provider), [this] { hear(); }}, woken_{std::move(woken)} {}
@@ -83,6 +84,8 @@ public:
     std::uint64_t     file_bytes() const { return memory_->bytes().size(); }
     std::uint64_t     lies(const Place& place) const { return place.number * (pixels_ + room_); }
     std::optional<Done> done(std::chrono::nanoseconds most = {});
+    // The last picture an encoder looks at no more: the memory of it and of those before it is the caller's again.
+    std::uint64_t read() const;
     void let_go(const Place& place);
 
     void pace(const codec::Pace& pace) { of_->say(codec::Repace{number_, pace}); }
@@ -145,7 +148,9 @@ void Video::hear() {
             if (const auto* m = std::get_if<provider::There>(&*message)) codecs_.push_back(m->device);
             else if (const auto* m = std::get_if<codec::Can>(&*message)) m->form.empty() ? void(told_ = true) : can_.push_back(*m);
             else if (const auto* m = std::get_if<codec::Coded>(&*message)) {
-                if (const auto at = coders_.find(m->coder); at != coders_.end()) at->second.done.push_back(*m);
+                if (const auto at = coders_.find(m->coder); at != coders_.end()) at->second.read = std::max(at->second.read, m->number), at->second.done.push_back(*m);
+            } else if (const auto* m = std::get_if<codec::Read>(&*message)) {
+                if (const auto at = coders_.find(m->coder); at != coders_.end()) at->second.read = std::max(at->second.read, m->number);
             } else if (const auto* m = std::get_if<codec::Closed>(&*message)) {
                 if (const auto at = coders_.find(m->coder); at != coders_.end()) at->second.closed = m->reason;
             }
@@ -238,6 +243,11 @@ void Coder::let_go(const Place& place) {
         used_.at(place.number) = false;
     }
     of_->changed_.notify_all();
+}
+
+std::uint64_t Coder::read() const {
+    const std::lock_guard held{of_->mutex_};
+    return of_->coders_[number_].read;
 }
 
 std::optional<std::string> Coder::closed() const {

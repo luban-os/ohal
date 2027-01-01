@@ -16,6 +16,7 @@ struct Picture {
     std::uint32_t              stride { 0 };
     std::span<std::byte>       bytes;              // the room of an encoder; of a decoder a copy nobody else writes, for as long as `holds`
     std::shared_ptr<const void> holds;             // both, until it is answered
+    std::function<void()>      read;               // an encoder's to call, from any thread, where it looks at the pixels no more before it answers
 };
 struct Answer {
     std::uint64_t number { 0 };
@@ -223,6 +224,7 @@ private:
         if (s.open.way == Way::encodes) {
             picture.bytes = there;
             picture.holds = std::make_shared<std::array<std::shared_ptr<link::Shared>, 2>>(std::array{pixels, bytes});
+            picture.read  = [this, of = Read{c.coder, c.number}] { end_->send(encode(of)); };
         } else {
             // What is read as a sequence does not change while it is.
             struct Own { std::shared_ptr<link::Shared> pixels; std::vector<std::byte> bytes; };

@@ -36,7 +36,10 @@ namespace d = openhal::display;
 constexpr std::uint64_t kSecond = 1'000'000'000;
 constexpr auto          kAnswered = std::chrono::seconds{10};    // what a program offers is given within that
 constexpr std::uint64_t kRests = 150'000'000, kAgain = 3 * kSecond;    // a film that did not change for so long is none any more; until then it is one again at once
-constexpr std::uint32_t kLooked = 60;                            // pictures of a film, after which it is looked at whether it is one
+constexpr std::uint32_t kLooked = 60;                            // pictures of a film, after which it is looked at whether it is one,
+constexpr double        kFew = 1. / 16;                          // and how much is other where it is none
+constexpr std::size_t   kCoding = 2;                             // pictures that are encoded at a time: the next comes to the encoder while the one before is
+constexpr std::uint32_t kLeftOut = 100;                          // pictures one after another that were not encoded, after which none is any more
 constexpr std::int32_t  kBand = 1 << 19;                         // pixels that are made exact at a time
 
 struct Drawn {
@@ -50,13 +53,16 @@ struct Drawn {
     std::optional<std::uint64_t>  answers;              // when the next may be drawn; none: no frame is without its answer
     std::uint64_t                 turn { 0 };           // of the display's pictures, which the last one is
     std::optional<d::Picture>     last;                 // as it was drawn: nobody draws on it before a later one is shown
-    std::vector<Rect>             sent;                 // of the last frame, as pixels
+    std::map<std::uint64_t, std::vector<Rect>> sent;    // as pixels, of each frame whose cost is not known yet
     Weighs                        weighs;
     std::unique_ptr<Goes>         film;                 // a part that goes as video, or did a moment ago
     bool                          plays { false };      // it does now
     std::uint64_t                 touched { 0 };        // when it changed last
-    std::uint32_t                 played { 0 };
-    std::optional<Other>          coding;               // what else belongs to the picture that is encoded now
+    std::uint32_t                 played { 0 };         // its pictures since it began
+    std::uint32_t                 left_out { 0 };       // those that were not encoded, one after another
+    Looks                         looks;
+    std::deque<Other>             coding;               // what else belongs to each picture that is encoded now
+    std::uint64_t                 behind { 0 };         // the frame before the film: nothing of it goes while that is on its way, for it would wait behind it
     std::optional<Rect>           owed;                 // what is not exact there yet
 };
 
@@ -115,7 +121,8 @@ public:
         for (auto& [n, s] : all_) coded(n, s), goes(n, s), rests(n, s);
         const auto at = now();
         for (auto& [n, s] : all_)
-            if (s.answers && *s.answers <= at && !s.waits && !s.coding && pace_.may()) s.answers.reset(), talk_->say(d::Shown{n, s.frame, at + pace_.answers_in()});
+            // The newest is answered while it is encoded: its memory stays as it is until a later one is answered. Those before it are not looked at any more.
+            if (s.answers && *s.answers <= at && !s.waits && free(s) && pace_.may()) s.answers.reset(), talk_->say(d::Shown{n, s.frame, at + pace_.answers_in()});
     }
     void wake() override { bell_.ring(); }
 
@@ -139,7 +146,7 @@ private:
         auto is = how;
         is.origin = is.display >= d::kAskedFor ? how.origin : d::Origin::remote;
         auto& s = all_[is.display];
-        if (s.is.mode != is.mode) s.whole = true, s.film.reset(), s.plays = false;
+        if (s.is.mode != is.mode) s.whole = true, drops(s);
         s.is = is;
         tells(is.display, is);
     }
@@ -204,15 +211,27 @@ private:
         else ends(std::format("the other computer said a message {} that is not a provider's", M::kNumber));
     }
 
+    // A file a program reads as any. Where a system's files without a name are memory and no more (macOS), one whose name is taken away at once.
     static std::expected<link::Held, std::string> file_of(Content content) {
+        namespace open = kal::fs::open;
+        const auto wrote = [&](const link::Held& held) {
+            for (std::uint64_t at = 0; at < content.size();) {
+                const auto n = kal_fs_write_at(kal_file{held.file()}, content.data() + at, content.size() - static_cast<std::size_t>(at), at);
+                if (n <= 0) return false;
+                at += static_cast<std::uint64_t>(n);
+            }
+            return true;
+        };
         kal_file file{};
-        if (kal_fs_open(kal_dir{}, nullptr, 0, (kal::fs::open::anonymous | kal::fs::open::read | kal::fs::open::write).bits, &file) != kal_ok) return std::unexpected("no file can be made");
+        if (kal_fs_open(kal_dir{}, nullptr, 0, (open::anonymous | open::read | open::write).bits, &file) == kal_ok)
+            if (link::Held held{kal_handle{kal::kind::file, file.h}}; wrote(held)) return held;
+        std::error_code none;
+        const auto name = (std::filesystem::temp_directory_path(none) / std::format("openhal-{:016x}", std::uint64_t{std::random_device{}()} << 32 | std::random_device{}())).string();
+        const auto at   = kal::fs::locate(name.data(), name.size());
+        if (at.base.h == 0 || kal_fs_open(at.base, name.data() + at.rest, name.size() - at.rest, (open::create | open::exclusive | open::read | open::write).bits, &file) != kal_ok) return std::unexpected("no file can be made");
         link::Held held{kal_handle{kal::kind::file, file.h}};
-        for (std::uint64_t at = 0; at < content.size();) {
-            const auto n = kal_fs_write_at(file, content.data() + at, content.size() - static_cast<std::size_t>(at), at);
-            if (n <= 0) return std::unexpected("there is no room for a file");
-            at += static_cast<std::uint64_t>(n);
-        }
+        kal_fs_remove(at.base, name.data() + at.rest, name.size() - at.rest);
+        if (!wrote(held)) return std::unexpected("there is no room for a file");
         return held;
     }
 
@@ -236,9 +255,9 @@ private:
         std::optional<std::uint64_t> at;
         const auto by = [&](std::uint64_t when) { at = std::min(at.value_or(when), when); };
         for (const auto& s : all_ | std::views::values) {
-            if (s.answers && pace_.may() && !s.waits && !s.coding) by(*s.answers);
-            if (s.plays && !s.coding && !s.waits) by(s.touched + kRests);
-            if (s.owed && pace_.may() && !s.waits && !s.coding) by(0);
+            if (s.answers && pace_.may() && !s.waits && free(s)) by(*s.answers);
+            if (s.plays && s.coding.empty() && !s.waits) by(s.touched + kRests);
+            if (s.owed && pace_.may() && !s.waits && s.coding.empty()) by(0);
         }
         return at;
     }
@@ -255,22 +274,28 @@ private:
 
     // A frame that waits goes, where there is room for it: what of it is other than in the picture that is there.
     void goes(std::uint32_t display, Drawn& s) {
-        if (!s.waits || s.coding || !pace_.may()) return;
+        if (!s.waits || !pace_.may()) return;
+        // They go in their order: one that has nothing of the film waits until those before it are encoded.
+        const bool touches = s.plays && !s.whole && s.waits->width == s.kept.width && s.waits->height == s.kept.height && (s.changed.empty() || std::ranges::any_of(s.changed, [&](const Rect& r) { return common(r, s.film->at).has_value(); }));
+        if (s.coding.size() >= (touches ? kCoding : 1)) return;
+        if (touches && s.behind != 0) {
+            if (pace_.waits_for(s.behind)) return;
+            s.behind = 0, pace_.anew();
+        }
         s.last = std::exchange(s.waits, std::nullopt);
         const auto& picture = *s.last;
         const auto  at = now();
-        if (s.kept.width != picture.width || s.kept.height != picture.height) s.kept.sized(picture.width, picture.height), s.whole = true, s.film.reset(), s.plays = false;
+        if (s.kept.width != picture.width || s.kept.height != picture.height) s.kept.sized(picture.width, picture.height), s.whole = true, drops(s);
         const Rect all{0, 0, static_cast<std::int32_t>(picture.width), static_cast<std::int32_t>(picture.height)};
         auto said = s.whole || s.changed.empty() ? std::vector{all} : std::exchange(s.changed, {});
-        // One for each picture of the display: the next is drawn while this one's lasts.
-        s.answers = s.turn = std::max(at, s.turn + lasts(s));
+        // One for each picture of the display: the next is drawn while this one's lasts. One that is late by less than that does not make those after it late.
+        s.answers = s.turn = at > s.turn + 2 * lasts(s) ? at : s.turn + lasts(s);
         if (std::exchange(s.whole, false)) {
             s.owed.reset(), s.plays = false;
             if (!compares_.other(s.kept, said, rows(picture))) throw link::Misfit{"a memory is shorter than was said"};
             return says(display, s, {.changed = {all}}, nullptr);
         }
         // What is a film is not looked at: that is what takes the time.
-        const bool touches = s.plays && std::ranges::any_of(said, [&](const Rect& r) { return common(r, s.film->at).has_value(); });
         if (touches) said = said | std::views::transform([&](const Rect& r) { return without(r, s.film->at); }) | std::views::join | std::ranges::to<std::vector>();
         auto other = compares_.other(s.kept, said, rows(picture));
         if (!other) throw link::Misfit{"a memory is shorter than was said"};
@@ -290,7 +315,7 @@ private:
     static Rows rows(const d::Picture& picture) { return [&picture](std::int32_t x, std::int32_t y, std::span<std::uint32_t> into) { return picture.row(x, y, into); }; }
 
     // `coded`: what goes before it, of the same picture.
-    void says(std::uint32_t display, Drawn& s, Other other, const std::function<void(std::uint64_t)>& coded) {
+    void says(std::uint32_t display, Drawn& s, Other other, const std::function<void(std::uint64_t)>& coded, bool weighs = true) {
         const auto at = now();
         // One that only moved, or is a film alone, has something to say that it changed.
         if (other.changed.empty()) other.changed.push_back({0, 0, coded ? 0 : 1, coded ? 0 : 1});
@@ -302,18 +327,23 @@ private:
         if (coded) coded(frames_);
         // What a picture cost is told of once: of one that is a film, by that.
         line_.say(Carried{d::encode(f), pixels_of(s.kept, other.changed)}, coded ? 0 : frames_);
-        s.sent = coded ? std::vector<Rect>{} : std::move(other.changed);
+        if (!coded && weighs) s.sent.emplace(frames_, std::move(other.changed));
     }
 
     // ── what is a film ──────────────────────────────────────────────
 
+    static void drops(Drawn& s) { s.coding.clear(), s.film.reset(), s.plays = false; }
+    // Whether none but the last picture of the display is looked at by whoever encodes.
+    static bool free(const Drawn& s) { return s.coding.size() <= 1 || s.film->at_the_last(); }
+
     // How long a picture was on the stream says whether the next ones are better as video.
     void weighed(std::uint64_t frame, std::uint64_t bytes) {
-        const auto whose = std::ranges::find_if(all_, [&](const auto& one) { return one.second.goes == frame && !one.second.sent.empty(); });
-        if (whose == all_.end() || reads_.empty()) return;
+        const auto whose = std::ranges::find_if(all_, [&](const auto& one) { return one.second.sent.contains(frame); });
+        if (whose == all_.end()) return;
         auto& s = whose->second;
-        if (s.owed) return;                        // that is no change of a program's
-        const auto at = s.weighs.weighs(now(), bytes, s.sent, s.kept.width, s.kept.height);
+        const auto sent = std::move(s.sent.extract(frame).mapped());
+        if (s.plays || reads_.empty()) return;
+        const auto at = s.weighs.weighs(now(), bytes, sent, s.kept.width, s.kept.height);
         const auto video = at ? films_.video() : nullptr;
         if (!video) return;
         const auto form = std::ranges::find_if(kForms, [&](std::string_view f) { return std::ranges::contains(reads_, f) && does(*video, codec::Way::encodes, f, static_cast<std::uint32_t>(at->width), static_cast<std::uint32_t>(at->height)); });
@@ -321,11 +351,11 @@ private:
         if (!s.film || s.film->at != *at) s.film = Goes::begin(video, *form, *at, pace(s));
         if (s.film) begins(s);
     }
-    void begins(Drawn& s) { s.plays = true, s.played = 0, s.touched = now(), s.film->whole(); }
+    void begins(Drawn& s) { s.behind = s.goes, s.plays = true, s.played = 0, s.looks.forgets(), s.touched = now(), s.film->whole(); }
     codec::Pace pace(const Drawn& s) const {
-        // Most of what arrives in a second; where nothing is known yet, what a home's network bears.
-        const auto bits = pace_.rate() > 0 ? pace_.rate() * 8 * 0.7 : 60e6;
-        return {.rate = static_cast<std::uint32_t>(std::clamp<std::uint64_t>(kSecond * 1000 / lasts(s), 1000, 1'000'000)), .bits = static_cast<std::uint64_t>(std::clamp(bits, 2e6, 300e6)), .quality = 80};
+        // Where nothing is known yet, what a home's network bears.
+        const auto bits = pace_.bears() > 0 ? pace_.bears() * 8 : 60e6;
+        return {.rate = static_cast<std::uint32_t>(std::clamp<std::uint64_t>(kSecond * 1000 / lasts(s), 1000, 1'000'000)), .bits = static_cast<std::uint64_t>(std::clamp(bits, 2e6, 160e6)), .quality = 80};
     }
     // The program's memory, as whoever encodes knows it.
     std::shared_ptr<client::Memory> known(const d::Picture& picture, const std::shared_ptr<client::Video>& video) {
@@ -340,34 +370,47 @@ private:
         const auto video = films_.video();
         auto       memory = video ? known(*s.last, video) : nullptr;
         s.touched = at;
-        if (!memory || !s.film->give(memory, s.last->place(s.film->at.x, s.film->at.y), s.last->stride)) return fails(s, std::move(other));
+        if (!memory || !s.film->give(memory, s.last->place(s.film->at.x, s.film->at.y), s.last->stride)) return s.left_out = kLeftOut, fails(s, std::move(other));
         s.film->paced(pace(s));
-        s.coding = std::move(other);
+        s.coding.push_back(std::move(other));
     }
-    // It is encoded, or not.
+    // What is encoded goes.
     void coded(std::uint32_t display, Drawn& s) {
-        if (!s.coding) return;
-        auto made = s.film->made();
-        if (!made) return;
-        auto other = *std::exchange(s.coding, std::nullopt);
-        if (!made->failed.empty()) return fails(s, std::move(other));
+        while (!s.coding.empty()) {
+            auto made = s.film->made();
+            if (!made) return;
+            one_coded(display, s, *std::move(made));
+        }
+    }
+    void one_coded(std::uint32_t display, Drawn& s, Goes::Made made) {
+        auto other = std::move(s.coding.front());
+        s.coding.pop_front();
+        if (!made.failed.empty()) return fails(s, std::move(other));
+        s.left_out = 0;
         const auto at = s.film->at;
         const auto u  = [](std::int32_t v) { return static_cast<std::uint32_t>(v); };
         says(display, s, std::move(other), [&](std::uint64_t number) {
-            const d::Coded m{.display = display, .sequence = 1, .form = s.film->form, .whole = made->whole, .x = u(at.x), .y = u(at.y), .width = u(at.width), .height = u(at.height), .bytes = static_cast<std::uint32_t>(made->bytes.size())};
-            line_.say(Carried{d::encode(m), std::move(made->bytes)}, number);
+            const d::Coded m{.display = display, .sequence = 1, .form = s.film->form, .whole = made.whole, .x = u(at.x), .y = u(at.y), .width = u(at.width), .height = u(at.height), .bytes = static_cast<std::uint32_t>(made.bytes.size())};
+            line_.say(Carried{d::encode(m), std::move(made.bytes)}, number);
         });
         // A page on which only a word is written again is none.
-        if (++s.played % kLooked == 0)
-            if (const auto looked = compares_.other(s.kept, std::span(&at, 1), rows(*s.last)); looked && s.played > kLooked && std::ranges::fold_left(looked->changed | std::views::transform(area), std::int64_t{0}, std::plus{}) < area(at) / 16 && looked->shifts.empty()) ends(s);
+        if (s.plays && s.played++ % kLooked == 0)
+            if (const auto other_ = s.looks.other(rows(*s.last), at); !other_) throw link::Misfit{"a memory is shorter than was said"};
+            else if (*other_ < kFew) ends(s);
     }
-    // As pixels, then, now and from now on.
+    // An encoder may leave out one: it is encoded again as the display is now. Where it goes on so the rest goes as pixels, now and from now on.
     void fails(Drawn& s, Other other) {
-        films_.gives_up(), known_.clear();
-        const auto at = s.film->at;
-        s.film.reset(), s.plays = false;
-        s.changed = std::move(other.changed), s.changed.push_back(at), s.waits = s.last;
+        const auto at   = s.film->at;
+        const bool over = ++s.left_out >= kLeftOut || s.film->closed();
         s.whole |= !other.shifts.empty();
+        // The next one has it as well, be it encoded already or still to go.
+        if (!over && !s.coding.empty()) return s.coding.front().changed.append_range(other.changed);
+        if (over) {
+            for (auto& later : std::exchange(s.coding, {})) other.changed.append_range(later.changed), s.whole |= !later.shifts.empty();
+            films_.gives_up(), known_.clear(), drops(s);
+        }
+        s.changed.append_range(other.changed), s.changed.push_back(at);
+        if (!s.waits) s.waits = s.last;
     }
     // It is none any more: what it left is made exact by and by.
     void ends(Drawn& s) {
@@ -376,15 +419,14 @@ private:
             if (!s.last->row(s.owed->x, y, s.kept.row(s.owed->x, y, s.owed->width))) throw link::Misfit{"a memory is shorter than was said"};
     }
     void rests(std::uint32_t display, Drawn& s) {
-        if (s.waits || s.coding) return;
+        if (s.waits || !s.coding.empty()) return;
         if (s.plays && now() - s.touched >= kRests) ends(s);
         if (!s.owed || s.plays || !pace_.may()) return;
         const auto high = std::min(s.owed->height, std::max(kBand / s.owed->width, 16));
         const Rect band{s.owed->x, s.owed->y, s.owed->width, high};
         s.owed->y += high, s.owed->height -= high;
         if (s.owed->height == 0) s.owed.reset();
-        says(display, s, {.changed = {band}}, nullptr);
-        s.sent.clear();
+        says(display, s, {.changed = {band}}, nullptr, false);    // that is no change of a program's
     }
 
     Bell                                       bell_;

@@ -166,6 +166,7 @@ protected:
             const CUDA_MEMCPY2D across{.srcMemoryType = CU_MEMORYTYPE_HOST, .srcHost = picture.pixels.data(), .srcPitch = picture.stride, .dstMemoryType = CU_MEMORYTYPE_DEVICE, .dstDevice = step.pixels, .dstPitch = step.stride,
                                        .WidthInBytes = std::size_t{as_.width} * 4, .Height = as_.height};
             check(card_->does.copy(&across), "the picture does not come to the card");
+            picture.read();
             NV_ENC_MAP_INPUT_RESOURCE map{.version = NV_ENC_MAP_INPUT_RESOURCE_VER, .registeredResource = step.known};
             check(does_.nvEncMapInputResource(session_, &map), "the card does not take the picture");
             const bool whole = picture.whole || next_whole_.exchange(false);

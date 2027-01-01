@@ -3,6 +3,7 @@ export module openhal.codec.testing;
 
 import std;
 export import openhal.client.video;
+export import openhal.link;
 
 export namespace openhal::codec::testing {
 
@@ -11,6 +12,19 @@ struct Room {
     std::jthread                   provides;
     std::shared_ptr<client::Video> video;
     explicit Room(std::function<void(std::shared_ptr<link::End>)> serves);
+};
+
+// The same for openhal's own check, without a client between.
+struct Harness {
+    explicit Harness(std::function<void(std::shared_ptr<link::End>)> serves);
+    std::span<std::byte>   memory(std::uint64_t bytes);
+    void                   send(const Message& m);
+    std::optional<Message> receive();
+
+    std::jthread                               provides;
+    std::shared_ptr<link::End>                 end;
+    std::optional<link::Inbox>                 inbox;
+    std::vector<std::shared_ptr<link::Shared>> made;
 };
 
 enum class Shows { page, film, colours };
@@ -60,6 +74,24 @@ Room::Room(std::function<void(std::shared_ptr<link::End>)> serves) {
     auto ends = link::End::pair();
     provides  = std::jthread{std::move(serves), std::move(ends->second)};
     if (auto met = client::Video::at({std::move(ends->first), nullptr})) video = *std::move(met);
+}
+
+Harness::Harness(std::function<void(std::shared_ptr<link::End>)> serves) {
+    auto ends = link::End::pair();
+    provides  = std::jthread{std::move(serves), std::move(ends->second)};
+    end       = std::move(ends->first);
+    inbox.emplace(end);
+}
+std::span<std::byte> Harness::memory(std::uint64_t bytes) {
+    auto shared = link::Shared::make(bytes);
+    return shared ? made.emplace_back(*std::move(shared))->bytes() : std::span<std::byte>{};
+}
+void Harness::send(const Message& m) { end->send(encode(m), provider::handles_of(m) ? std::span(&made.back()->file(), 1) : std::span<const link::Held>{}); }
+std::optional<Message> Harness::receive() {
+    const auto received = inbox->wait(10s);
+    if (!received) return std::nullopt;
+    auto m = decode(received->bytes);
+    return m ? std::optional(*std::move(m)) : std::nullopt;
 }
 
 void draw(std::span<std::byte> pixels, std::size_t stride, std::uint32_t width, std::uint32_t height, int at, Shows shows) {

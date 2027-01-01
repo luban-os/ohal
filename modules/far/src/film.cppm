@@ -46,6 +46,18 @@ private:
     std::deque<One> heavy_;
 };
 
+// Looks now and then whether what goes as a film is one still: at one row of every sixteen, for a whole picture takes longer than it lasts.
+class Looks {
+public:
+    using Row = std::function<bool(std::int32_t x, std::int32_t y, std::span<std::uint32_t> into)>;
+    // How much of it is other than at the last look, from 0 to 1; 1 at the first. None: a row could not be read.
+    std::optional<double> other(const Row& row, const Rect& at);
+    void forgets() { kept_.clear(); }
+
+private:
+    std::vector<std::uint32_t> kept_, now_;
+};
+
 // One that goes: its pictures are encoded from where a program drew them.
 class Goes {
 public:
@@ -54,15 +66,19 @@ public:
     const std::string form;
 
     bool give(std::shared_ptr<client::Memory> memory, std::uint64_t offset, std::uint32_t stride);
+    // Whether the encoder looks at the last one that was given, and at none before it.
+    bool at_the_last() const { return coder_->read() + 1 >= last_; }
     struct Made { std::vector<std::byte> bytes; bool whole { false }; std::string failed; };
     std::optional<Made> made();
     void whole() { next_whole_ = true; }
+    bool closed() const { return coder_->closed().has_value(); }
     void paced(const codec::Pace& pace);
 
 private:
     Goes(std::shared_ptr<client::Coder> coder, std::string_view form, const Rect& at, const codec::Pace& pace) : at{at}, form{form}, coder_{std::move(coder)}, pace_{pace} {}
     std::shared_ptr<client::Coder>  coder_;
-    std::shared_ptr<client::Memory> memory_;               // of the picture that is under way
+    std::deque<std::shared_ptr<client::Memory>> memories_; // of the pictures that are under way
+    std::uint64_t                   last_ { 0 };
     codec::Pace                     pace_;
     bool                            next_whole_ { true };
 };
@@ -98,6 +114,7 @@ namespace openhal::far {
 
 namespace {
 constexpr std::uint64_t kHeavy = 96u << 10, kWithin = 700'000'000;       // bytes of a picture, and nanoseconds in which three of them come
+constexpr std::uint64_t kVeryHeavy = 1u << 20, kSlowly = 3'000'000'000;    // of these two are enough, which take their time
 constexpr std::int32_t  kLeastWide = 160, kLeastHigh = 96, kGrain = 16;
 }  // namespace
 
@@ -147,15 +164,16 @@ std::vector<Rect> without(const Rect& all, const Rect& hole) {
 }
 
 std::optional<Rect> Weighs::weighs(std::uint64_t now, std::uint64_t bytes, std::span<const Rect> changed, std::uint32_t width, std::uint32_t height) {
-    std::erase_if(heavy_, [&](const One& o) { return now - o.when > kWithin; });
+    const std::size_t enough = bytes >= kVeryHeavy ? 2 : 3;
+    std::erase_if(heavy_, [&](const One& o) { return now - o.when > (enough == 2 ? kSlowly : kWithin); });
     if (bytes < kHeavy || changed.empty()) return std::nullopt;
     const auto both = [](const Rect& a, const Rect& b) {
         const auto x = std::min(a.x, b.x), y = std::min(a.y, b.y);
         return Rect{x, y, std::max(a.x + a.width, b.x + b.width) - x, std::max(a.y + a.height, b.y + b.height) - y};
     };
     heavy_.push_back({now, std::ranges::fold_left(changed.subspan(1), changed.front(), both)});
-    if (heavy_.size() < 3) return std::nullopt;
-    const auto last = std::views::all(heavy_) | std::views::drop(heavy_.size() - 3) | std::views::transform(&One::all);
+    if (heavy_.size() < enough) return std::nullopt;
+    const auto last = std::views::all(heavy_) | std::views::drop(heavy_.size() - enough) | std::views::transform(&One::all);
     const auto all  = std::ranges::fold_left(last, heavy_.back().all, both);
     // Three that lie apart are no film of one place.
     if (area(all) > 2 * area(heavy_.back().all)) return std::nullopt;
@@ -165,6 +183,21 @@ std::optional<Rect> Weighs::weighs(std::uint64_t now, std::uint64_t bytes, std::
     return out.width >= kLeastWide && out.height >= kLeastHigh ? std::optional(out) : std::nullopt;
 }
 
+std::optional<double> Looks::other(const Row& row, const Rect& at) {
+    const auto width = static_cast<std::size_t>(at.width), rows = static_cast<std::size_t>((at.height + kGrain / 2) / kGrain);
+    now_.resize(width * rows);
+    for (std::size_t i = 0; i < rows; ++i)
+        if (!row(at.x, at.y + static_cast<std::int32_t>(i) * kGrain + kGrain / 2 - 1, std::span(now_).subspan(i * width, width))) return std::nullopt;
+    std::swap(kept_, now_);
+    if (now_.size() != kept_.size()) return 1;
+    std::size_t other = 0, all = 0;
+    for (std::size_t x = 0; x < kept_.size(); x += kGrain, ++all) {
+        const auto count = std::min<std::size_t>(kGrain, kept_.size() - x);
+        other += !std::ranges::equal(std::span(kept_).subspan(x, count), std::span(now_).subspan(x, count));
+    }
+    return static_cast<double>(other) / static_cast<double>(std::max<std::size_t>(all, 1));
+}
+
 std::unique_ptr<Goes> Goes::begin(std::shared_ptr<client::Video> video, std::string_view form, const Rect& at, const codec::Pace& pace) {
     auto coder = video->coder({.way = codec::Way::encodes, .form = std::string{form}, .width = static_cast<std::uint32_t>(at.width), .height = static_cast<std::uint32_t>(at.height), .pace = pace, .places = 2});
     return coder ? std::unique_ptr<Goes>{new Goes{*std::move(coder), form, at, pace}} : nullptr;
@@ -172,8 +205,8 @@ std::unique_ptr<Goes> Goes::begin(std::shared_ptr<client::Video> video, std::str
 bool Goes::give(std::shared_ptr<client::Memory> memory, std::uint64_t offset, std::uint32_t stride) {
     const auto place = coder_->place();
     if (!place) return false;
-    memory_ = std::move(memory);
-    coder_->give(*place, *memory_, offset, stride, 0, std::exchange(next_whole_, false));
+    memories_.push_back(std::move(memory));
+    last_ = coder_->give(*place, *memories_.back(), offset, stride, 0, std::exchange(next_whole_, false));
     return true;
 }
 std::optional<Goes::Made> Goes::made() {
@@ -185,7 +218,7 @@ std::optional<Goes::Made> Goes::made() {
     Made out{.whole = one->whole, .failed = one->failed};
     if (out.failed.empty()) out.bytes.assign(one->place.bytes.begin(), one->place.bytes.end());
     coder_->let_go(one->place);
-    memory_.reset();
+    memories_.pop_front();
     return out;
 }
 void Goes::paced(const codec::Pace& pace) {

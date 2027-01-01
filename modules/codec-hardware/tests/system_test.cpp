@@ -3,6 +3,8 @@ import std;
 import mcpplibs.mtest;
 import openhal.codec.system;
 import openhal.codec.testing;
+import openhal.conformance;
+import openhal.conformance.codec;
 
 using namespace mcpplibs::mtest;
 using namespace openhal;
@@ -14,6 +16,15 @@ namespace {
 double ms(std::chrono::steady_clock::duration d) { return std::chrono::duration<double, std::milli>{d}.count(); }
 double share(std::vector<double> all, double of) { return std::ranges::sort(all), all.empty() ? 0 : all[static_cast<std::size_t>(static_cast<double>(all.size() - 1) * of)]; }
 }  // namespace
+
+UTest CodecHardware__HoldsWhatOpenhalAsks{"CodecHardware.HoldsWhatOpenhalAsks", tag{"codec"}, tag{"hardware"}, clause{"HAL-CODEC"}, [] {
+    auto has = hardware();
+    if (!has) return skip(has.error());
+    Harness harness{[&has](std::shared_ptr<link::End> end) { serve(std::move(end), **has); }};
+    const auto report = conformance::check_codec(harness);
+    for (const auto& line : report.failed) expect(false) << line;
+    expect(report.held >= 15) << report.held;
+}};
 
 UTest CodecHardware__EachFormItSays{"CodecHardware.EachFormItSays", tag{"codec"}, tag{"hardware"}, clause{"HAL-CODEC"}, [] {
     auto has = hardware();
@@ -143,15 +154,15 @@ UTest CodecHardware__HowLongAPictureTakes{"CodecHardware.HowLongAPictureTakes", 
     const auto rate = static_cast<std::uint32_t>(std::atoi(asked));
     constexpr std::uint32_t kWidth = 3840, kHeight = 2160, kStride = kWidth * 4;
     constexpr int kPictures = 360;
-    for (const auto shows : {Shows::page, Shows::film}) {
+    for (const auto& [shows, megabits] : {std::pair{Shows::page, 80}, std::pair{Shows::film, 80}, std::pair{Shows::film, 30}}) {
         std::vector<std::vector<std::byte>> drawn;
         for (int i = 0; i < 24; ++i) draw(drawn.emplace_back(std::size_t{kStride} * kHeight), kStride, kWidth, kHeight, i * 2, shows);
         for (const std::string form : {"hevc", "h264", "av1"}) {
             if (!room.video->does(Way::encodes, form, codec::kind::halved, kWidth, kHeight) || !room.video->does(Way::decodes, form, codec::kind::halved, kWidth, kHeight)) continue;
-            Pair pair{room, {.form = form, .width = kWidth, .height = kHeight, .pace = {.rate = rate * 1000, .bits = 80'000'000, .quality = 80}}};
+            Pair pair{room, {.form = form, .width = kWidth, .height = kHeight, .pace = {.rate = rate * 1000, .bits = static_cast<std::uint64_t>(megabits) * 1'000'000, .quality = 80}}};
             using Clock = std::chrono::steady_clock;
             std::vector<Clock::time_point> began(kPictures + 1), coded(kPictures + 1), shown(kPictures + 1);
-            std::atomic<std::size_t> bytes = 0;
+            std::atomic<std::size_t> bytes = 0, most = 0;
             int lacked = 0, failed = 0;
             std::jthread middle{[&] {
                 for (int i = 0; i < kPictures;) {
@@ -163,6 +174,7 @@ UTest CodecHardware__HowLongAPictureTakes{"CodecHardware.HowLongAPictureTakes", 
                         if (!to) return;
                         std::ranges::copy(one->place.bytes, to->bytes.begin());
                         bytes += one->place.bytes.size();
+                        if (i > 30) most = std::max(most.load(), one->place.bytes.size());
                         pair.in->give(*to, static_cast<std::uint32_t>(one->place.bytes.size()));
                     } else ++failed;
                     pair.out->let_go(one->place);
@@ -192,9 +204,9 @@ UTest CodecHardware__HowLongAPictureTakes{"CodecHardware.HowLongAPictureTakes", 
                 if (coded[i] > began[i]) encoding.push_back(ms(coded[i] - began[i]));
                 if (shown[i] > began[i]) whole.push_back(ms(shown[i] - began[i]));
             }
-            std::println("{} {}: {} of {} in {:.0f} ms ({:.0f} a second), {} not encoded; from the copy on, encoded after {:.1f} ms (99 %: {:.1f}), shown after {:.1f} ms (99 %: {:.1f}); {:.0f} KB a picture", form,
-                         shows == Shows::page ? "page" : "film", last.load(), kPictures, ms(took), static_cast<double>(last) * 1000 / ms(took), failed, share(encoding, .5), share(encoding, .99), share(whole, .5), share(whole, .99),
-                         static_cast<double>(bytes) / kPictures / 1000);
+            std::println("{} {} at {} Mbit/s: {} of {} in {:.0f} ms ({:.0f} a second), {} not encoded; from the copy on, encoded after {:.1f} ms (99 %: {:.1f}), shown after {:.1f} ms (99 %: {:.1f}); {:.0f} KB a picture, {:.0f} at the most", form,
+                         shows == Shows::page ? "page" : "film", megabits, last.load(), kPictures, ms(took), static_cast<double>(last) * 1000 / ms(took), failed, share(encoding, .5), share(encoding, .99), share(whole, .5), share(whole, .99),
+                         static_cast<double>(bytes) / kPictures / 1000, static_cast<double>(most) / 1000);
             expect(lacked == 0);
         }
     }

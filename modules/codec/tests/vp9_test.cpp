@@ -2,6 +2,8 @@
 import std;
 import mcpplibs.mtest;
 import openhal.codec.testing;
+import openhal.conformance;
+import openhal.conformance.codec;
 import openhal.codec.vp9;
 
 using namespace mcpplibs::mtest;
@@ -15,6 +17,15 @@ std::function<void(std::shared_ptr<link::End>)> by_vp9(std::vector<std::string> 
     return [parts = std::move(parts)](std::shared_ptr<link::End> end) { serve(std::move(end), *by_program(), parts); };
 }
 }  // namespace
+
+UTest Codec__AProgramHoldsWhatOpenhalAsks{"Codec.AProgramHoldsWhatOpenhalAsks", tag{"codec"}, clause{"HAL-CODEC"}, [] {
+    Harness harness{by_vp9()};
+    const auto report = conformance::check_codec(harness);
+    for (const auto& line : report.failed) expect(false) << line;
+    expect(report.held >= 28) << report.held;
+    Harness other{by_vp9()};
+    expect(conformance::check_provider<Message>(other, kInterface).ok());
+}};
 
 UTest Codec__PicturesAreAsTheyWere{"Codec.PicturesAreAsTheyWere", tag{"codec"}, clause{"HAL-CODEC"}, [] {
     Room room{by_vp9()};

@@ -59,40 +59,25 @@ constexpr std::array kCode{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1
 
 class Encoder final : public InTurn {
 public:
-    Encoder(const Open& as, Answers answers) : InTurn{std::move(answers)}, as_{as}, type_{form_of(as.form).type} {
-        const auto only = dictionary({{kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, kCFBooleanTrue}});
-        const auto surface = dictionary({});
-        const auto format = number(std::int64_t{pixels_of(as.kind)}), width = number(std::int64_t{as.width}), height = number(std::int64_t{as.height});
-        const auto given = dictionary({{kCVPixelBufferPixelFormatTypeKey, format.get()}, {kCVPixelBufferWidthKey, width.get()}, {kCVPixelBufferHeightKey, height.get()}, {kCVPixelBufferIOSurfacePropertiesKey, surface.get()}});
-        if (const auto r = VTCompressionSessionCreate(nullptr, static_cast<int>(as.width), static_cast<int>(as.height), type_, only.get(), given.get(), nullptr, &Encoder::coded, this, session_.into()))
-            throw std::runtime_error{why("the hardware does not encode it", r)};
-        set(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
-        set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
-        set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue);
-        set(kVTCompressionPropertyKey_MaxKeyFrameInterval, number(std::int64_t{1} << 30).get());
-        set(kVTCompressionPropertyKey_ColorPrimaries, kCMFormatDescriptionColorPrimaries_ITU_R_709_2);
-        set(kVTCompressionPropertyKey_TransferFunction, kCMFormatDescriptionTransferFunction_ITU_R_709_2);
-        set(kVTCompressionPropertyKey_YCbCrMatrix, kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2);
-        const auto matrix = dictionary({{kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2}});
-        set(kVTCompressionPropertyKey_PixelTransferProperties, matrix.get());
-        set(kVTCompressionPropertyKey_ProfileLevel, type_ == kCMVideoCodecType_H264 ? kVTProfileLevel_H264_High_AutoLevel : as.kind == kind::deep ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel);
-        paced(as.pace);
-        VTCompressionSessionPrepareToEncodeFrames(session_.get());
+    Encoder(const Open& as, Answers answers) : InTurn{std::move(answers)}, as_{as}, type_{form_of(as.form).type}, pace_{as.pace} {
+        if (const auto r = begins()) throw std::runtime_error{why("the hardware does not encode it", r)};
         begin();
     }
     ~Encoder() override {
         end();
-        VTCompressionSessionCompleteFrames(session_.get(), kCMTimeInvalid);
-        VTCompressionSessionInvalidate(session_.get());
+        ends();
     }
 
 protected:
     void one(Picture picture) override {
+        if (!session_)
+            if (const auto r = begins()) return answer({.number = picture.number, .reason = why("the hardware does not encode it any more", r)});
         Ref<CVPixelBufferRef> into;
         if (const auto r = CVPixelBufferPoolCreatePixelBuffer(nullptr, VTCompressionSessionGetPixelBufferPool(session_.get()), into.into())) return answer({.number = picture.number, .reason = why("there is no place for a picture", r)});
         CVPixelBufferLockBaseAddress(into.get(), 0);
         copy({picture.pixels.data(), picture.stride, static_cast<std::byte*>(CVPixelBufferGetBaseAddress(into.get())), CVPixelBufferGetBytesPerRow(into.get()), std::size_t{as_.width} * 4, as_.height});
         CVPixelBufferUnlockBaseAddress(into.get(), 0);
+        picture.read();
         // Its colours are those of the sequence: without a word of it they are taken for another standard's, and changed.
         for (const auto& [what, is] : {std::pair{kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2}, std::pair{kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2},
                                        std::pair{kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2}})
@@ -110,19 +95,54 @@ protected:
         static_cast<void>(held.release());    // `coded` has it
     }
     void paced(const Pace& pace) override {
+        const bool other = (pace.bits == 0) != (pace_.bits == 0);
         pace_ = pace;
-        set(kVTCompressionPropertyKey_ExpectedFrameRate, number(pace.rate / 1000.0).get());
-        set(kVTCompressionPropertyKey_Quality, number(pace.quality / 100.0).get());
-        if (pace.bits == 0) return;
-        set(kVTCompressionPropertyKey_AverageBitRate, number(static_cast<std::int64_t>(pace.bits)).get());
-        // Twice the share in a tenth of a second, so that no picture holds up what comes after it for long.
-        const auto bytes = number(static_cast<std::int64_t>(pace.bits / 8 / 5)), seconds = number(0.1);
-        const std::array<const void*, 2> limit{bytes.get(), seconds.get()};
-        set(kVTCompressionPropertyKey_DataRateLimits, Ref{CFArrayCreate(nullptr, const_cast<const void**>(limit.data()), 2, &kCFTypeArrayCallBacks)}.get());
+        if (other) return ends();    // the next picture begins it anew
+        // The system's service waits for itself for ever where it is told otherwise while a picture is with it.
+        if (session_) VTCompressionSessionCompleteFrames(session_.get(), kCMTimeInvalid), keeps();
     }
     void had(std::uint64_t number) override { if (number != last_) next_whole_ = true; }
 
 private:
+    // The sequence as the system has it.
+    OSStatus begins() {
+        const auto only = dictionary({{kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, kCFBooleanTrue}});
+        const auto surface = dictionary({});
+        const auto format = number(std::int64_t{pixels_of(as_.kind)}), width = number(std::int64_t{as_.width}), height = number(std::int64_t{as_.height});
+        const auto given = dictionary({{kCVPixelBufferPixelFormatTypeKey, format.get()}, {kCVPixelBufferWidthKey, width.get()}, {kCVPixelBufferHeightKey, height.get()}, {kCVPixelBufferIOSurfacePropertiesKey, surface.get()}});
+        if (const auto r = VTCompressionSessionCreate(nullptr, static_cast<int>(as_.width), static_cast<int>(as_.height), type_, only.get(), given.get(), nullptr, &Encoder::coded, this, session_.into())) return r;
+        set(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+        set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
+        set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue);
+        set(kVTCompressionPropertyKey_MaxKeyFrameInterval, number(std::int64_t{1} << 30).get());
+        set(kVTCompressionPropertyKey_ColorPrimaries, kCMFormatDescriptionColorPrimaries_ITU_R_709_2);
+        set(kVTCompressionPropertyKey_TransferFunction, kCMFormatDescriptionTransferFunction_ITU_R_709_2);
+        set(kVTCompressionPropertyKey_YCbCrMatrix, kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2);
+        const auto matrix = dictionary({{kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2}});
+        set(kVTCompressionPropertyKey_PixelTransferProperties, matrix.get());
+        set(kVTCompressionPropertyKey_ProfileLevel, type_ == kCMVideoCodecType_H264 ? kVTProfileLevel_H264_High_AutoLevel : as_.kind == kind::deep ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel);
+        keeps();
+        VTCompressionSessionPrepareToEncodeFrames(session_.get());
+        next_whole_ = true;
+        return 0;
+    }
+    void ends() {
+        if (!session_.get()) return;
+        VTCompressionSessionCompleteFrames(session_.get(), kCMTimeInvalid);
+        VTCompressionSessionInvalidate(session_.get());
+        session_ = {};
+    }
+    // One that is told how good a picture has to be looks at no limit, and cannot be told otherwise afterwards.
+    void keeps() {
+        set(kVTCompressionPropertyKey_ExpectedFrameRate, number(pace_.rate / 1000.0).get());
+        if (pace_.bits == 0) return set(kVTCompressionPropertyKey_Quality, number(pace_.quality / 100.0).get());
+        set(kVTCompressionPropertyKey_MinAllowedFrameQP, number(std::int64_t{51 - pace_.quality * 41 / 100}).get());
+        set(kVTCompressionPropertyKey_AverageBitRate, number(static_cast<std::int64_t>(pace_.bits)).get());
+        // And at most twice that in a tenth of a second: more, and a picture holds up those after it; less, and it leaves some out.
+        const auto bytes = number(static_cast<std::int64_t>(pace_.bits / 8 / 5)), seconds = number(0.1);
+        const std::array<const void*, 2> limit{bytes.get(), seconds.get()};
+        set(kVTCompressionPropertyKey_DataRateLimits, Ref{CFArrayCreate(nullptr, const_cast<const void**>(limit.data()), 2, &kCFTypeArrayCallBacks)}.get());
+    }
     void set(CFStringRef what, CFTypeRef to) { VTSessionSetProperty(session_.get(), what, to); }
 
     static void coded(void* self, void* frame, OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample) { static_cast<Encoder*>(self)->take(std::unique_ptr<Picture>{static_cast<Picture*>(frame)}, status, flags, sample); }
@@ -130,7 +150,7 @@ private:
         Answer out{.number = picture->number};
         const auto no = [&](std::string reason) { next_whole_ = true, out.bytes = 0, out.reason = std::move(reason), answer(std::move(out)); };
         if (status != 0) return no(why("the picture was not encoded", status));
-        if ((flags & kVTEncodeInfo_FrameDropped) != 0 || !sample) return no("the encoder left the picture out");
+        if ((flags & kVTEncodeInfo_FrameDropped) != 0 || !sample) return out.reason = "the encoder left the picture out", answer(std::move(out));
         const auto about = CMSampleBufferGetSampleAttachmentsArray(sample, false);
         out.whole = !about || CFArrayGetCount(about) == 0 || !CFDictionaryContainsKey(static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(about, 0)), kCMSampleAttachmentKey_NotSync);
         const auto put = [&](const void* bytes, std::size_t count) {

@@ -112,20 +112,17 @@ protected:
 constexpr std::uint32_t kWindow = d::kAskedFor + 1, kLent = 0x4000'0000;    // the window here, and the number it has there
 constexpr std::size_t   kMostRects = 200;
 
-// What a file holds, if it is one and no larger than a stream carries.
-std::optional<std::vector<std::byte>> read(const link::Held& held, std::optional<std::uint64_t> bytes = {}) {
+// What a file holds, if it is one and no larger than a stream carries. It may be memory, which not every system reads as a file.
+std::optional<std::vector<std::byte>> read(link::Held held, std::optional<std::uint64_t> bytes = {}) {
     kal_node_info info{};
     info.self_size = sizeof info;
     if (!held.file() || kal_fs_file_info(kal_file{held.file()}, kal::fs::field::size, &info) != kal_ok) return std::nullopt;
     const auto size = bytes.value_or(info.size);
     if (size > info.size || size > stream::kMostContent) return std::nullopt;
     std::vector<std::byte> out(static_cast<std::size_t>(size));
-    for (std::size_t at = 0; at < out.size();) {
-        const auto n = kal_fs_read_at(kal_file{held.file()}, out.data() + at, out.size() - at, at);
-        if (n <= 0) return std::nullopt;
-        at += static_cast<std::size_t>(n);
-    }
-    return out;
+    if (out.empty()) return out;
+    const auto shared = link::Shared::keep(std::move(held), size);
+    return shared && (*shared)->read(0, out) ? std::optional(std::move(out)) : std::nullopt;
 }
 
 constexpr std::size_t   kFilms = 4;
@@ -313,14 +310,14 @@ private:
     void on(const d::Ask& q, Handles&) { if (states(d::part::exchange)) say(q); }
     void on(const d::Looks& l, Handles&) { say(l); }
     void on(const d::Give& g, Handles& handles) {
-        auto what = g.there && handles.size() == 1 ? read(handles[0], g.bytes) : std::nullopt;
+        auto what = g.there && handles.size() == 1 ? read(std::move(handles[0]), g.bytes) : std::nullopt;
         const bool there = what.has_value();
         const d::Give m{g.number, g.type, there, there ? what->size() : 0};
         line_->say(Carried{d::encode(m), there ? *std::move(what) : std::vector<std::byte>{}});
     }
     void on(const d::Files& f, Handles& handles) {
-        for (const auto& [name, held] : std::views::zip(f.names, handles))
-            if (auto what = read(held); what && !name.empty()) {
+        for (auto&& [name, held] : std::views::zip(f.names, handles))
+            if (auto what = read(std::move(held)); what && !name.empty()) {
                 const d::File file{f.number, name, what->size()};
                 line_->say(Carried{d::encode(file), *std::move(what)});
             }

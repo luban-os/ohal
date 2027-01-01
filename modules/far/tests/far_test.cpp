@@ -14,12 +14,14 @@ import openhal.display.headless;
 import openhal.far.displays;
 import openhal.far.lends;
 import openhal.far.sounds;
+import openhal.far.testing;
 import openkal.fs;
 import openkal.types;
 
 using namespace mcpplibs::mtest;
 using namespace openhal;
 using namespace openhal::far;
+using namespace openhal::far::testing;
 using namespace std::chrono_literals;
 namespace d = openhal::display;
 namespace a = openhal::audio;
@@ -27,101 +29,6 @@ namespace ev = openhal::input::ev;
 using input::Event, d::Rect;
 
 namespace {
-
-struct Network {
-    std::chrono::nanoseconds each_way { 0 };              // what a byte takes
-    std::uint64_t            bytes_a_second { 0 };        // 0: as many as there are
-    std::size_t              holds { 1u << 22 };          // what it takes and lets wait, as a system's sockets do
-};
-constexpr Network kHere{}, kAway{.each_way = 15ms, .bytes_a_second = 6'000'000};
-
-using Clock = std::chrono::steady_clock;
-
-struct Pipe {
-    explicit Pipe(Network how) : how{how} {}
-    Network                                                          how;
-    std::mutex                                                       mutex;
-    std::condition_variable                                          changed;
-    std::deque<std::pair<Clock::time_point, std::vector<std::byte>>> goes;
-    std::size_t                                                      waits { 0 }, taken { 0 };    // bytes that wait; of the first piece, those that are taken
-    Clock::time_point                                                free {};
-    bool                                                             over { false };
-    std::atomic<std::uint64_t>                                       sent { 0 };
-
-    bool send(std::span<const std::byte> bytes) {
-        sent += bytes.size();
-        while (!bytes.empty()) {
-            const auto       piece = bytes.first(std::min<std::size_t>(bytes.size(), 16384));
-            std::unique_lock held{mutex};
-            changed.wait(held, [&] { return over || waits < how.holds; });
-            if (over) return false;
-            free = std::max(free, Clock::now());
-            if (how.bytes_a_second) free += std::chrono::nanoseconds{piece.size() * 1'000'000'000 / how.bytes_a_second};
-            goes.emplace_back(free + how.each_way, std::vector<std::byte>{piece.begin(), piece.end()});
-            waits += piece.size();
-            held.unlock();
-            changed.notify_all();
-            bytes = bytes.subspan(piece.size());
-        }
-        return true;
-    }
-    std::size_t receive(std::span<std::byte> into) {
-        std::unique_lock held{mutex};
-        while (true) {
-            if (over) return 0;
-            if (goes.empty()) changed.wait(held);
-            else if (const auto at = goes.front().first; Clock::now() < at) changed.wait_until(held, at);
-            else break;
-        }
-        std::size_t n = 0;
-        while (!goes.empty() && n < into.size() && goes.front().first <= Clock::now()) {
-            const auto& piece = goes.front().second;
-            const auto  part = std::span(piece).subspan(taken, std::min(piece.size() - taken, into.size() - n));
-            std::ranges::copy(part, into.begin() + static_cast<std::ptrdiff_t>(n));
-            n += part.size(), taken += part.size(), waits -= part.size();
-            if (taken == piece.size()) goes.pop_front(), taken = 0;
-        }
-        held.unlock();
-        changed.notify_all();
-        return n;
-    }
-    void shut() {
-        {
-            const std::lock_guard held{mutex};
-            over = true;
-        }
-        changed.notify_all();
-    }
-};
-
-class Side final : public Way {
-public:
-    Side(std::shared_ptr<Pipe> out, std::shared_ptr<Pipe> in) : out_{std::move(out)}, in_{std::move(in)} {}
-    ~Side() override { shut(); }
-    bool send(std::span<const std::byte> bytes) override { return out_->send(bytes); }
-    std::size_t receive(std::span<std::byte> into) override { return in_->receive(into); }
-    // What was sent arrives before the end does, as over a network.
-    void shut() override {
-        in_->shut();
-        std::unique_lock held{out_->mutex};
-        out_->changed.wait_for(held, std::chrono::seconds{2}, [&] { return out_->over || out_->goes.empty(); });
-        held.unlock();
-        out_->shut();
-    }
-
-private:
-public:
-    std::uint64_t sent() const { return out_->sent; }
-
-private:
-    std::shared_ptr<Pipe> out_, in_;
-};
-
-
-std::pair<std::shared_ptr<Way>, std::shared_ptr<Way>> between(Network how = {}) {
-    const auto there = std::make_shared<Pipe>(how), back = std::make_shared<Pipe>(how);
-    return {std::make_shared<Side>(there, back), std::make_shared<Side>(back, there)};
-}
 
 // A conversation on a thread of this program: the provider, and the end of its user.
 template <class Backend> std::shared_ptr<link::End> provided(Backend& backend, std::jthread& on, auto serve) {
@@ -161,7 +68,7 @@ struct Study {
     bool                              first { true };
 
     explicit Study(d::Headless::Options options, Lending lending = {.at = "study"}, Network network = kHere, Codecs codecs = {}) : there{std::move(options)} {
-        std::tie(way, other) = between(network);
+        std::tie(way, other) = between<Way>(network);
         auto lender = lend_displays(other, {provided(there, provides, &d::serve), nullptr}, std::move(lending), codecs);
         if (!lender) {
             why = lender.error();
@@ -225,10 +132,10 @@ std::vector<std::byte> bytes(std::string_view s) {
     const auto b = std::as_bytes(std::span(s));
     return {b.begin(), b.end()};
 }
-std::string held(const link::Held& file, std::size_t size) {
+std::string held(link::Held file, std::size_t size) {
     std::string out(size, '\0');
-    const auto n = kal_fs_read_at(kal_file{file.file()}, out.data(), out.size(), 0);
-    return out.substr(0, n > 0 ? static_cast<std::size_t>(n) : 0);
+    const auto shared = link::Shared::keep(std::move(file), size);
+    return shared && (*shared)->read(0, std::as_writable_bytes(std::span(out))) ? out : "nothing that can be read";
 }
 
 }  // namespace
@@ -376,7 +283,7 @@ UTest Far__AFilmGoesAsVideo{"Far.AFilmGoesAsVideo", tag{"far"}, clause{"HAL-DISP
         };
         shows({});
         std::this_thread::sleep_for(300ms);      // whoever codes is started
-        const auto& way = static_cast<Side&>(*study.way);
+        const auto& way = static_cast<Side<Way>&>(*study.way);
         std::uint64_t later = 0;
         constexpr int kPictures = 60;
         for (int n = 0; n < kPictures; ++n) {
@@ -389,7 +296,6 @@ UTest Far__AFilmGoesAsVideo{"Far.AFilmGoesAsVideo", tag{"far"}, clause{"HAL-DISP
         const auto each = (way.sent() - later) / (kPictures - 30);
         const auto raw  = static_cast<std::uint64_t>(film.width) * static_cast<std::uint64_t>(film.height) * 4;
         expect(each < raw / 5) << each << "bytes a picture of" << raw;
-        std::this_thread::sleep_for(60ms);       // what is seen now is the film's, and much like what was drawn
         const auto there = study.there.displays();
         const auto apart = [&] {
             const auto seen = study.there.sees(there.at(0));
@@ -402,8 +308,10 @@ UTest Far__AFilmGoesAsVideo{"Far.AFilmGoesAsVideo", tag{"far"}, clause{"HAL-DISP
             }
             return most == 0 ? 0 : static_cast<int>(1 + sum / drawn.size());
         };
-        expect(apart() < 14) << apart();
-        int left = apart();
+        // The film's last picture is much like what was drawn, before it is exact.
+        int left = 999;
+        for (const auto until = std::chrono::steady_clock::now() + 2s; left >= 14 && std::chrono::steady_clock::now() < until; left = apart()) std::this_thread::sleep_for(1ms);
+        expect(left < 14) << left;
         for (const auto until = std::chrono::steady_clock::now() + 5s; left != 0 && std::chrono::steady_clock::now() < until; left = apart()) std::this_thread::sleep_for(20ms);
         expect(left == 0) << "once it rests nothing is lost" << left;
         // And it goes on, and rests again.
@@ -492,7 +400,7 @@ UTest Far__WhatIsCopiedGoesAlong{"Far.WhatIsCopiedGoesAlong", tag{"far"}, clause
     std::vector<link::Held> handles;
     const auto give = study.next<d::Give>(&handles);
     expect(fatal(give && give->there && handles.size() == 1));
-    expect(eq(held(handles[0], give->bytes), "from the study"));
+    expect(eq(held(std::move(handles[0]), give->bytes), "from the study"));
 
     study.user->say(d::Offer{.number = 5, .types = {"text/plain", "text/html"}});
     auto pasted = std::async(std::launch::async, [&] {
@@ -516,7 +424,7 @@ UTest Far__WhatIsCopiedGoesAlong{"Far.WhatIsCopiedGoesAlong", tag{"far"}, clause
     study.user->say(d::Ask{over->number, "text/uri-list"});
     const auto files = study.next<d::Files>(&handles);
     expect(fatal(files && files->names == std::vector<std::string>{"one.txt"})) << "a directory is not given";
-    expect(eq(held(handles.at(0), 100), "what it holds"));
+    expect(eq(held(std::move(handles.at(0)), 13), "what it holds"));
     std::filesystem::remove_all(dir);
 }};
 
@@ -541,7 +449,7 @@ UTest Far__NeitherSideIsBelieved{"Far.NeitherSideIsBelieved", tag{"far"}, clause
     for (const auto& said : wrong) {
         d::Headless  screen{kFixed};
         std::jthread provides;
-        const auto [way, other] = between();
+        const auto [way, other] = between<Way>();
         auto lent = lend_displays(other, {provided(screen, provides, &d::serve), nullptr}, {.at = "study"});
         expect(fatal(lent.has_value()));
         auto how = std::async(std::launch::async, [&] { return (*lent)->run(); });
@@ -554,7 +462,7 @@ UTest Far__NeitherSideIsBelieved{"Far.NeitherSideIsBelieved", tag{"far"}, clause
     }
     // And a provider: whatever it says, whoever uses it here is told that it is over.
     for (const auto& said : {there(small(d::Take{1})), std::vector<std::byte>(64, std::byte{0xff})}) {
-        const auto [way, other] = between();
+        const auto [way, other] = between<Way>();
         const provider::Hello hello{.interfaces = {std::string(d::kInterface)}, .parts = {"display", "far"}};
         other->send(*stream::pack({d::encode(hello), {}}));
         auto near = displays(way);
@@ -570,14 +478,14 @@ UTest Far__NeitherSideIsBelieved{"Far.NeitherSideIsBelieved", tag{"far"}, clause
     }
     // One that has nothing to lend says so, and one that is silent is not waited for longer than was said.
     {
-        const auto [way, other] = between();
+        const auto [way, other] = between<Way>();
         d::Headless  screen{kFixed};
         std::jthread provides;
         auto borrows = std::async(std::launch::async, [&] { return displays(way); });
         expect(!lend_displays(other, {provided(screen, provides, &d::serve), nullptr}, kWindow));
         const auto none = borrows.get();
         expect(!none && none.error().contains("no window can be opened"));
-        const auto [silent, nobody] = between();
+        const auto [silent, nobody] = between<Way>();
         expect(displays(silent, 50ms).error().contains("says nothing"));
     }
 }};
@@ -599,7 +507,7 @@ struct Room {
     std::vector<std::shared_ptr<link::Shared>> made;
 
     explicit Room(a::Headless::Options options, Network network = kHere, Lending lending = {.at = "study"}) : there{std::move(options)} {
-        std::tie(way, other) = between(network);
+        std::tie(way, other) = between<Way>(network);
         auto lender = lend_sound(other, {provided(there, provides, &a::serve), nullptr}, std::move(lending));
         if (!lender) {
             why = lender.error();
