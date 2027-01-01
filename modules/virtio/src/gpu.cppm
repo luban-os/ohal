@@ -7,6 +7,7 @@ export module openhal.virtio.gpu;
 import std;
 import openhal.machine;
 import openhal.virtio;
+import openhal.virtio.layout;
 
 export namespace openhal::virtio {
 
@@ -74,16 +75,15 @@ namespace openhal::virtio {
 
 namespace {
 
-constexpr std::uint32_t kControl = 0, kCursor = 1;
-constexpr std::uint64_t kEdid = 1ull << 1;
-constexpr std::size_t   kHeader = 24, kMostRuns = 16384, kMostRunsHeld = 1u << 18, kLongestCommand = kHeader + 8 + 16 * kMostRuns;
-constexpr std::uint32_t kFenced = 1;
-// Commands and responses (virtio 1.2 §5.7.6).
-constexpr std::uint32_t kDisplayInfo = 0x100, kCreate = 0x101, kUnref = 0x102, kSetScanout = 0x103, kFlush = 0x104, kTransfer = 0x105,
-                        kAttach = 0x106, kDetachBacking = 0x107, kEdidOf = 0x10a, kUpdateCursor = 0x300, kMoveCursor = 0x301;
-constexpr std::uint32_t kDone = 0x1100, kDoneDisplay = 0x1101, kDoneEdid = 0x1104, kUnspecified = 0x1200, kNoMemory = 0x1201,
-                        kNoScanout = 0x1202, kNoPicture = 0x1203, kWrong = 0x1205;
-constexpr std::uint32_t kScanouts = 16, kEdidRoom = 1024;
+namespace of = layout::gpu;
+constexpr std::uint32_t kCursor = of::kCursor;
+constexpr std::size_t   kHeader = sizeof(of::Header), kMostRuns = 16384, kMostRunsHeld = 1u << 18, kLongestCommand = kHeader + sizeof(of::Attach) + sizeof(of::Run) * kMostRuns;
+constexpr std::uint32_t kFenced = of::Header::fenced;
+constexpr std::uint32_t kDisplayInfo = of::command::display_info, kCreate = of::command::create, kUnref = of::command::unref, kSetScanout = of::command::show, kFlush = of::command::flush,
+                        kTransfer = of::command::transfer, kAttach = of::command::attach, kDetachBacking = of::command::detach, kEdidOf = of::command::edid,
+                        kUpdateCursor = of::command::update_cursor, kMoveCursor = of::command::move_cursor;
+constexpr std::uint32_t kDone = of::answer::done, kDoneDisplay = of::answer::display_info, kDoneEdid = of::answer::edid, kUnspecified = of::answer::unspecified, kNoMemory = of::answer::no_memory,
+                        kNoScanout = of::answer::no_screen, kNoPicture = of::answer::no_resource, kWrong = of::answer::wrong;
 
 std::uint64_t le(std::span<const std::byte> b, std::size_t at, std::size_t size) {
     std::uint64_t v = 0;
@@ -98,14 +98,14 @@ void add(std::vector<std::byte>& out, std::uint64_t value, std::size_t size) {
 // Where blue, green, red and alpha stand in a pixel of one of the guest's formats; alpha -1 where there is none.
 std::optional<std::array<int, 4>> order(std::uint32_t format) {
     switch (format) {
-        case 1: return std::array{0, 1, 2, 3};
-        case 2: return std::array{0, 1, 2, -1};
-        case 3: return std::array{3, 2, 1, 0};
-        case 4: return std::array{3, 2, 1, -1};
-        case 67: return std::array{2, 1, 0, 3};
-        case 68: return std::array{1, 2, 3, -1};
-        case 121: return std::array{1, 2, 3, 0};
-        case 134: return std::array{2, 1, 0, -1};
+        case of::format::bgra: return std::array{0, 1, 2, 3};
+        case of::format::bgrx: return std::array{0, 1, 2, -1};
+        case of::format::argb: return std::array{3, 2, 1, 0};
+        case of::format::xrgb: return std::array{3, 2, 1, -1};
+        case of::format::rgba: return std::array{2, 1, 0, 3};
+        case of::format::xbgr: return std::array{1, 2, 3, -1};
+        case of::format::abgr: return std::array{1, 2, 3, 0};
+        case of::format::rgbx: return std::array{2, 1, 0, -1};
         default: return std::nullopt;
     }
 }
@@ -149,17 +149,16 @@ std::array<std::uint8_t, 128> edid(std::uint32_t width, std::uint32_t height) {
 }  // namespace
 
 Gpu::Gpu(std::uint32_t width, std::uint32_t height, machine::Show show, machine::Point point)
-    : Mmio("gpu", 16, 2, kEdid), width_(std::clamp(width, 1u, kLargestSide)), height_(std::clamp(height, 1u, kLargestSide)),
+    : Mmio("gpu", layout::device::gpu, 2, of::feature::edid), width_(std::clamp(width, 1u, kLargestSide)), height_(std::clamp(height, 1u, kLargestSide)),
       show_(std::move(show)), point_(std::move(point)) {
-    config_.resize(16);
-    config_[8] = std::byte{1};    // one screen, no set of capabilities
+    config_ = bytes_of(of::Config{.happened = 0, .clears = 0, .screens = 1, .capability_sets = 0});
 }
 
 bool Gpu::resize(std::uint32_t width, std::uint32_t height) {
     if (!width || !height || width > kLargestSide || height > kLargestSide) return false;
     const std::scoped_lock held{guard_};
     width_ = width, height_ = height;
-    config_[0] = std::byte{1};    // the event: what the display says has changed
+    config_[0] = std::byte{of::kDisplayChanged};
     reconfigured();
     return true;
 }
@@ -210,7 +209,7 @@ void Gpu::serve(std::uint32_t queue) {
 std::uint32_t Gpu::command(std::uint32_t type, std::span<const std::byte> rest, std::vector<std::byte>& body) {
     switch (type) {
         case kDisplayInfo:
-            body.resize(kScanouts * 24);
+            body.resize(of::kScreens * sizeof(of::Screen));
             {
                 std::vector<std::byte> first;
                 for (const std::uint32_t v : {0u, 0u, width_, height_, 1u, 0u}) add(first, v, 4);    // where, how large, enabled
@@ -224,7 +223,7 @@ std::uint32_t Gpu::command(std::uint32_t type, std::span<const std::byte> rest, 
             add(body, 0, 4);
             const auto block = edid(width_, height_);
             body.append_range(std::as_bytes(std::span(block)));
-            body.resize(8 + kEdidRoom);
+            body.resize(sizeof(of::Edid));
             return kDoneEdid;
         }
         case kCreate: return create(rest);

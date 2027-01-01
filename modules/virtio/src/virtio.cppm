@@ -6,6 +6,7 @@ export module openhal.virtio;
 
 import std;
 import openhal.machine;
+import openhal.virtio.layout;
 
 export namespace openhal::virtio {
 
@@ -32,7 +33,7 @@ public:
     void detach() final;
 
     // Whether a queue could not be followed since the guest last reset the device.
-    bool broken() const { return (status_ & kNeedsReset) != 0; }
+    bool broken() const { return (status_ & layout::status::needs_reset) != 0; }
 
 protected:
     Mmio(std::string name, std::uint32_t kind, std::uint32_t queues, std::uint64_t features);
@@ -56,8 +57,10 @@ protected:
     void shares(std::uint8_t region, std::uint64_t bytes) { region_ = region, shared_ = bytes; }
     // The device's configuration space, as its kind lays it out.
     std::vector<std::byte> config_;
+    template <class T>
+    static std::vector<std::byte> bytes_of(const T& one) { return std::as_bytes(std::span(&one, 1)) | std::ranges::to<std::vector>(); }
     // The configuration space has changed: the guest is told. Under `guard_`.
-    void reconfigured() { raise(2); }
+    void reconfigured() { raise(layout::why::config); }
     // Held by whoever touches the queues or the registers: the calls, and a completion that comes
     // from another context.
     mutable std::mutex guard_;
@@ -73,8 +76,6 @@ protected:
     static std::size_t scatter(const Chain& chain, std::size_t skip, std::span<const std::byte> from);
 
 private:
-    static constexpr std::uint32_t kDriverOk = 4, kNeedsReset = 64;
-
     // What the guest sets up while it is not ready, and leaves as it is while it is.
     struct Queue {
         std::uint32_t size { 0 };
@@ -154,7 +155,7 @@ private:
     void serve(std::uint32_t queue) override;
     void reset() override;
     void hear(std::span<const std::byte> message);
-    void tell(std::uint16_t event, std::uint16_t value, std::string_view name = {});
+    void tell(std::uint16_t what, std::uint16_t value, std::string_view name = {});
     void flush();
     std::string                        port_;
     Console::Output                    output_;
@@ -281,17 +282,27 @@ std::size_t hold(std::deque<std::byte>& pending, std::span<const std::byte> byte
     return n;
 }
 
-constexpr std::uint64_t kVersion1 = 1ull << 32, kMultiport = 1ull << 1;
+namespace reg = layout::reg;
+constexpr std::size_t kIndex = __builtin_offsetof(layout::Available, index);    // in the head of what is offered as in that of what is done
+static_assert(kIndex == __builtin_offsetof(layout::Used, index));
+
+// A structure the guest wrote, as it was when this looked.
+template <class T>
+T copied(std::span<const std::byte> from) {
+    std::array<std::byte, sizeof(T)> bytes;
+    std::ranges::copy(from.first(sizeof(T)), bytes.begin());
+    return std::bit_cast<T>(bytes);
+}
 
 }  // namespace
 
 // ── registers ───────────────────────────────────────────────────────
 
 Mmio::Mmio(std::string name, std::uint32_t kind, std::uint32_t queues, std::uint64_t features)
-    : name_(std::move(name)), kind_(kind), features_(features | kVersion1), queues_(queues) {}
+    : name_(std::move(name)), kind_(kind), features_(features | layout::feature::version_1), queues_(queues) {}
 
 machine::Description Mmio::describe() const {
-    return {.name = name_, .hardware_id = "LNRO0005", .window = 0x1000, .notify = 0x50, .interrupt_status = 0x60, .interrupt_ack = 0x64,
+    return {.name = name_, .hardware_id = "LNRO0005", .window = 0x1000, .notify = layout::reg::notify, .interrupt_status = layout::reg::interrupt_status, .interrupt_ack = layout::reg::interrupt_ack,
             .shared = shared_};
 }
 
@@ -327,19 +338,19 @@ std::uint32_t Mmio::register_read(std::uint64_t offset) const {
     // A region that is not there has a length of all ones.
     const bool there = shared_at_ && selected_region_ == region_;
     switch (offset) {
-        case 0x000: return 0x74726976;    // "virt"
-        case 0x004: return 2;
-        case 0x008: return kind_;
-        case 0x00c: return 0x4c41484f;    // "OHAL"
-        case 0x010: return feature_word_ < 2 ? static_cast<std::uint32_t>(features_ >> (32 * feature_word_)) : 0;
-        case 0x034: return queue ? kQueueSize : 0;
-        case 0x044: return queue && queue->ready;
-        case 0x060: return line_.status ? line_.status->load() : 0;
-        case 0x070: return status_;
-        case 0x0b0: return static_cast<std::uint32_t>(there ? shared_ : ~0ull);
-        case 0x0b4: return static_cast<std::uint32_t>((there ? shared_ : ~0ull) >> 32);
-        case 0x0b8: return static_cast<std::uint32_t>(there ? shared_at_ : ~0ull);
-        case 0x0bc: return static_cast<std::uint32_t>((there ? shared_at_ : ~0ull) >> 32);
+        case reg::magic: return layout::kMagic;
+        case reg::version: return layout::kVersion;
+        case reg::device: return kind_;
+        case reg::vendor: return 0x4c41484f;    // "OHAL"
+        case reg::device_features: return feature_word_ < 2 ? static_cast<std::uint32_t>(features_ >> (32 * feature_word_)) : 0;
+        case reg::queue_size_most: return queue ? kQueueSize : 0;
+        case reg::queue_ready: return queue && queue->ready;
+        case reg::interrupt_status: return line_.status ? line_.status->load() : 0;
+        case reg::status: return status_;
+        case reg::region_length: return static_cast<std::uint32_t>(there ? shared_ : ~0ull);
+        case reg::region_length + 4: return static_cast<std::uint32_t>((there ? shared_ : ~0ull) >> 32);
+        case reg::region_address: return static_cast<std::uint32_t>(there ? shared_at_ : ~0ull);
+        case reg::region_address + 4: return static_cast<std::uint32_t>((there ? shared_at_ : ~0ull) >> 32);
         default:    return 0;
     }
 }
@@ -352,34 +363,34 @@ void Mmio::register_write(std::uint64_t offset, std::uint32_t value) {
         a = high ? (a & 0xffffffffull) | std::uint64_t{value} << 32 : (a & ~0xffffffffull) | value;
     };
     switch (offset) {
-        case 0x014: feature_word_ = value; break;
-        case 0x030: selected_queue_ = value; break;
-        case 0x038: if (queue && !queue->ready) queue->size = value; break;
-        case 0x044:
+        case reg::device_features_half: feature_word_ = value; break;
+        case reg::queue: selected_queue_ = value; break;
+        case reg::queue_size: if (queue && !queue->ready) queue->size = value; break;
+        case reg::queue_ready:
             if (!queue) break;
             queue->ready = value & 1;
             queue->taken = queue->returned = 0;
             queue->setup = ++setups_;
             break;
-        case 0x050: serve_all(); break;
-        case 0x064: if (line_.status) line_.status->fetch_and(~value); break;
-        case 0x070:
+        case reg::notify: serve_all(); break;
+        case reg::interrupt_ack: if (line_.status) line_.status->fetch_and(~value); break;
+        case reg::status:
             if (value == 0) reset_all();
-            else status_ = value | (status_ & kNeedsReset);
+            else status_ = value | (status_ & layout::status::needs_reset);
             break;
-        case 0x080: case 0x084: half(&Queue::descriptors, offset == 0x084); break;
-        case 0x090: case 0x094: half(&Queue::available, offset == 0x094); break;
-        case 0x0a0: case 0x0a4: half(&Queue::used, offset == 0x0a4); break;
-        case 0x0ac: selected_region_ = value; break;
+        case reg::queue_descriptors: case reg::queue_descriptors + 4: half(&Queue::descriptors, offset != reg::queue_descriptors); break;
+        case reg::queue_available: case reg::queue_available + 4: half(&Queue::available, offset != reg::queue_available); break;
+        case reg::queue_used: case reg::queue_used + 4: half(&Queue::used, offset != reg::queue_used); break;
+        case reg::region: selected_region_ = value; break;
         default: break;
     }
 }
 
 void Mmio::read(std::uint64_t offset, std::span<std::byte> into) {
     const std::scoped_lock held{guard_};
-    if (offset >= 0x100) {
+    if (offset >= reg::config) {
         for (std::size_t i = 0; i < into.size(); ++i) {
-            const auto at = offset - 0x100 + i;
+            const auto at = offset - reg::config + i;
             into[i] = at < config_.size() ? config_[static_cast<std::size_t>(at)] : std::byte{0};
         }
         return;
@@ -388,9 +399,9 @@ void Mmio::read(std::uint64_t offset, std::span<std::byte> into) {
 }
 
 void Mmio::write(std::uint64_t offset, std::span<const std::byte> from) {
-    if (offset >= 0x100) {
+    if (offset >= reg::config) {
         const std::scoped_lock held{guard_};
-        configure(offset - 0x100, from);
+        configure(offset - reg::config, from);
         return;
     }
     if (offset % 4 != 0 || from.size() != 4) return;
@@ -426,8 +437,8 @@ void Mmio::raise(std::uint32_t bits) {
 }
 
 void Mmio::fail() {
-    status_ |= kNeedsReset;
-    raise(2);    // the configuration changed: the status says why
+    status_ |= layout::status::needs_reset;
+    raise(layout::why::config);    // the status says why
 }
 
 // ── queues ──────────────────────────────────────────────────────────
@@ -435,51 +446,48 @@ void Mmio::fail() {
 std::expected<std::optional<Chain>, std::string_view> Mmio::next(Queue& queue) const {
     const auto size = queue.size;
     if (size == 0 || size > kQueueSize || !std::has_single_bit(size)) return std::unexpected("a queue's size");
-    const auto descriptors = memory_.at(queue.descriptors, 16ull * size);
-    const auto available = memory_.at(queue.available, 4ull + 2ull * size);
-    const auto used = memory_.at(queue.used, 4ull + 8ull * size);
-    if (!descriptors || !available || !used || queue.descriptors % 16 || queue.available % 2 || queue.used % 4)
+    const auto descriptors = memory_.at(queue.descriptors, layout::descriptors_bytes(size));
+    const auto available = memory_.at(queue.available, layout::available_bytes(size));
+    const auto used = memory_.at(queue.used, layout::used_bytes(size));
+    if (!descriptors || !available || !used || queue.descriptors % layout::kDescriptorsAlign || queue.available % layout::kAvailableAlign || queue.used % layout::kUsedAlign)
         return std::unexpected("a queue outside the memory, or not aligned");
-    const auto offered = shared_word(available->subspan(2, 2)).load(std::memory_order_acquire);
+    const auto offered = shared_word(available->subspan(kIndex, 2)).load(std::memory_order_acquire);
     const auto waiting = static_cast<std::uint16_t>(offered - queue.taken);
     if (waiting == 0) return std::nullopt;
     if (waiting > size) return std::unexpected("more requests than the queue holds");
 
     Chain chain;
     chain.setup = queue.setup;
-    chain.head = static_cast<std::uint16_t>(number(available->subspan(4 + 2 * (queue.taken % size), 2)));
+    chain.head = static_cast<std::uint16_t>(number(available->subspan(sizeof(layout::Available) + 2 * (queue.taken % size), 2)));
     ++queue.taken;
     std::uint64_t total = 0;
     std::uint32_t index = chain.head;
     // A chain longer than the queue visits a descriptor twice: it has no end.
     for (std::uint32_t seen = 0;; ++seen) {
         if (index >= size || seen >= size) return std::unexpected("a chain that leaves the queue or does not end");
-        std::array<std::byte, 16> d;
-        std::ranges::copy(descriptors->subspan(16 * index, 16), d.begin());
-        const std::span<const std::byte> one{d};
-        const auto length = number(one.subspan(8, 4));
-        const auto flags = number(one.subspan(12, 2));
-        const auto buffer = memory_.at(number(one.first(8)), length);
-        total += length;
-        if (!buffer || total > (1u << 30) || (flags & ~3u)) return std::unexpected("a buffer outside the memory");
-        if (flags & 2) chain.writable.push_back(*buffer);
+        using layout::Descriptor;
+        const auto one = copied<Descriptor>(descriptors->subspan(sizeof(Descriptor) * index));
+        const auto buffer = memory_.at(one.address, one.length);
+        total += one.length;
+        if (!buffer || total > (1u << 30) || (one.flags & ~(Descriptor::more | Descriptor::writes))) return std::unexpected("a buffer outside the memory");
+        if (one.flags & Descriptor::writes) chain.writable.push_back(*buffer);
         else chain.readable.push_back(*buffer);
-        if (!(flags & 1)) return chain;
-        index = static_cast<std::uint32_t>(number(one.subspan(14, 2)));
+        if (!(one.flags & Descriptor::more)) return chain;
+        index = one.next;
     }
 }
 
 std::uint32_t Mmio::offered(std::uint32_t index) const {
-    if (index >= queues_.size() || !(status_ & kDriverOk) || broken() || !queues_[index].ready) return 0;
+    if (index >= queues_.size() || !(status_ & layout::status::driver_ok) || broken() || !queues_[index].ready) return 0;
     const auto& queue = queues_[index];
-    const auto available = memory_.at(queue.available, 4);
-    if (!available || queue.available % 2 != 0) return 0;
-    const std::uint16_t added = shared_word(available->subspan(2, 2)).load(std::memory_order_acquire) - queue.taken;
+    const auto available = memory_.at(queue.available, sizeof(layout::Available));
+    if (!available || queue.available % layout::kAvailableAlign != 0) return 0;
+    const std::uint16_t added = shared_word(available->subspan(kIndex, 2)).load(std::memory_order_acquire) - queue.taken;
     return std::min<std::uint32_t>(added, queue.size);
 }
 
 std::optional<Chain> Mmio::take(std::uint32_t index) {
-    if (index >= queues_.size() || !(status_ & kDriverOk) || broken() || !queues_[index].ready) return std::nullopt;
+    if (index >= queues_.size() || !(status_ & layout::status::driver_ok) || broken() || !queues_[index].ready) return std::nullopt;
     auto taken = next(queues_[index]);
     if (!taken) {
         fail();
@@ -491,20 +499,20 @@ std::optional<Chain> Mmio::take(std::uint32_t index) {
 void Mmio::finish(std::uint32_t index, const Chain& chain, std::uint32_t written) {
     if (!current(index, chain)) return;
     auto& queue = queues_[index];
-    const auto used = memory_.at(queue.used, 4ull + 8ull * queue.size);
-    const auto available = memory_.at(queue.available, 4);
+    using layout::Used;
+    const auto used = memory_.at(queue.used, layout::used_bytes(queue.size));
+    const auto available = memory_.at(queue.available, sizeof(layout::Available));
     if (!used || !available) return fail();
-    const auto element = used->subspan(4 + 8 * (queue.returned % queue.size), 8);
-    put(element.first(4), chain.head);
-    put(element.last(4), written);
-    shared_word(used->subspan(2, 2)).store(++queue.returned, std::memory_order_release);
+    const Used::Element element{chain.head, written};
+    std::ranges::copy(std::as_bytes(std::span(&element, 1)), used->begin() + static_cast<std::ptrdiff_t>(sizeof(Used) + sizeof(Used::Element) * (queue.returned % queue.size)));
+    shared_word(used->subspan(kIndex, 2)).store(++queue.returned, std::memory_order_release);
     std::atomic_thread_fence(std::memory_order_seq_cst);
-    if (!(number(available->first(2)) & 1)) raise(1);    // unless the guest is looking by itself
+    if (!(number(available->first(2)) & layout::Available::quiet)) raise(layout::why::used);    // unless the guest is looking by itself
 }
 
 // ── console ─────────────────────────────────────────────────────────
 
-Console::Console(Output output) : Mmio("console", 3, 2, 0), output_(std::move(output)) {}
+Console::Console(Output output) : Mmio("console", layout::device::console, 2, 0), output_(std::move(output)) {}
 
 std::size_t Console::input(std::span<const std::byte> bytes) {
     const std::scoped_lock held{guard_};
@@ -529,7 +537,7 @@ void Console::serve(std::uint32_t queue) {
 
 // ── random ──────────────────────────────────────────────────────────
 
-Random::Random(Fill fill) : Mmio("random", 4, 1, 0), fill_(std::move(fill)) {}
+Random::Random(Fill fill) : Mmio("random", layout::device::entropy, 1, 0), fill_(std::move(fill)) {}
 
 void Random::serve(std::uint32_t queue) {
     for (std::uint32_t served = 0; served < kQueueSize; ++served) {
@@ -549,15 +557,13 @@ void Random::serve(std::uint32_t queue) {
 // ── control ─────────────────────────────────────────────────────────
 
 namespace {
-// The console's control messages (virtio 1.2 §5.3.6).
-constexpr std::uint16_t kDeviceReady = 0, kPortAdd = 1, kPortReady = 3, kPortOpen = 6, kPortName = 7;
-constexpr std::uint32_t kReceive = 0, kTransmit = 1, kControlReceive = 2, kControlTransmit = 3;
+namespace event = layout::console::event;
+constexpr std::uint32_t kReceive = layout::console::kReceives, kTransmit = layout::console::kSends, kControlReceive = layout::console::kHears, kControlTransmit = layout::console::kTells;
 }
 
 Control::Control(std::string port, Console::Output output)
-    : Mmio("control", 3, 4, kMultiport), port_(std::move(port)), output_(std::move(output)) {
-    config_.resize(8);
-    config_[4] = std::byte{1};    // one port
+    : Mmio("control", layout::device::console, 4, layout::console::feature::ports), port_(std::move(port)), output_(std::move(output)) {
+    config_ = bytes_of(layout::console::Config{.columns = 0, .rows = 0, .ports = 1, .emergency = 0});
 }
 
 std::size_t Control::input(std::span<const std::byte> bytes) {
@@ -572,30 +578,27 @@ void Control::reset() {
     messages_.clear();
 }
 
-void Control::tell(std::uint16_t event, std::uint16_t value, std::string_view name) {
-    std::vector<std::byte> message(8);
-    put(std::span(message).subspan(4, 2), event);
-    put(std::span(message).subspan(6, 2), value);
+void Control::tell(std::uint16_t what, std::uint16_t value, std::string_view name) {
+    auto message = bytes_of(layout::console::Control{.port = 0, .event = what, .value = value});
     for (const char c : name) message.push_back(static_cast<std::byte>(c));
     if (messages_.size() < 16) messages_.push_back(std::move(message));    // a guest that asks and never listens
 }
 
 void Control::hear(std::span<const std::byte> message) {
-    if (message.size() < 8) return;
-    const auto port = number(message.first(4));
-    const auto event = static_cast<std::uint16_t>(number(message.subspan(4, 2)));
-    const auto value = static_cast<std::uint16_t>(number(message.subspan(6, 2)));
+    using Said = layout::console::Control;
+    if (message.size() < sizeof(Said)) return;
+    const auto [port, what, value] = copied<Said>(message);
     // What is said of the device itself names no port: a Linux says 0xffffffff there.
-    if (event == kDeviceReady) {
-        if (value) tell(kPortAdd, 1);
+    if (what == event::device_ready) {
+        if (value) tell(event::port_added, 1);
         return;
     }
     if (port != 0) return;    // there is one
-    if (event == kPortReady && value) {
-        tell(kPortName, 1, port_);
-        tell(kPortOpen, 1);
+    if (what == event::port_ready && value) {
+        tell(event::named, 1, port_);
+        tell(event::opened, 1);
     }
-    if (event == kPortOpen) open_ = value != 0;
+    if (what == event::opened) open_ = value != 0;
 }
 
 void Control::flush() {
@@ -619,7 +622,7 @@ void Control::serve(std::uint32_t queue) {
         if (queue == kTransmit)
             for (const auto part : chain->readable) output_(part);
         if (queue == kControlTransmit) {
-            std::array<std::byte, 8> message{};
+            std::array<std::byte, sizeof(layout::console::Control)> message{};
             std::size_t have = 0;
             for (const auto part : chain->readable) {
                 const auto n = std::min(part.size(), message.size() - have);
@@ -785,10 +788,10 @@ public:
     std::vector<std::byte> asked, reply;
 };
 
-Share::Share(std::string_view tag, machine::Submit submit) : Submitting("share", 26, 2, 0), submit_(std::move(submit)) {
-    config_.resize(40);
-    for (std::size_t i = 0; i < std::min<std::size_t>(tag.size(), 36); ++i) config_[i] = static_cast<std::byte>(tag[i]);
-    config_[36] = std::byte{1};    // one queue of requests, beside the one for urgent ones
+Share::Share(std::string_view tag, machine::Submit submit) : Submitting("share", layout::device::files, 2, 0), submit_(std::move(submit)) {
+    layout::files::Config is{.tag = {}, .queues = 1};    // one of requests, beside the one for urgent ones
+    std::ranges::copy(tag.substr(0, sizeof is.tag), is.tag);
+    config_ = bytes_of(is);
 }
 
 std::shared_ptr<Share::Request> Share::prepare(std::uint32_t, const Chain& chain) {

@@ -32,12 +32,13 @@ mcpplibs.openkal-windows = "0.24.14"
 [target.'cfg(any(windows, all(linux, not(arch = "aarch64"))))'.dependencies]
 compat.vulkan         = "1.4.357.3"
 compat.vulkan-headers = "1.4.357.0"
+# NVIDIA's encoder, whose library is the driver's and loaded while this runs.
+compat.nv-codec-headers = "12.1.14.1"
 
 [build]
 sources = ["src/units.cppm", "src/system.cppm", "src/native/program.cpp"]
 [target.'cfg(any(windows, all(linux, not(arch = "aarch64"))))'.build]
 sources = ["src/vulkan/*.cppm", "src/vulkan/*.cpp", "src/nvidia/*.cppm", "src/nvidia/*.cpp", "src/native/khronos.cpp"]
-cxxflags = ["-I/tmp/lk-doc/dl/nvh/include"]
 [target.macos.build]
 sources = ["src/native/videotoolbox.cpp"]
 ldflags = ["-Wl,-framework,VideoToolbox", "-Wl,-framework,CoreMedia", "-Wl,-framework,CoreVideo", "-Wl,-framework,CoreFoundation"]

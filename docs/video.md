@@ -1,0 +1,64 @@
+# Video to another computer
+
+A display that is lent to another computer shows there what a program draws here (`openhal.far`). What changes little is sent as it
+is, whole and without a loss. What changes as a whole again and again, as a film or a game does, goes as video. This page states when
+that is, who encodes and decodes it, and how long a picture takes.
+
+```text
+ program ─ picture ─ openhal.far.displays ─ film? ─ no ── what is other than before ──────┐
+                                │ yes                                                    │ stream
+                                └─ openhal-codec, encodes ── bits ───────────────────────┤
+                                                                                         ▼
+ screen ─ openhal-display ─ openhal.far.lends ── whole part, or bits ─ openhal-codec, decodes
+```
+
+## When a part is a film
+
+- The same place changed again and again at a length worth it: three pictures of 96 KiB and more within 0.7 seconds, or two of 1 MiB within
+  three. And both sides have a codec for one form and that size. Where there is no hardware, VP9 by a program does it at the sizes it
+  is quick enough for.
+- The picture before the first of the film has arrived: what is sent raw may be four megabytes, and a film behind it would wait.
+- One picture in sixty is compared, one row in sixteen, to see whether it still is a film. Afterwards the place is sent once more, whole and
+  without a loss, as it is where nothing changed for 0.15 seconds.
+
+## Pictures a second
+
+- **The program has one beat**, that of the display it draws upon, however long the encoder takes. It is told that a picture is shown
+  once the encoder looks at the one before no more, so the next comes to the encoder while the one before is still in it.
+- A picture the network or the other side has no room for is left out. A program that draws after that one is not kept waiting.
+
+## Bits a second
+
+- As many as arrive without waiting. How long the quickest of a few late pictures was under way, held against the quickest of the last
+  two seconds, says whether they wait for each other; the time a decoder takes is in both and does not count.
+- They grow quickly to where it was too much the last time and slowly from there, and are lowered to what did arrive.
+- A picture that was lost or left out is told to the encoder, whose next one refers to none that the other side does not have.
+
+## How long a picture takes
+
+Measured from the end of drawing until it is shown, 3840 by 2160 at 120 a second, 500 pictures, both ends on one computer with a
+network between them of a given width and length (2027-01):
+
+| Encodes and decodes | Network | Pictures a second | Half of them within | 99 of 100 within |
+|---|---|---|---|---|
+| GeForce RTX 4080, H.265 | 1 Gbit/s, 0.5 ms | 120 | 13.9 ms | 26.4 ms |
+| the same | 50 Mbit/s, 30 ms | 120 | 36.2 ms | 45.9 ms |
+| Apple M1 Pro, H.265 | 1 Gbit/s, 0.5 ms | 89 | 46.0 ms | 56.2 ms |
+| the same | 50 Mbit/s, 30 ms | 86 | 62.1 ms | 87.2 ms |
+
+The M1 Pro's encoder alone makes 89 such pictures a second, which is the limit there. Cards other than NVIDIA's and Windows have not been
+measured.
+
+## The hardware
+
+- **NVIDIA**: encoded by the driver's own interface, which reads the picture where it lies in the program's memory; decoded by Vulkan. By
+  Vulkan the same encoder takes three times as long for a picture of 3840 by 2160.
+- **Others, Linux and Windows**: both by Vulkan's video extensions, H.265.
+- **macOS**: VideoToolbox. An encoder that is told a quality ignores every limit of bits, so with a limit it is told an average, a most in
+  a tenth of a second, and the coarsest picture it may make. Its low-latency way makes half as many pictures of this size and is not used.
+
+## What is not trusted
+
+Bits come from another computer. They are copied before they are read; what a decoder by hardware needs to know of a sequence is read
+here, and a number out of its range ends the sequence with a reason. A driver that fails all the same takes `openhal-codec` with it,
+which serves one program: the film goes on as whole pictures.

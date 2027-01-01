@@ -12,6 +12,7 @@ kind = "lib"
 
 [dependencies]
 openlifa.openhal = { path = "/tmp/lk-doc/rel/s2/openhal" }
+openhal.virtio-layout = { path = "../virtio-layout" }
 
 [build]
 sources = ["src/*.cppm"]

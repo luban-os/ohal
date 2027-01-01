@@ -20,20 +20,20 @@ auto gpus = here.list(openhal::Kind::Gpu);      // or why they could not be read
 | [`host`](modules/host) | this system's devices by kind |
 | [`display`](modules/display), [`audio`](modules/audio), [`gpu`](modules/gpu) | displays and input, sound, graphics cards for programs that reach none; `openhal-display`, `openhal-audio`, `openhal-gpu` give them |
 | [`terminal`](modules/terminal) | terminals that are left and joined again, also as a program on openbus |
+| [`far`](modules/far), [`codec`](modules/codec), [`codec-hardware`](modules/codec-hardware) | displays, input and sound of another computer over a stream; video, and `openhal-codec`, which gives this system's hardware for it |
 | [`client`](modules/client), [`link`](modules/link) | a program's side of those providers; the connection between the two |
 | [`cpu`](modules/cpu) | the processors of a machine, and `openhal-cpu`, which gives them: KVM, the Windows Hypervisor Platform or Hypervisor.framework |
-| [`virtio`](modules/virtio) | a machine's devices as virtio over mmio: console, control channel, shared directory, disk, network card, input, display, graphics card, sound |
+| [`virtio`](modules/virtio), [`virtio-layout`](modules/virtio-layout) | a machine's devices as virtio over mmio: console, control channel, shared directory, disk, network card, input, display, graphics card, sound; what both sides have of it in memory |
 | [`disk`](modules/disk), [`net`](modules/net) | a machine's disk in a file, raw or qcow2, upon others; a network for a guest without a right on the host |
 
 ## What it is not
 
 - Not the standard: what an interface means is said in openhal, whose checks these pass.
 - Not a machine: mvm puts processors, memory and devices together.
-- Not an emulator of processors: a provider needs the hypervisor of its system.
 
 ## Documents
 
-[Architecture](docs/architecture.md) | [displays and sound](docs/displays-and-sound.md) | [graphics cards](docs/graphics.md) |
+[Architecture](docs/architecture.md) | [displays and sound](docs/displays-and-sound.md) | [video](docs/video.md) | [graphics cards](docs/graphics.md) |
 [terminals](docs/terminal.md) | [a machine's devices](docs/devices.md) | [disks](docs/disk-format.md) | [the network](docs/net.md) |
 [processors](docs/processors.md)
 
