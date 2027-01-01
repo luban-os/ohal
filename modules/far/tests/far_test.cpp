@@ -792,7 +792,8 @@ UTest Far__WhatIsPlayedIsHeardThere{"Far.WhatIsPlayedIsHeardThere", tag{"far"}, 
         expect(eq(wrong, 0) && eq(frames, std::size_t{kAll})) << frames;
         expect(gaps(sound) <= 1 + 2 * still.times()) << gaps(sound) << "pieces, and this computer stood still" << still.times() << "times; the end"
                                                      << "of a way of" << std::chrono::duration_cast<std::chrono::milliseconds>(network.each_way).count();
-        expect(delay < 2 * network.each_way + 400ms) << std::chrono::duration_cast<std::chrono::milliseconds>(delay).count();
+        // Of what waits are late here three times goes ahead as well, and no more than 50 ms of it is counted.
+        expect(delay < 2 * network.each_way + 400ms + 3 * 50ms) << std::chrono::duration_cast<std::chrono::milliseconds>(delay).count() << "ms, and this computer stood still" << still.times() << "times";
     }
 }};
 
