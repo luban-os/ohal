@@ -63,6 +63,18 @@ known to 2 ms):
 
 As they are, without video, 3 to 9 of these arrived in a second. The slowest hundredth is the Wi-Fi's: an answer of the router itself took up to 160 ms.
 
+The same two with hardware at both, a GeForce RTX 4080 that encodes and the M1 Pro that decodes, H.265, on a day when the Wi-Fi carried 9 Mbit/s:
+
+| Picture | Drawn a second | There a second | Quickest | Half of them within | 99 of 100 within |
+|---|---|---|---|---|---|
+| 1280 by 720 | 60 | 41 to 43 | 13 ms | 30 to 33 ms | 155 to 166 ms |
+| 1920 by 1080 | 46 to 54 | 35 to 41 | 14 ms | 40 to 67 ms | 168 to 336 ms |
+| 2560 by 1600 | 55 | 41 | | 48 ms | 190 ms |
+| 3840 by 2160 | 47 to 49 | 36 to 37 | 21 ms | 52 to 58 ms | 246 to 419 ms |
+
+The network is the limit here and not the size of the picture. Messages of 16 KB by themselves, 60 a second, were half of them 45 ms later than the
+quickest and one in a hundred 228 ms; messages of 1500 bytes paused for up to 190 ms.
+
 ## The hardware
 
 - **NVIDIA**: encoded by the driver's own interface, which reads the picture where it lies in the program's memory; decoded by Vulkan. By
