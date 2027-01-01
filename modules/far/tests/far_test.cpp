@@ -578,6 +578,24 @@ int gaps(std::span<const std::byte> sound) {
     return n;
 }
 
+// How often this computer let a thread that was due wait for longer than sound is sent ahead to begin with: a shared one does, and then nothing that
+// runs here keeps a beat.
+class Stands_still {
+public:
+    Stands_still() : looks_{[this](const std::stop_token& stop) {
+        for (auto last = std::chrono::steady_clock::now(); !stop.stop_requested();) {
+            std::this_thread::sleep_for(5ms);
+            const auto now = std::chrono::steady_clock::now();
+            if (now - std::exchange(last, now) > 25ms) ++times_;
+        }
+    }} {}
+    int times() const { return times_; }
+
+private:
+    std::atomic<int> times_{0};
+    std::jthread     looks_;
+};
+
 }  // namespace
 
 UTest Far__SoundOfAnotherComputerIsSound{"Far.SoundOfAnotherComputerIsSound", tag{"far"}, clause{"HAL-FAR"}, [] {
@@ -601,6 +619,7 @@ UTest Far__WhatIsPlayedIsHeardThere{"Far.WhatIsPlayedIsHeardThere", tag{"far"}, 
         auto stream = (*met)->stream({.format = {.rate = 48000, .channels = 2}, .frames = 4096});
         expect(fatal(stream.has_value()));
         constexpr std::uint32_t kAll = 48000 * 2;
+        const Stands_still      still;
         std::uint32_t           put = (*stream)->put(counted(4096, 0));
         (*stream)->start();
         for (const auto until = std::chrono::steady_clock::now() + 20s; put < kAll && std::chrono::steady_clock::now() < until;) {
@@ -614,7 +633,8 @@ UTest Far__WhatIsPlayedIsHeardThere{"Far.WhatIsPlayedIsHeardThere", tag{"far"}, 
         const auto [sound, format] = room.there.played();
         const auto [wrong, frames] = breaks(sound);
         expect(eq(wrong, 0) && eq(frames, std::size_t{kAll})) << frames;
-        expect(gaps(sound) <= 1) << gaps(sound) << "of a way of" << std::chrono::duration_cast<std::chrono::milliseconds>(network.each_way).count();
+        expect(gaps(sound) <= 1 + 2 * still.times()) << gaps(sound) << "pieces, and this computer stood still" << still.times() << "times; the end"
+                                                     << "of a way of" << std::chrono::duration_cast<std::chrono::milliseconds>(network.each_way).count();
         expect(delay < 2 * network.each_way + 400ms) << std::chrono::duration_cast<std::chrono::milliseconds>(delay).count();
     }
 }};
