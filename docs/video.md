@@ -51,6 +51,18 @@ network between them of a given width and length (2027-01):
 The M1 Pro's encoder alone makes 89 such pictures a second, which is the limit there. Cards other than NVIDIA's and Windows have not been
 measured.
 
+Between two computers, a Linux without hardware that encodes (an i9-13900K, VP9 by a program) and a MacBook with an M1 Pro, over a 2.4 GHz
+Wi-Fi that carried 14 Mbit/s; the whole picture changes, the display has 60 a second, and the Mac wrote down when each picture was there (the clocks are
+known to 2 ms):
+
+| Picture | Drawn a second | There a second | Half of them within | 99 of 100 within |
+|---|---|---|---|---|
+| 1280 by 720 | 60 | 44 | 32 ms | 384 ms |
+| 1920 by 1080 | 57 to 60 | 43 to 45 | 43 to 72 ms | 183 to 214 ms |
+| 2560 by 1600 | 49 | 43 | 96 ms | 254 ms |
+
+As they are, without video, 3 to 9 of these arrived in a second. The slowest hundredth is the Wi-Fi's: an answer of the router itself took up to 160 ms.
+
 ## The hardware
 
 - **NVIDIA**: encoded by the driver's own interface, which reads the picture where it lies in the program's memory; decoded by Vulkan. By
