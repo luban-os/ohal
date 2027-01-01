@@ -735,15 +735,15 @@ int gaps(std::span<const std::byte> sound) {
     return n;
 }
 
-// How often this computer let a thread that was due wait for longer than sound is sent ahead to begin with: a shared one does, and then nothing that
-// runs here keeps a beat.
+// How often this computer let threads that were due wait for longer than sound is sent ahead to begin with: a shared one does, and then nothing that
+// runs here keeps a beat. What is played passes through four that wait, one after the other, and so does this.
 class Stands_still {
 public:
     Stands_still() : looks_{[this](const std::stop_token& stop) {
         for (auto last = std::chrono::steady_clock::now(); !stop.stop_requested();) {
-            std::this_thread::sleep_for(5ms);
+            for (int i = 0; i < 4; ++i) std::this_thread::sleep_for(5ms);
             const auto now = std::chrono::steady_clock::now();
-            if (now - std::exchange(last, now) > 25ms) ++times_;
+            if (now - std::exchange(last, now) > 20ms + 25ms) ++times_;
         }
     }} {}
     int times() const { return times_; }

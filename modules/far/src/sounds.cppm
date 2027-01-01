@@ -38,11 +38,26 @@ struct One {
     std::uint32_t             frames { 0 };             // the room of the ring there
     bool                      begun { false };          // it was answered, and runs
     std::uint64_t             asked { 0 };              // when it was opened
-    std::uint64_t             ahead { kAhead };         // nanoseconds of sound that are under way or wait there
+    std::uint64_t             ahead { kAhead };         // nanoseconds of sound that are under way or wait there, beside what the waits are late
     std::uint32_t             sent { 0 };               // of an output: to where it was sent; of an input: to where it has come
     a::Heard                  heard;                    // as it was told last, and when
     std::uint64_t             heard_at { 0 }, told { 0 };
     std::uint64_t             settles { 0 };            // until then what is lacked there is no sign that more is to be sent ahead
+};
+
+// How much later than it is asked to a wait ends here, in nanoseconds: on Windows by up to a sixty-fourth of a second, anywhere by more where others
+// work. There is one in the program, one here and one there, so that sound goes ahead by three of them. It is the most of the last seconds.
+class Late {
+public:
+    void was(std::uint64_t until, std::uint64_t ended) {
+        if (ended - began_ > kWhile) before_ = std::exchange(most_, 0), began_ = ended;
+        if (ended > until) most_ = std::max(most_, std::min<std::uint64_t>(ended - until, 50'000'000));
+    }
+    std::uint64_t most() const { return std::max(before_, most_); }
+
+private:
+    static constexpr std::uint64_t kWhile = 5 * kSecond;
+    std::uint64_t most_ { 0 }, before_ { 0 }, began_ { 0 };
 };
 
 class Near final : public a::Backend {
@@ -104,11 +119,10 @@ private:
     }
 
     void run(const std::stop_token& stop) {
-        // How much later than it is asked to a wait ends here: on Windows by up to a sixty-fourth of a second, and there is one in the program, one here and one there.
         for (int i = 0; i < 3; ++i) {
-            const auto from = now();
+            const auto until = now() + 1'000'000;
             std::this_thread::sleep_for(std::chrono::milliseconds{1});
-            late_ = std::max(late_, std::min<std::uint64_t>(now() - from - 1'000'000, 20'000'000));
+            late_.was(until, now());
         }
         while (!stop.stop_requested()) {
             std::vector<std::pair<std::uint32_t, std::shared_ptr<One>>> all;
@@ -117,7 +131,9 @@ private:
                 if (over_) return;
                 all.assign_range(all_);
             }
-            bell_.wait(all.empty() ? std::optional<std::uint64_t>{} : std::optional{now() + kTick});
+            const auto until = now() + kTick;
+            bell_.wait(all.empty() ? std::optional<std::uint64_t>{} : std::optional{until});
+            if (!all.empty()) late_.was(until, now());
             while (auto carried = line_->next())
                 if (const auto message = a::decode(carried->message)) std::visit([&](const auto& m) { hear(m, carried->content); }, *message);
                 else return ends(message.error());
@@ -141,7 +157,7 @@ private:
         const auto in_frames = [&](std::uint64_t ns) { return static_cast<std::uint32_t>(ns * s.format.rate / kSecond); };
         // The ring there has room for that much, whatever it plays meanwhile.
         const auto room = s.frames - std::min(s.sent - s.heard.position, s.frames);
-        const auto lies = s.sent - by_now(s, at), ahead = in_frames(s.ahead);
+        const auto lies = s.sent - by_now(s, at), ahead = in_frames(s.ahead + 3 * late_.most());
         // It is drawn from the program in pieces, so that one that writes as there is room keeps up where much is to be sent ahead.
         for (auto wants = std::min({ahead > lies ? ahead - lies : 0u, room, in_frames(4 * kTick)}); wants != 0;) {
             const auto n = std::min(wants, in_frames(kTick));
@@ -184,7 +200,7 @@ private:
         const std::lock_guard calls{s->mutex};
         const auto at = now();
         if (s->direction == a::Direction::input) return void(s->heard = h);
-        if (s->heard_at == 0) s->ahead = kAhead + 3 * late_ + (at - s->asked);    // the first is the answer to `open`, which took so long
+        if (s->heard_at == 0) s->ahead = kAhead + (at - s->asked);    // the first is the answer to `open`, which took so long
         else if (h.lacked != s->heard.lacked && at > s->settles) s->ahead = std::min(s->ahead + s->ahead / 2, kMostAhead), s->settles = at + 2 * s->ahead;
         if (h.position - s->heard.position <= s->sent - s->heard.position) s->heard = h, s->heard_at = at;
     }
@@ -228,7 +244,7 @@ private:
     std::uint32_t                                 next_ { 1 };
     bool                                          over_ { false };
     std::string                                   why_;
-    std::uint64_t                                 late_ { 0 };    // nanoseconds; of the thread below
+    Late                                          late_;      // of the thread below
     std::unique_ptr<Line>                         line_;
     std::jthread                                  moves_;     // last: it is gone before the rest
 };

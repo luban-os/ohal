@@ -14,8 +14,8 @@ public:
     const std::vector<std::string>& parts() const { return hello_.parts; }
     bool does(std::string_view part) const { return std::ranges::contains(hello_.parts, part); }
     // The provider is gone, and all it said was heard; or was said, whether anybody heard it or not.
-    bool over() const { return inbox_->over(); }
-    bool ended() const { return inbox_->ended(); }
+    bool over() const { return inbox_ && inbox_->over(); }
+    bool ended() const { return inbox_ && inbox_->ended(); }
     // Ends the conversation: whoever waits is let go.
     void end() { provider_.end->shut(); }
     // False when the provider is gone. The handles stay the caller's.
@@ -23,13 +23,13 @@ public:
 
 protected:
     // `woken` is called, on a thread of its own, when something has come; `seen`, on that thread too, is given it before it is heard.
-    // Both may be called before the constructor of what is made of this has begun.
+    // Neither is called before `meet`: what is made of this is whole by then, and both may use all of it.
     User(link::Provider provider, std::function<void()> woken, std::function<void(const link::Received&)> seen = {})
-        : provider_{std::move(provider)}, inbox_{std::in_place, provider_.end, std::move(woken), std::move(seen)} {}
+        : provider_{std::move(provider)}, woken_{std::move(woken)}, seen_{std::move(seen)} {}
     ~User() = default;
     // Nothing is heard after this, and `woken` is not called: for one whose `woken` is its own.
     void leave() { inbox_.reset(); }
-    // The hello, or why there is none; before anything else is heard.
+    // Begins to hear. The hello, or why there is none; before anything else is heard.
     std::expected<void, std::string> meet();
     std::optional<link::Received> heard(std::chrono::nanoseconds most) { return inbox_->wait(most); }
 
@@ -38,6 +38,8 @@ private:
     link::Provider             provider_;
     provider::Hello            hello_;
     std::atomic<std::uint32_t> next_ { 1 };
+    std::function<void()>      woken_;
+    std::function<void(const link::Received&)> seen_;
     std::optional<link::Inbox> inbox_;
 };
 
@@ -68,6 +70,7 @@ module :private;
 namespace openhal::client {
 
 std::expected<void, std::string> User::meet() {
+    inbox_.emplace(provider_.end, std::move(woken_), std::move(seen_));
     const auto received = inbox_->wait(std::chrono::seconds{20});
     if (!received) return std::unexpected("the provider says nothing");
     const auto first = wire::decode<provider::Common>(received->bytes);
