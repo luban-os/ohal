@@ -201,7 +201,7 @@ private:
     kal_conn   at_;
     kal_stream stream_;
 };
-// `192.168.1.5:47812`, or a port alone: at every address of this computer.
+// `192.0.2.5:47812`, or a port alone: at every address of this computer.
 std::optional<kal_endpoint> place_of(std::string_view text) {
     kal_endpoint out{};
     std::vector<unsigned> numbers;

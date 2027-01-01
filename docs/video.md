@@ -40,7 +40,7 @@ From the end of drawing until the picture is seen, 3840 by 2160, H.265 by a GeFo
 | 1 Gbit/s, 0.5 ms | 0.17 to 0.20 s | 0.15 s |
 | 50 Mbit/s, 30 ms | 0.90 s | 0.18 to 0.20 s |
 | 22 Mbit/s, which stands still four times a second | 1.8 s | 0.20 s |
-| a Linux and a MacBook over the Wi-Fi below | 1.6 to 2.8 s, and up to 5.4 s | 0.33 to 0.50 s |
+| two computers over the Wi-Fi below | 1.6 to 3.6 s, and once 5.4 s | 0.29 to 0.50 s |
 
 ## Pictures a second
 
@@ -94,20 +94,21 @@ The same two with hardware at both, a GeForce RTX 4080 that encodes and the M1 P
 The network is the limit here and not the size of the picture. Messages of 16 KB by themselves, 60 a second, were half of them 45 ms later than the
 quickest and one in a hundred 228 ms; messages of 1500 bytes paused for up to 190 ms.
 
-Where that comes from was looked for with the same two at 120 pictures a second (2027-01-02), by `CodecHardware.AFilmBetweenTwoComputers`, which needs
-nothing but this repository and one TCP connection:
+Where that comes from was looked for with the same two, by `CodecHardware.AFilmBetweenTwoComputers`, which needs nothing but this repository and one
+TCP connection. Pictures of 3840 by 2160, by turns with the first as one whole and as above, four times at 60 a second and three at 120:
 
-| | |
-|---|---|
-| The router answers the Linux within | 3 ms, and 1 to 2 % later than 30 ms |
-| The router answers the Mac within | 7 ms, and 15 to 30 % later than 30 ms |
-| Nothing arrives for more than 60 ms | 3 to 4 times a second, a third of the time together |
-| 120 a second are drawn | 83 to 97 arrive, and 62 to 74 are seen, for those that arrive at once are one |
+| Display | The first picture | It is seen after | Drawn a second | Seen a second | Half of them within | 99 of 100 within |
+|---|---|---|---|---|---|---|
+| 60 a second | as one whole | 1.6 to 2.8 s | 51 to 58 | 33 to 36 | 43 to 52 ms | 219 to 312 ms |
+| | as above | 0.33 to 0.50 s | 49 to 58 | 31 to 36 | 43 to 58 ms | 227 to 264 ms |
+| 120 a second | as one whole | 2.0 to 3.6 s | 77 to 85 | 59 to 66 | 63 to 69 ms | 224 to 327 ms |
+| | as above | 0.29 to 0.42 s | 70 to 91 | 55 to 69 | 51 to 60 ms | 186 to 240 ms |
 
-The radio of the Mac leaves the network for a tenth of a second several times a second, and no program of this computer's changes that. More under way
-at a time had 120 drawn and 86 seen, each 25 ms later: what was drawn while nothing arrives is old when it is there. Datagrams of the same size at the
-same beat, without an answer, arrived 102 to 114 a second and as late; with a sixth or a third more of them to repair from it was the same, for
-what is lost there is lost for a tenth of a second together.
+Three to four times a second nothing arrives for more than 60 ms, a third of the time together, and of what arrives at once only the last is seen.
+The pauses are one computer's: an echo on the same Wi-Fi came later than 30 ms to it in 15 to 30 % and to the other in 1 to 2 %. No program of the
+other computer changes that. More under way at a time had 120 drawn and 86 seen, each 25 ms later: what was drawn while nothing arrives is old when it
+is there. Datagrams of the same size at the same beat, without an answer, arrived 102 to 114 a second and as late; with a sixth or a third more of
+them to repair from it was the same, for what is lost there is lost for a tenth of a second together.
 
 ## The hardware
 
