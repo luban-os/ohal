@@ -99,6 +99,7 @@ public:
     // The next one in their order, once it is there. The error says why it is none.
     std::optional<std::expected<std::shared_ptr<Seen>, std::string>> next();
     const client::Coder& coder() const { return *coder_; }
+    bool closed() const { return coder_->closed().has_value(); }
 
 private:
     explicit Comes(std::shared_ptr<client::Coder> coder) : coder_{std::move(coder)} {}

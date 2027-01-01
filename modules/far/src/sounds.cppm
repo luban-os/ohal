@@ -104,6 +104,12 @@ private:
     }
 
     void run(const std::stop_token& stop) {
+        // How much later than it is asked to a wait ends here: on Windows by up to a sixty-fourth of a second, and there is one in the program, one here and one there.
+        for (int i = 0; i < 3; ++i) {
+            const auto from = now();
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+            late_ = std::max(late_, std::min<std::uint64_t>(now() - from - 1'000'000, 20'000'000));
+        }
         while (!stop.stop_requested()) {
             std::vector<std::pair<std::uint32_t, std::shared_ptr<One>>> all;
             {
@@ -178,7 +184,7 @@ private:
         const std::lock_guard calls{s->mutex};
         const auto at = now();
         if (s->direction == a::Direction::input) return void(s->heard = h);
-        if (s->heard_at == 0) s->ahead = kAhead + (at - s->asked);    // the first is the answer to `open`, which took so long
+        if (s->heard_at == 0) s->ahead = kAhead + 3 * late_ + (at - s->asked);    // the first is the answer to `open`, which took so long
         else if (h.lacked != s->heard.lacked && at > s->settles) s->ahead = std::min(s->ahead + s->ahead / 2, kMostAhead), s->settles = at + 2 * s->ahead;
         if (h.position - s->heard.position <= s->sent - s->heard.position) s->heard = h, s->heard_at = at;
     }
@@ -222,6 +228,7 @@ private:
     std::uint32_t                                 next_ { 1 };
     bool                                          over_ { false };
     std::string                                   why_;
+    std::uint64_t                                 late_ { 0 };    // nanoseconds; of the thread below
     std::unique_ptr<Line>                         line_;
     std::jthread                                  moves_;     // last: it is gone before the rest
 };

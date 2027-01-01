@@ -117,6 +117,73 @@ private:
     bool                next_whole_ { true };
 };
 
+// What libvpx makes room for first is the size a picture says it has, and that is whatever its sender wrote. So each picture within some bytes is looked at
+// before (VP9 bitstream specification, 6.2): one that says another size than this, and does not take that of one before it, is none.
+class Bits {
+public:
+    explicit Bits(std::span<const std::byte> of) : of_{of} {}
+    std::uint32_t take(int count) {
+        std::uint32_t out = 0;
+        for (; count > 0; --count, ++at_) out = out << 1 | (at_ / 8 < of_.size() ? std::to_integer<std::uint32_t>(of_[at_ / 8]) >> (7 - at_ % 8) & 1 : 0);
+        return out;
+    }
+
+private:
+    std::span<const std::byte> of_;
+    std::size_t                at_ { 0 };
+};
+bool has_size(std::span<const std::byte> picture, std::uint32_t width, std::uint32_t height) {
+    Bits bits{picture};
+    if (bits.take(2) != 2) return false;
+    const auto low = bits.take(1), profile = low | bits.take(1) << 1;
+    if (profile == 3) bits.take(1);
+    if (bits.take(1)) return true;    // one that was decoded before is shown
+    const bool refers = bits.take(1), shown = bits.take(1), resilient = bits.take(1);
+    const bool alone  = refers && !shown && bits.take(1);
+    if (refers && !resilient) bits.take(2);
+    if (!refers || alone) {
+        if (bits.take(24) != 0x498342) return false;
+        if (!refers || profile != 0) {
+            if (profile >= 2) bits.take(1);
+            const bool rgb = bits.take(3) == 7;
+            if (!rgb) bits.take(1);
+            if (profile % 2 == 1) bits.take(rgb ? 1 : 3);
+        }
+        if (alone) bits.take(8);
+    } else {
+        bits.take(8 + 3 * 4);
+        for (int i = 0; i < 3; ++i)
+            if (bits.take(1)) return true;
+    }
+    const auto w = bits.take(16) + 1, h = bits.take(16) + 1;
+    return w == width && h == height;
+}
+// The pictures within them, by the index at their end; where there is none they are one, and one is written, so that nothing after that one is read.
+std::optional<std::vector<std::byte>> looked_at(std::span<const std::byte> bytes, std::uint32_t width, std::uint32_t height) {
+    if (bytes.empty() || bytes.size() > std::numeric_limits<std::uint32_t>::max() - 6) return std::nullopt;
+    std::vector<std::byte> out{bytes.begin(), bytes.end()};
+    const auto last = std::to_integer<std::uint32_t>(bytes.back());
+    if ((last & 0xe0) != 0xc0) {
+        if (!has_size(bytes, width, height)) return std::nullopt;
+        constexpr std::byte kOne{0xd8};    // one picture, its size in four bytes
+        out.push_back(kOne);
+        for (int i = 0; i < 4; ++i) out.push_back(static_cast<std::byte>(bytes.size() >> (8 * i)));
+        out.push_back(kOne);
+        return out;
+    }
+    const std::size_t count = (last & 7) + 1, of = (last >> 3 & 3) + 1, index = 2 + count * of;
+    if (bytes.size() < index || bytes[bytes.size() - index] != bytes.back()) return std::nullopt;
+    auto       sizes = bytes.subspan(bytes.size() - index + 1);
+    auto       left  = bytes.first(bytes.size() - index);
+    for (std::size_t i = 0; i < count; ++i, sizes = sizes.subspan(of)) {
+        std::size_t size = 0;
+        for (std::size_t k = 0; k < of; ++k) size |= std::to_integer<std::size_t>(sizes[k]) << (8 * k);
+        if (size > left.size() || (size != 0 && !has_size(left.first(size), width, height))) return std::nullopt;
+        left = left.subspan(size);
+    }
+    return out;
+}
+
 class Decoder final : public InTurn {
 public:
     Decoder(const Open& as, Answers answers) : InTurn{std::move(answers)}, as_{as} {
@@ -142,7 +209,9 @@ private:
         if (broken_ && !out.whole) return out.reason = "a picture before it is missing", out;
         broken_ = true;
         if (out.whole && (about.w != as_.width || about.h != as_.height)) return out.reason = std::format("the picture is {} by {}", about.w, about.h), out;
-        if (vpx_codec_decode(&context_, bytes, size, nullptr, 0) != VPX_CODEC_OK) return out.reason = why(context_, "the picture is not one"), out;
+        const auto known = looked_at(picture.bytes, as_.width, as_.height);
+        if (!known) return out.reason = "a picture within it says another size, or is none", out;
+        if (vpx_codec_decode(&context_, reinterpret_cast<const std::uint8_t*>(known->data()), static_cast<unsigned>(known->size()), nullptr, 0) != VPX_CODEC_OK) return out.reason = why(context_, "the picture is not one"), out;
         vpx_codec_iter_t at = nullptr;
         const vpx_image_t* image = nullptr;
         while (const auto* next = vpx_codec_get_frame(&context_, &at)) image = next;

@@ -388,6 +388,47 @@ UTest Far__WhatIsNotLentIsNotThere{"Far.WhatIsNotLentIsNotThere", tag{"far"}, cl
     expect(screen.user->wait(300ms).transform([](const auto& m) { return !std::holds_alternative<input::Report>(m) && !std::holds_alternative<d::Offer>(m); }).value_or(true));
 }};
 
+// Gamepads alone are lent, or all but these: a keyboard and a gamepad are both input, and what each one is is said after it.
+UTest Far__GamepadsAreAPartOfTheirOwn{"Far.GamepadsAreAPartOfTheirOwn", tag{"far"}, clause{"HAL-FAR"}, [] {
+    for (const std::string part : {"gamepad", "input"}) {
+        auto ends = link::End::pair();
+        expect(fatal(ends.has_value()));
+        const auto says = [&](const d::Message& m) { ends->second->send(d::encode(m), {}); };
+        says(provider::Hello{.interfaces = {std::string(d::kInterface)}, .parts = {"input", "gamepad"}});
+        const auto [way, other] = between<Way>();
+        auto lent = lend_displays(other, {std::move(ends->first), nullptr}, {.at = "study", .parts = {part}});
+        expect(fatal(lent.has_value())) << (lent ? "" : lent.error());
+        std::jthread runs{[&] { (*lent)->run(); }};
+        constexpr std::uint32_t kKeys = 7, kPad = 8;
+        for (const auto& [n, kinds] : {std::pair{kKeys, input::kind::keyboard}, {kPad, input::kind::gamepad}}) {
+            says(provider::There{n, {.kind = Kind::Input, .id = std::format("{}", n), .name = "one"}});
+            says(input::Report{n, 1, {Event{ev::key, 1, 1}.packed()}});    // before it is known what it is
+            says(input::Capabilities{.device = n, .kinds = kinds});
+            says(input::Report{n, 2, {Event{ev::key, 2, 1}.packed()}});
+        }
+        says(provider::Gone{kKeys, "unplugged"}), says(provider::Gone{kPad, "unplugged"});
+        const auto                 is = part == "gamepad" ? kPad : kKeys;
+        stream::Reader             reader;
+        std::vector<std::byte>     piece(1 << 16);
+        std::vector<std::uint32_t> there, reports, gone;
+        for (bool over = false; !over;) {
+            const auto n = way->receive(piece);
+            if (!n) break;
+            reader.feed(std::span(piece).first(n));
+            for (auto one = reader.next(); one && *one; one = reader.next()) {
+                const auto m = d::decode((*one)->message);
+                expect(fatal(m.has_value()));
+                if (const auto* t = std::get_if<provider::There>(&*m)) there.push_back(t->number);
+                if (const auto* r = std::get_if<input::Report>(&*m)) reports.push_back(r->device), expect(eq(r->when, 2u));
+                if (const auto* g = std::get_if<provider::Gone>(&*m)) gone.push_back(g->number), over = true;
+            }
+        }
+        (*lent)->end();
+        expect(there == std::vector{is} && reports == std::vector{is} && gone == std::vector{is}) << part << there.size() << reports.size() << gone.size();
+        way->shut();
+    }
+}};
+
 // What is copied there is had here and the other way, and files that are dropped there come as files.
 UTest Far__WhatIsCopiedGoesAlong{"Far.WhatIsCopiedGoesAlong", tag{"far"}, clause{"HAL-FAR"}, [] {
     Study study{kWindows, kWindow};
@@ -476,6 +517,32 @@ UTest Far__NeitherSideIsBelieved{"Far.NeitherSideIsBelieved", tag{"far"}, clause
             if (std::holds_alternative<provider::Ended>(*m)) { ended = true; break; }
         expect(ended);
     }
+    // Files that nobody asked for are none.
+    {
+        const auto [way, other] = between<Way>();
+        const provider::Hello hello{.interfaces = {std::string(d::kInterface)}, .parts = {"display", "pick", "far"}};
+        other->send(*stream::pack({d::encode(hello), {}}));
+        auto near = displays(way);
+        expect(fatal(near.has_value()));
+        std::jthread serves;
+        auto user = client::Displays::at({provided(**near, serves, &d::serve), nullptr});
+        expect(fatal(user.has_value()));
+        const auto gives = [&](std::uint64_t n, std::string name) {
+            auto content = bytes(name.empty() ? "" : "what it holds");
+            other->send(*stream::pack({d::encode(d::File{n, name, content.size()}), content}));
+        };
+        gives(3, "unasked.txt"), gives(3, "");
+        (*user)->say(d::Pick{.number = 4, .display = 1, .what = d::What::files});
+        std::this_thread::sleep_for(200ms);    // the question is there before its answer
+        gives(4, "asked.txt"), gives(4, "");
+        std::vector<link::Held> handles;
+        while (const auto m = (*user)->wait(10s, &handles))
+            if (const auto* f = std::get_if<d::Files>(&*m)) {
+                expect(eq(f->number, 4u) && f->names == std::vector<std::string>{"asked.txt"} && handles.size() == 1);
+                break;
+            }
+        other->shut();
+    }
     // One that has nothing to lend says so, and one that is silent is not waited for longer than was said.
     {
         const auto [way, other] = between<Way>();
@@ -488,6 +555,68 @@ UTest Far__NeitherSideIsBelieved{"Far.NeitherSideIsBelieved", tag{"far"}, clause
         const auto [silent, nobody] = between<Way>();
         expect(displays(silent, 50ms).error().contains("says nothing"));
     }
+}};
+
+// What is there and was not offered is not had by asking for it, whatever its number.
+UTest Far__WhatWasNotOfferedIsNotHad{"Far.WhatWasNotOfferedIsNotHad", tag{"far"}, clause{"HAL-FAR"}, [] {
+    Study study{kWindows, {.at = "study", .parts = {"display", "drop"}, .window = "a", .width = 64, .height = 64}};
+    expect(fatal(study.user != nullptr)) << study.why;
+    study.there.copies("text/plain", bytes("private words"));
+    std::this_thread::sleep_for(100ms);
+    for (std::uint64_t n = 0; n < 6; ++n) {
+        study.user->say(d::Ask{n, "text/plain"});
+        const auto give = study.until<d::Give>([&](const d::Give& g) { return g.number == n; });
+        expect(give && !give->there) << n;
+    }
+}};
+
+// A film nobody there can decode is said to be lacking, each time; and what comes after it as pixels is seen.
+UTest Far__AFilmNobodyDecodesHoldsNothingUp{"Far.AFilmNobodyDecodesHoldsNothingUp", tag{"far"}, clause{"HAL-FAR"}, [] {
+    d::Headless  screen{kFixed};
+    std::jthread provides;
+    const auto [way, other] = between<Way>();
+    auto lent = lend_displays(other, {provided(screen, provides, &d::serve), nullptr}, {.at = "study"}, by_vp9);
+    expect(fatal(lent.has_value()));
+    std::jthread runs{[&] { (*lent)->run(); }};
+    std::atomic<std::uint32_t> id{0}, lacking{0};
+    std::atomic<bool>          reads{false};
+    std::jthread hears{[&, way = way] {
+        stream::Reader         reader;
+        std::vector<std::byte> piece(1 << 16);
+        while (const auto n = way->receive(piece)) {
+            reader.feed(std::span(piece).first(n));
+            for (auto one = reader.next(); one && *one; one = reader.next())
+                if (const auto m = d::decode((*one)->message)) {
+                    if (const auto* x = std::get_if<d::Display>(&*m)) id = x->display;
+                    if (std::holds_alternative<d::Decodes>(*m)) reads = true;
+                    if (std::holds_alternative<d::Lacking>(*m)) ++lacking;
+                }
+        }
+    }};
+    const auto until = [](auto is) {
+        for (int i = 0; i < 1000 && !is(); ++i) std::this_thread::sleep_for(10ms);
+        return is();
+    };
+    expect(fatal(until([&] { return id != 0 && reads; })));
+    const auto say = [&](const d::Message& m, std::vector<std::byte> content = {}) { way->send(*stream::pack({d::encode(m), std::move(content)})); };
+    std::uint64_t number = 0;
+    const auto frame = [&](std::uint32_t w, std::uint32_t h, std::uint8_t of) {
+        say(d::Frame{.display = id, .number = ++number, .memory = 1, .stride = w * 4, .width = w, .height = h}, std::vector<std::byte>(std::size_t{w} * h * 4, std::byte{of}));
+    };
+    say(d::Take{id});
+    // Wider than the program decodes; and bytes that are no picture of VP9, of a size it does.
+    for (const auto& [w, h] : {std::pair{8194u, 16u}, {320u, 200u}}) {
+        const auto was = lacking.load();
+        for (int i = 0; i < 12; ++i) {
+            say(d::Coded{.display = id, .sequence = 1, .form = "vp9", .whole = true, .width = w, .height = h, .bytes = 8}, std::vector<std::byte>(8, std::byte{1}));
+            frame(w, h, 0x22);
+        }
+        expect(until([&] { return lacking >= was + 12; })) << lacking - was;
+        frame(320, 200, 0x77);
+        expect(until([&] { const auto s = screen.sees(id); return s && s->width == 320 && (std::uint32_t(s->pixels[0]) & 0xffffff) == 0x777777; })) << "the display stands still";
+    }
+    (*lent)->end();
+    way->shut();
 }};
 
 namespace {

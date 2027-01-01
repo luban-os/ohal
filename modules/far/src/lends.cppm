@@ -126,6 +126,8 @@ std::optional<std::vector<std::byte>> read(link::Held held, std::optional<std::u
 }
 
 constexpr std::size_t   kFilms = 4;
+// Frames wait for their films to be decoded: so many at most, and so much in them. Who says more does not wait for `shown`, as one has to (§6.13).
+constexpr std::size_t   kWait = 128, kWaits = std::size_t{1} << 30;
 
 class Displays final : public Lends {
 public:
@@ -181,18 +183,20 @@ private:
     std::uint32_t there(std::uint32_t display) const { return window_ && display == kWindow ? kLent : display; }
     std::uint32_t here(std::uint32_t display) const { return window_ && display == kLent ? kWindow : display; }
 
-    // Who decodes one film, and its memory as the displays' provider knows it.
+    // Who decodes one film, nobody where that cannot be or has ended, and its memory as the displays' provider knows it.
     struct Decodes {
         std::shared_ptr<Comes>          by;
         std::shared_ptr<client::Memory> lies;
         std::string                     form;
         std::uint32_t                   width { 0 }, height { 0 };
+        bool                            did { false };    // it has decoded something
     };
     struct Part {
         d::Coded                 is;
         std::vector<std::byte>   bytes;
         bool                     given { false };
         std::shared_ptr<Decodes> by;
+        std::shared_ptr<Comes>   coder;
         std::optional<std::expected<std::shared_ptr<Comes::Seen>, std::string>> came;
     };
     struct Said {
@@ -209,11 +213,13 @@ private:
     struct One {
         std::optional<client::Pictures>  pictures;
         d::Mode                          mode;
-        std::vector<std::string>         reads;               // the forms that were said of it
+        std::vector<std::string>         reads;               // the forms that were said of it last
+        std::set<std::string>            read;                // and ever: what is on its way may be in one of these
         std::map<std::uint32_t, std::shared_ptr<Decodes>> films;    // by their sequences
         std::map<std::uint32_t, Film>    seen;                // what of the picture is theirs now
         std::vector<Part>                parts;               // said, and of the frame that comes, as `shifts`
         std::deque<Said>                 said;                // frames, until their films are decoded
+        std::size_t                      waits { 0 };         // bytes in them
         std::deque<std::shared_ptr<Comes::Seen>> screens;     // what is read by whoever shows, from the one that is seen now on
         Picture                          picture;             // as it was last said there
         std::vector<d::Shifted>          shifts;              // said, and of the frame that comes
@@ -232,16 +238,19 @@ private:
     using Handles = std::vector<link::Held>;
     void on(const provider::Ended& e, Handles&) { over(Ended::provider, e.reason); }
     void on(const There& t, Handles&) {
-        const bool display = t.device.kind == openhal::Kind::Display;
-        if (!states(display ? d::part::display : input::part::input) && !(t.device.kind == openhal::Kind::Input && states(input::part::gamepad))) return void(hidden_.insert(t.number));
-        auto device = named(t.device);
+        const bool display = t.device.kind == openhal::Kind::Display, keys = states(input::part::input), games = states(input::part::gamepad);
+        if (display ? !states(d::part::display) : !keys && !games) return void(hidden_.insert(t.number));
+        auto  device = named(t.device);
         if (window_ && display) device.name = lending_.window;
-        say(There{there(t.number), std::move(device)});
+        There is{there(t.number), std::move(device)};
+        // Where one of the two is lent, its capabilities say which this is; they follow.
+        if (!display && keys != games) return void(unknown_.insert_or_assign(t.number, std::move(is)));
+        say(is);
     }
     void on(const Gone& g, Handles&) {
         if (window_ && g.number == kWindow) return over(Ended::person, "the window was closed there");
         all_.erase(g.number);
-        if (hidden_.erase(g.number) == 0) say(g);
+        if (hidden_.erase(g.number) + unknown_.erase(g.number) == 0) say(g);
     }
     void on(const d::Display& is, Handles&) {
         if (hidden_.contains(is.display)) return;
@@ -259,28 +268,38 @@ private:
     // Which forms can be decoded for it, once that is known, and again when it is other.
     void reads(std::uint32_t display, One& one) {
         const auto video = films_.video();
-        if (!video) return;
+        if (!video) {
+            if (!one.reads.empty()) one.reads.clear(), say(d::Decodes{there(display), {}});    // whoever decoded is gone
+            return;
+        }
         const auto can = [&](std::string_view f) { return does(*video, codec::Way::decodes, f, one.mode.width, one.mode.height); };
         auto now_ = kForms | std::views::filter(can) | std::views::transform([](std::string_view f) { return std::string{f}; }) | std::ranges::to<std::vector>();
         if (now_ == one.reads) return;
         one.reads = std::move(now_);
+        one.read.insert_range(one.reads);
         say(d::Decodes{there(display), one.reads});
     }
     void films() {
         try {
             for (auto& [display, one] : all_) {
-                if (one.reads.empty()) reads(display, one);
+                if (one.reads.empty() || !films_.video()) reads(display, one);
                 follows(one), shows(one);
             }
         } catch (const Misfit& misfit) { over(Ended::wrong, misfit.reason); }
     }
     void on(const input::Capabilities& can, Handles&) {
         if (hidden_.contains(can.device)) return;
+        if (const auto it = unknown_.find(can.device); it != unknown_.end()) {
+            const auto is = std::move(unknown_.extract(it).mapped());
+            if (!states(can.kinds & input::kind::gamepad ? input::part::gamepad : input::part::input)) return void(hidden_.insert(can.device));
+            say(is);
+        }
         auto m = can;
         m.display = there(can.display);
         say(m);
     }
-    void on(const input::Report& r, Handles&) { if (!hidden_.contains(r.device)) say(r); }
+    bool lends_it(std::uint32_t device) const { return !hidden_.contains(device) && !unknown_.contains(device); }
+    void on(const input::Report& r, Handles&) { if (lends_it(r.device)) say(r); }
     void on(const input::Layout& l, Handles&) { if (states(input::part::layout)) say(l); }
     void on(const d::Shown& s, Handles&) {
         auto* const one = at(s.display);
@@ -305,7 +324,9 @@ private:
     void on(const d::Offer& o, Handles&) {
         auto m = o;
         m.display = there(o.display);
-        if (states(o.place == d::Place::clipboard ? d::part::exchange : d::part::drop)) say(m);
+        if (!states(o.place == d::Place::clipboard ? d::part::exchange : d::part::drop)) return;
+        offers_.insert_or_assign(o.place, o.number);
+        say(m);
     }
     void on(const d::Ask& q, Handles&) { if (states(d::part::exchange)) say(q); }
     void on(const d::Looks& l, Handles&) { say(l); }
@@ -332,7 +353,7 @@ private:
         if (!states(d::part::display)) return;
         auto* const one = at(here(t.display));
         if (!one) return;
-        one->picture = {}, one->changed.clear(), one->shifts.clear(), one->parts.clear(), one->said.clear(), one->seen.clear(), one->films.clear();
+        one->picture = {}, one->changed.clear(), one->shifts.clear(), one->parts.clear(), one->said.clear(), one->seen.clear(), one->films.clear(), one->waits = 0;
         if (!window_) user_->say(t);
     }
     void take(const d::Leave& l, Content) {
@@ -353,7 +374,7 @@ private:
         auto* const one = at(here(c.display));
         if (!states(d::part::display) || !one) return;
         if (one->parts.size() >= kFilms) throw Misfit{"more films than a picture has"};
-        if (!std::ranges::contains(one->reads, c.form) || c.width < 16 || c.height < 16 || c.width > 16384 || c.height > 16384 || c.width % 2 != 0 || c.height % 2 != 0 || c.x > 16384 || c.y > 16384)
+        if (!one->read.contains(c.form) || c.width < 16 || c.height < 16 || c.width > 16384 || c.height > 16384 || c.width % 2 != 0 || c.height % 2 != 0 || c.x > 16384 || c.y > 16384)
             throw Misfit{"no film is so"};
         one->parts.push_back({c, {content.begin(), content.end()}});
     }
@@ -365,8 +386,13 @@ private:
         for (const auto& p : one->parts)
             if (std::uint64_t{p.is.x} + p.is.width > f.width || std::uint64_t{p.is.y} + p.is.height > f.height) throw Misfit{"a film does not lie within its picture"};
         one->said.push_back({f, std::exchange(one->shifts, {}), {content.begin(), content.end()}, std::exchange(one->parts, {})});
+        one->waits += held(one->said.back());
+        if (one->said.size() > kWait || one->waits > kWaits) throw Misfit{"more frames came than are waited for"};
         follows(*one);
         shows(*one);
+    }
+    static std::size_t held(const Said& said) {
+        return said.content.size() + std::ranges::fold_left(said.parts | std::views::transform([](const Part& p) { return p.bytes.size(); }), std::size_t{0}, std::plus{});
     }
     // What was said is carried out in its order, and a picture that has films once these are decoded: all of it is seen at once.
     void follows(One& one) {
@@ -377,10 +403,12 @@ private:
             for (auto& part : said.parts) {
                 if (part.came) continue;
                 if (!part.given) return;
-                if (part.by) part.came = part.by->by->next();
+                if (part.by) part.came = part.coder->next();
                 else part.came = std::unexpected(std::string{"nobody here decodes it"});
                 if (!part.came) return;
+                if (part.by && *part.came) part.by->did = true;
             }
+            one.waits -= held(said);
             draws(one, said);
             one.said.pop_front();
         }
@@ -390,12 +418,19 @@ private:
         auto&      by    = one.films[part.is.sequence];
         const auto video = films_.video();
         if (one.films.size() > kFilms) throw Misfit{"more films than a picture has"};
-        if (!by || by->form != part.is.form || by->width != part.is.width || by->height != part.is.height) {
-            auto made = video ? Comes::begin(video, part.is.form, part.is.width, part.is.height) : std::unexpected(std::string{});
-            by = made ? std::make_shared<Decodes>(*std::move(made), nullptr, part.is.form, part.is.width, part.is.height) : nullptr;
+        // One that ended is begun again where it had done something, with what refers to none before it; one that never did is none.
+        const bool ended = by && by->by && by->by->closed();
+        if (ended && !by->did) by->by.reset();
+        if (!by || by->form != part.is.form || by->width != part.is.width || by->height != part.is.height || (ended && by->did && part.is.whole)) {
+            const bool can  = video && does(*video, codec::Way::decodes, part.is.form, part.is.width, part.is.height);
+            auto       made = can ? Comes::begin(video, part.is.form, part.is.width, part.is.height) : std::unexpected(std::string{});
+            by = std::make_shared<Decodes>(made ? *std::move(made) : nullptr, nullptr, part.is.form, part.is.width, part.is.height);
         }
-        if (by && !by->by->give(part.bytes)) return false;
-        part.by = by, part.given = true;
+        if (by->by && !by->by->closed()) {
+            if (!by->by->give(part.bytes)) return false;
+            part.by = by, part.coder = by->by;
+        }
+        part.given = true;
         return true;
     }
     void draws(One& one, Said& said) {
@@ -450,7 +485,7 @@ private:
         const Rect all{0, 0, static_cast<std::int32_t>(one.picture.width), static_cast<std::int32_t>(one.picture.height)};
         if (one.seen.size() == 1 && one.seen.begin()->second.at == all) {    // it is seen from where the decoder put it
             const auto& film  = one.seen.begin()->second;
-            const auto& coder = film.by->by->coder();
+            const auto& coder = film.seen->of->coder();
             if (!film.by->lies)
                 if (auto made = client::Memory::give(user_, coder.file(), coder.file_bytes())) film.by->lies = *std::move(made);
             if (film.by->lies) {
@@ -502,14 +537,16 @@ private:
         if (at(of.display)) user_->say(of);
     }
     void take(const input::Effect& e, Content) {
-        if (!hidden_.contains(e.device)) user_->say(e);
+        if (lends_it(e.device)) user_->say(e);
     }
     void take(const d::Offer& o, Content) {
         if (o.place != d::Place::clipboard) throw Misfit{"a user offers for the clipboard alone"};
         if (states(d::part::exchange)) user_->say(o);
     }
     void take(const d::Ask& q, Content) {
-        if (states(d::part::exchange) || states(d::part::drop)) user_->say(q);
+        // What was offered there, and not what else there is here: that is another's to know of.
+        if (std::ranges::contains(offers_ | std::views::values, q.number)) user_->say(q);
+        else say(d::Give{q.number, q.type, false, 0});
     }
     // Somebody here has what was offered there. It lies in memory that goes with the message.
     void take(const d::Give& g, Content content) {
@@ -536,6 +573,8 @@ private:
     std::vector<std::string>          parts_;
     bool                              window_ { false };
     std::set<std::uint32_t>           hidden_;    // devices that are not lent
+    std::map<std::uint32_t, There>    unknown_;   // and those of which it is not known yet
+    std::map<d::Place, std::uint64_t> offers_;    // what was told of last, of each place
     Films                             films_;
     std::map<std::uint32_t, One>      all_;
 };

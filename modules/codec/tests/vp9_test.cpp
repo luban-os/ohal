@@ -85,3 +85,50 @@ UTest Codec__APaceIsKept{"Codec.APaceIsKept", tag{"codec"}, clause{"HAL-CODEC"},
     expect(bytes * 8 / 1.5 < 1.6e6) << bytes;
     expect(most < 5 * 1'000'000 / 8 / 30) << most;
 }};
+
+// Bytes that say they are a picture of 65,536 by 65,536 are none, whatever kind of picture they say it is: nothing is made room for.
+UTest Codec__APictureOfAnotherSizeIsNone{"Codec.APictureOfAnotherSizeIsNone", tag{"codec"}, clause{"HAL-CODEC"}, [] {
+    struct Writes {
+        std::vector<std::byte> out;
+        int                    at { 0 };
+        void put(std::uint32_t value, int count) {
+            for (int i = count - 1; i >= 0; --i, ++at) {
+                if (at % 8 == 0) out.push_back({});
+                out.back() |= static_cast<std::byte>((value >> i & 1) << (7 - at % 8));
+            }
+        }
+    };
+    // One that refers to those before it, and one that stands alone without being a key picture.
+    Writes refers, alone;
+    refers.put(2, 2), refers.put(0, 3), refers.put(1, 1), refers.put(1, 1), refers.put(0, 1), refers.put(0, 2), refers.put(0, 8 + 12 + 3), refers.put(0xffff'ffff, 32);
+    alone.put(2, 2), alone.put(0, 3), alone.put(1, 1), alone.put(0, 2), alone.put(1, 1), alone.put(0, 2), alone.put(0x498342, 24), alone.put(1, 8), alone.put(0xffff'ffff, 32);
+    for (auto* const one : {&refers, &alone}) {
+        one->out.resize(one->out.size() + 200, std::byte{0x55});
+        Room room{by_vp9()};
+        auto encodes = room.video->coder({.way = Way::encodes, .form = "vp9", .width = 320, .height = 240});
+        auto decodes = room.video->coder({.way = Way::decodes, .form = "vp9", .width = 320, .height = 240});
+        expect(fatal(encodes.has_value() && decodes.has_value()));
+        const auto done = [](client::Coder& coder) {
+            for (int i = 0; i < 1000; ++i, std::this_thread::sleep_for(5ms))
+                if (auto it = coder.done()) return it;
+            return coder.done();
+        };
+        const auto gives = [&](std::span<const std::byte> bytes) {
+            const auto place = (*decodes)->place();
+            expect(fatal(place.has_value()));
+            std::ranges::copy(bytes, place->bytes.begin());
+            (*decodes)->give(*place, static_cast<std::uint32_t>(bytes.size()));
+            return done(**decodes);
+        };
+        // A picture is decoded first, which the other then refers to.
+        const auto place = (*encodes)->place();
+        expect(fatal(place.has_value()));
+        (*encodes)->give(*place);
+        const auto made = done(**encodes);
+        expect(fatal(made.has_value() && made->failed.empty()));
+        const auto first = gives(made->place.bytes);
+        expect(fatal(first.has_value() && first->failed.empty())) << (first ? first->failed : "");
+        const auto then = gives(one->out);
+        expect(then && then->failed.contains("another size")) << (then ? then->failed : "nothing");
+    }
+}};

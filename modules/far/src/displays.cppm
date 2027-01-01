@@ -36,6 +36,8 @@ namespace d = openhal::display;
 constexpr std::uint64_t kSecond = 1'000'000'000;
 constexpr auto          kAnswered = std::chrono::seconds{10};    // what a program offers is given within that
 constexpr std::uint64_t kRests = 150'000'000, kAgain = 3 * kSecond;    // a film that did not change for so long is none any more; until then it is one again at once
+constexpr std::size_t   kFiles = 1024;                           // that answer one question, and how much is in them
+constexpr std::uint64_t kBytes = std::uint64_t{4} << 30;
 constexpr std::uint32_t kLooked = 60;                            // pictures of a film, after which it is looked at whether it is one,
 constexpr double        kFew = 1. / 16;                          // and how much is other where it is none
 constexpr std::size_t   kCoding = 2;                             // pictures that are encoded at a time: the next comes to the encoder while the one before is
@@ -60,6 +62,7 @@ struct Drawn {
     std::uint64_t                 touched { 0 };        // when it changed last
     std::uint32_t                 played { 0 };         // its pictures since it began
     std::uint32_t                 left_out { 0 };       // those that were not encoded, one after another
+    std::optional<std::uint32_t>  may_lack;             // how many were under way as the last whole one went, of which each may be lacking
     Looks                         looks;
     std::deque<Other>             coding;               // what else belongs to each picture that is encoded now
     std::uint64_t                 behind { 0 };         // the frame before the film: nothing of it goes while that is on its way, for it would wait behind it
@@ -102,6 +105,8 @@ public:
         line_.say(Carried{d::encode(m), pixels(icon)});
     }
     void told(const d::Message& message) override {
+        if (const auto* p = std::get_if<d::Pick>(&message)) asked_.insert(p->number);
+        if (const auto* a = std::get_if<d::Ask>(&message)) asked_.insert(a->number);
         if (const auto* t = std::get_if<d::Take>(&message)) all_[t->display].whole = true;
         else if (const auto* l = std::get_if<d::Leave>(&message)) forgets(l->display), all_[l->display].whole = true;
         else if (const auto* s = std::get_if<d::Shut>(&message)) forgets(s->display);
@@ -170,7 +175,16 @@ private:
         if (!reads_.empty()) films_.starts();
     }
     void hear(const d::Lacking& lacks, Content) {
-        if (const auto at = all_.find(lacks.display); at != all_.end() && at->second.film) at->second.film->whole();
+        const auto at = all_.find(lacks.display);
+        if (at == all_.end() || !at->second.film) return;
+        auto& s = at->second;
+        s.film->whole();
+        // Each that was under way before the last whole one may be lacking, and then that one itself: nobody there can do it, and it goes as pixels.
+        if (s.may_lack && (*s.may_lack)-- == 0) {
+            std::erase(reads_, s.film->form);
+            drops(s), s.may_lack.reset(), s.whole = true;
+            if (!s.waits) s.waits = s.last;
+        }
     }
     void hear(const d::Shown& shown, Content) {
         pace_.arrives(shown.number, now());
@@ -191,7 +205,9 @@ private:
     }
     void hear(const d::Give& g, Content content) { d::say_bytes(*talk_, g.number, g.type, g.there ? std::optional(content) : std::nullopt); }
     void hear(const d::File& f, Content content) {
+        if (!asked_.contains(f.number)) return;    // nobody waits for it
         if (!f.name.empty()) {
+            if (names_.size() >= kFiles || (came_ += content.size()) > kBytes) return ends("the other computer gave more files than are taken");
             if (auto file = file_of(content)) names_.push_back(f.name.substr(f.name.find_last_of("/\\") + 1)), files_.push_back(*std::move(file));
             return;
         }
@@ -202,7 +218,8 @@ private:
             talk_->say(d::Files{f.number, {part.begin(), part.end()}, at + count < names_.size()}, std::span(files_).subspan(at, count));
             at += count;
         } while (at < names_.size());
-        names_.clear(), files_.clear();
+        names_.clear(), files_.clear(), came_ = 0;
+        asked_.erase(f.number);
     }
     // The rest is what a provider says of what is there, and is said as it came.
     template <class M> void hear(const M& m, Content) {
@@ -389,6 +406,7 @@ private:
         s.left_out = 0;
         const auto at = s.film->at;
         const auto u  = [](std::int32_t v) { return static_cast<std::uint32_t>(v); };
+        if (made.whole) s.may_lack = static_cast<std::uint32_t>(std::ranges::count(whose_ | std::views::values, display));
         says(display, s, std::move(other), [&](std::uint64_t number) {
             const d::Coded m{.display = display, .sequence = 1, .form = s.film->form, .whole = made.whole, .x = u(at.x), .y = u(at.y), .width = u(at.width), .height = u(at.height), .bytes = static_cast<std::uint32_t>(made.bytes.size())};
             line_.say(Carried{d::encode(m), std::move(made.bytes)}, number);
@@ -437,6 +455,8 @@ private:
     std::map<std::uint32_t, Drawn>             all_;
     std::vector<std::string>                   names_;     // of an answer that comes file by file
     std::vector<link::Held>                    files_;
+    std::uint64_t                              came_ { 0 };    // bytes in them
+    std::set<std::uint64_t>                    asked_;     // what files or a thing that is offered were asked for by
     std::map<std::uint64_t, std::uint32_t>     whose_;     // frames under way, and of which display
     std::uint64_t                              frames_ { 0 };
     Pace                                       pace_;
