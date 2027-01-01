@@ -6,10 +6,6 @@ import openhal.codec.vp9;
 
 namespace openhal::codec {
 
-#ifndef __APPLE__
-std::expected<std::unique_ptr<Backend>, std::string> hardware() { return std::unexpected("the hardware of this system is not used yet"); }
-#endif
-
 int program(std::span<const std::string_view> words) {
     std::vector<std::string> parts;
     bool says = false;

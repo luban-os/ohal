@@ -1,25 +1,18 @@
-# openhal.codec: video, encoded and decoded for a program over a connection (openhal §13). The library is the conversation over
-# openkal alone; the program `openhal-codec` has the system's hardware, and a program's own where there is none.
+# openhal.codec: video, encoded and decoded for a program over a connection (openhal §13): the conversation, over openkal alone, and
+# VP9 by a program, so that it is there in an ok image and where there is no hardware. The system's hardware is in ../codec-hardware.
 [package]
 namespace   = "openhal"
 name        = "codec"
 version     = "0.1.0"
-description = "Video for programs that load no driver: encoded and decoded by the system's hardware, or by a program where there is none"
+description = "Video for programs that load no driver: the conversation with a provider, and VP9 by a program"
 license     = "Apache-2.0"
 
 [targets.codec]
 kind = "lib"
 
-[targets.openhal-codec]
-kind = "bin"
-main = "src/main.cpp"
-required_features = ["program"]
-
-# `vp9`: encoded and decoded by a program, on every system and in an ok image. `program`: that, and the hardware this system has.
 [features]
-default = ["program"]
+default = ["vp9"]
 vp9     = { sources = ["src/colours.cppm", "src/vp9.cppm", "src/vp9.cpp"] }
-program = { implies = ["vp9"], sources = ["src/units.cppm", "src/system.cppm", "src/native/*.cpp"] }
 
 [feature-deps.vp9]
 mcpplibs.mwrap = { version = "2026.12.28.1", default-features = false, features = ["libvpx"] }
@@ -38,8 +31,6 @@ mcpplibs.openkal-windows = "0.24.14"
 
 [build]
 sources = ["src/provider.cppm"]
-[target.macos.build]
-ldflags = ["-Wl,-framework,VideoToolbox", "-Wl,-framework,CoreMedia", "-Wl,-framework,CoreVideo", "-Wl,-framework,CoreFoundation"]
 
 [dev-dependencies]
 openlifa.openhal-conformance = { path = "/tmp/lk-doc/rel/s2/openhal/tests/cts" }

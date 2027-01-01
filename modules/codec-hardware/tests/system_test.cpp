@@ -40,19 +40,19 @@ UTest CodecHardware__EachFormItSays{"CodecHardware.EachFormItSays", tag{"codec"}
 // OPENHAL_TEST_MEASURE: pictures a second, and how many of them. Written down, not judged.
 UTest CodecHardware__HowLongAPictureTakes{"CodecHardware.HowLongAPictureTakes", tag{"codec"}, tag{"hardware"}, clause{"HAL-CODEC"}, [] {
     const auto* const asked = std::getenv("OPENHAL_TEST_MEASURE");
-    if (!asked) return skip("OPENHAL_TEST_MEASURE says how many pictures a second");
+    if (!asked || !*asked) return skip("OPENHAL_TEST_MEASURE says how many pictures a second");
     auto has = hardware();
     if (!has) return skip(has.error());
     Room room{[&has](std::shared_ptr<link::End> end) { serve(std::move(end), **has); }};
     const auto rate = static_cast<std::uint32_t>(std::atoi(asked));
-    constexpr std::uint32_t kWidth = 3840, kHeight = 2160, kStride = kWidth * 4;
-    constexpr int kPictures = 360;
+    const std::uint32_t kWidth = std::getenv("W") ? 1280 : 3840, kHeight = std::getenv("W") ? 720 : 2160, kStride = kWidth * 4;
+    const int kPictures = std::getenv("SHORT") ? 130 : 360;
     for (const auto shows : {Shows::page, Shows::film}) {
         std::vector<std::vector<std::byte>> drawn;
         for (int i = 0; i < 24; ++i) draw(drawn.emplace_back(std::size_t{kStride} * kHeight), kStride, kWidth, kHeight, i * 2, shows);
         for (const std::string form : {"hevc", "h264", "av1"}) {
             if (!room.video->does(Way::encodes, form, codec::kind::halved, kWidth, kHeight) || !room.video->does(Way::decodes, form, codec::kind::halved, kWidth, kHeight)) continue;
-            Pair pair{room, {.form = form, .width = kWidth, .height = kHeight, .pace = {.rate = rate * 1000, .bits = 80'000'000, .quality = 80}}};
+            Pair pair{room, {.form = form, .width = kWidth, .height = kHeight, .pace = {.rate = rate * 1000, .bits = std::getenv("NOBITS") ? 0u : 80'000'000, .quality = 80}}};
             using Clock = std::chrono::steady_clock;
             std::vector<Clock::time_point> began(kPictures + 1), coded(kPictures + 1), shown(kPictures + 1);
             std::atomic<std::size_t> bytes = 0;

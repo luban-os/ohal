@@ -1,13 +1,10 @@
 // The video hardware of a Mac, by VideoToolbox.
 module;
-#ifdef __APPLE__
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
 #include <VideoToolbox/VideoToolbox.h>
-#endif
 module openhal.codec.system;
 
-#ifdef __APPLE__
 import std;
 import openhal.codec.units;
 
@@ -297,4 +294,3 @@ public:
 std::expected<std::unique_ptr<Backend>, std::string> hardware() { return std::make_unique<Hardware>(); }
 
 }  // namespace openhal::codec
-#endif
