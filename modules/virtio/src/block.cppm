@@ -4,20 +4,21 @@
 export module openhal.virtio.block;
 
 import std;
-import openhal.disk;
+import openhal.disk.sectors;
 import openhal.machine;
 import openhal.virtio;
+import openhal.virtio.layout;
 
 export namespace openhal::virtio {
 
 class Block final : public Submitting {
 public:
     // A disk of `bytes` bytes (its whole sectors), asked through `move`; the guest reads `name`, at most
-    // 20 bytes, as its identity.
-    Block(std::uint64_t bytes, bool read_only, machine::Move move, std::string_view name = "ohal");
+    // 20 bytes, as its identity. `apart`: the size a write harms nothing beside it at (openhal's `Traits`), which its file systems keep to.
+    Block(std::uint64_t bytes, bool read_only, machine::Move move, std::string_view name = "ohal", std::uint64_t apart = 512);
     // A disk that answers where it is asked.
     template <disk::Disk D>
-    Block(D& disk, bool read_only, std::string_view name = "ohal") : Block(disk.size(), read_only, asking(disk), name) {}
+    Block(D& disk, bool read_only, std::string_view name = "ohal") : Block(disk.size(), read_only, asking(disk), name, apart_of(disk)) {}
     ~Block() override { abandon(); }
 
     // A disk that answers where it is asked, as a `Move`: for an owner that asks it on a context of its own.
@@ -36,6 +37,11 @@ public:
 
 private:
     class Sectors;
+    template <disk::Disk D>
+    static std::uint64_t apart_of(const D& disk) {
+        if constexpr (requires { { disk.traits() } -> std::same_as<disk::Traits>; }) return disk.traits().apart;
+        else return 512;
+    }
 
     std::shared_ptr<Request> prepare(std::uint32_t queue, const Chain& chain) override;
     // Answers a request the disk is not asked about: its status at the end of its writable part, after `before`
@@ -56,28 +62,14 @@ namespace openhal::virtio {
 
 namespace {
 
-constexpr std::uint64_t kSector = 512;
-// Requests: their types and the status each ends with.
-constexpr std::uint32_t kIn = 0, kOut = 1, kFlush = 4, kGetId = 8, kDiscard = 11, kWriteZeroes = 13;
-constexpr std::uint8_t  kOk = 0, kIoError = 1, kUnsupported = 2;
-// Features: segments at most, geometry, read-only, block size, flush, discard, write zeroes.
-constexpr std::uint64_t kSegMax = 1ull << 2, kGeometry = 1ull << 4, kReadOnly = 1ull << 5, kBlockSize = 1ull << 6,
-                        kFlushes = 1ull << 9, kDiscards = 1ull << 13, kZeroes = 1ull << 14;
+namespace of = layout::block;
+constexpr std::uint64_t kSector = of::kSector;
 constexpr std::size_t   kLargest = 16u << 20;    // the bytes one request moves at most
 constexpr std::uint32_t kMostZeroes = kLargest / kSector, kMostDiscard = 1u << 22;
 
-std::uint64_t little(std::span<const std::byte> bytes) {
-    std::uint64_t value = 0;
-    for (std::size_t i = bytes.size(); i > 0; --i) value = value << 8 | std::to_integer<std::uint64_t>(bytes[i - 1]);
-    return value;
-}
-
-void store(std::span<std::byte> into, std::uint64_t value) {
-    for (std::size_t i = 0; i < into.size(); ++i) into[i] = static_cast<std::byte>(value >> (8 * i));
-}
-
 std::uint64_t features(bool read_only) {
-    return kSegMax | kGeometry | kBlockSize | kFlushes | (read_only ? kReadOnly : kDiscards | kZeroes);
+    namespace does = of::feature;
+    return does::segments_most | does::geometry | does::block_size | does::topology | does::flush | (read_only ? does::read_only : does::discard | does::write_zeroes);
 }
 
 }  // namespace
@@ -97,7 +89,7 @@ public:
         const std::size_t room = length(chain.writable) - 1;    // the status is the last byte
         std::size_t written = 0;
         if (ok && kind_ == machine::Transfer::Kind::read) written = scatter(chain, 0, std::span(data).first(std::min(room, data.size())));
-        const std::array<std::byte, 1> status{static_cast<std::byte>(ok ? kOk : kIoError)};
+        const std::array<std::byte, 1> status{static_cast<std::byte>(ok ? of::went::well : of::went::error)};
         scatter(chain, room, status);
         return static_cast<std::uint32_t>(written + 1);
     }
@@ -110,22 +102,17 @@ private:
     std::uint64_t          offset_, length_;
 };
 
-Block::Block(std::uint64_t bytes, bool read_only, machine::Move move, std::string_view name)
-    : Submitting("block", 2, 1, features(read_only)), sectors_(bytes / kSector), read_only_(read_only), move_(std::move(move)),
-      name_(name.substr(0, 20)) {
-    config_.resize(60);
-    const auto put_at = [this](std::size_t at, std::size_t size, std::uint64_t value) { store(std::span(config_).subspan(at, size), value); };
-    put_at(0, 8, sectors_);
-    put_at(12, 4, kQueueSize - 2);    // the segments of a request
-    put_at(16, 2, std::min<std::uint64_t>(sectors_ / (16 * 63), 65535));    // cylinders, heads, sectors
-    put_at(18, 1, 16);
-    put_at(19, 1, 63);
-    put_at(20, 4, kSector);
-    put_at(36, 4, kMostDiscard);
-    put_at(40, 4, 1);    // segments of a discard
-    put_at(44, 4, 1);    // a discard's alignment, in sectors
-    put_at(48, 4, kMostZeroes);
-    put_at(52, 4, 1);
+Block::Block(std::uint64_t bytes, bool read_only, machine::Move move, std::string_view name, std::uint64_t apart)
+    : Submitting("block", layout::device::block, 1, features(read_only)), sectors_(bytes / kSector), read_only_(read_only), move_(std::move(move)),
+      name_(name.substr(0, of::kIdentity)) {
+    of::Config is{};
+    is.sectors = sectors_, is.block_size = of::kSector;
+    is.segments_most = kQueueSize - 2;    // of a request
+    is.cylinders = static_cast<std::uint16_t>(std::min<std::uint64_t>(sectors_ / (16 * 63), 65535)), is.heads = 16, is.track_sectors = 63;
+    is.physical_exponent = static_cast<std::uint8_t>(std::countr_zero(std::max<std::uint64_t>(apart / kSector, 1)));
+    is.discard_sectors = kMostDiscard, is.discard_ranges = is.discard_alignment = 1;
+    is.zeroes_sectors = kMostZeroes, is.zeroes_ranges = 1;
+    config_ = bytes_of(is);
 }
 
 void Block::answer(std::uint32_t queue, const Chain& chain, std::uint8_t status, std::uint32_t before) {
@@ -137,14 +124,13 @@ void Block::answer(std::uint32_t queue, const Chain& chain, std::uint8_t status,
 }
 
 std::shared_ptr<Block::Request> Block::prepare(std::uint32_t queue, const Chain& chain) {
-    std::array<std::byte, 16> header{};
+    std::array<std::byte, sizeof(of::Request)> header{};
     const std::size_t readable = length(chain.readable), writable = length(chain.writable);
     if (writable == 0 || gather(chain, 0, header) != header.size()) {
-        answer(queue, chain, kIoError);
+        answer(queue, chain, of::went::error);
         return nullptr;
     }
-    const auto type = static_cast<std::uint32_t>(little(std::span(header).first(4)));
-    const std::uint64_t sector = little(std::span(header).subspan(8, 8));
+    const auto [type, reserved, sector] = std::bit_cast<of::Request>(header);
     using Kind = machine::Transfer::Kind;
 
     // Whether `count` sectors from `from` lie in the disk.
@@ -153,49 +139,48 @@ std::shared_ptr<Block::Request> Block::prepare(std::uint32_t queue, const Chain&
         return std::make_shared<Sectors>(move_, kind, from * kSector, count * kSector, held);
     };
     const auto io_error = [&] {
-        answer(queue, chain, kIoError);
+        answer(queue, chain, of::went::error);
         return nullptr;
     };
 
     switch (type) {
-        case kIn: {
+        case of::type::read: {
             const std::size_t bytes = writable - 1;
             if (bytes % kSector || bytes > kLargest || !inside(sector, bytes / kSector)) return io_error();
             return transfer(Kind::read, sector, bytes / kSector, bytes);
         }
-        case kOut: {
+        case of::type::write: {
             const std::size_t bytes = readable - header.size();
             if (read_only_ || bytes % kSector || bytes > kLargest || !inside(sector, bytes / kSector)) return io_error();
             auto request = transfer(Kind::write, sector, bytes / kSector, bytes);
             gather(chain, header.size(), request->data);
             return request;
         }
-        case kFlush: return transfer(Kind::flush, 0, 0, 0);
-        case kGetId: {
-            std::array<std::byte, 20> identity{};
+        case of::type::flush: return transfer(Kind::flush, 0, 0, 0);
+        case of::type::identity: {
+            std::array<std::byte, of::kIdentity> identity{};
             std::ranges::copy(std::as_bytes(std::span(name_)), identity.begin());
             const auto n = scatter(chain, 0, std::span(identity).first(std::min<std::size_t>(identity.size(), writable - 1)));
-            answer(queue, chain, kOk, static_cast<std::uint32_t>(n));
+            answer(queue, chain, of::went::well, static_cast<std::uint32_t>(n));
             return nullptr;
         }
-        case kDiscard:
-        case kWriteZeroes: {
+        case of::type::discard:
+        case of::type::write_zeroes: {
             if (read_only_) return io_error();
-            std::array<std::byte, 16> segment{};
+            std::array<std::byte, sizeof(of::Range)> segment{};
             const bool one = readable == header.size() + segment.size() && gather(chain, header.size(), segment) == segment.size();
-            const std::uint64_t from = little(std::span(segment).first(8)), count = little(std::span(segment).subspan(8, 4));
-            const std::uint64_t flags = little(std::span(segment).subspan(12, 4));
-            // Only writing zeroes may ask that the sectors be let go (flag 1), which this device does not.
-            if (!one || flags & ~std::uint64_t{type == kWriteZeroes}) {
-                answer(queue, chain, kUnsupported);
+            const auto [from, count, flags] = std::bit_cast<of::Range>(segment);
+            // Only writing zeroes may ask that the sectors be let go, which this device does not.
+            if (!one || flags & ~(type == of::type::write_zeroes ? of::Range::unmap : 0u)) {
+                answer(queue, chain, of::went::unsupported);
                 return nullptr;
             }
-            if (count > (type == kDiscard ? kMostDiscard : kMostZeroes) || !inside(from, count)) return io_error();
-            if (type == kDiscard) return transfer(Kind::discard, from, count, 0);
-            return transfer(Kind::write, from, count, static_cast<std::size_t>(count * kSector));
+            if (count > (type == of::type::discard ? kMostDiscard : kMostZeroes) || !inside(from, count)) return io_error();
+            if (type == of::type::discard) return transfer(Kind::discard, from, count, 0);
+            return transfer(Kind::write, from, count, std::size_t{count} * kSector);
         }
         default:
-            answer(queue, chain, kUnsupported);
+            answer(queue, chain, of::went::unsupported);
             return nullptr;
     }
 }

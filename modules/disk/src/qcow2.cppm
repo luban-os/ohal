@@ -158,7 +158,7 @@ public:
 
     std::uint64_t size() const override { return header_.size; }
     std::shared_ptr<Open> beneath() const override { const std::shared_lock held{mutex_}; return beneath_; }
-    Traits traits() const override { return {.read_only = !writes_, .unit = kCluster}; }
+    Traits traits() const override { return {.read_only = !writes_, .unit = kCluster, .apart = kApart}; }
     Result<Identity> identity() const override { const std::shared_lock held{mutex_}; return header_.itself; }
 
     bool read(std::uint64_t at, MutableBytes into) override {

@@ -1,0 +1,33 @@
+// A decoded picture's planes as pixels again: the other way of planes.comp, one pixel each invocation. In the wide range where the
+// sequence says so.
+#version 460
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(constant_id = 0) const bool halved = true;
+layout(constant_id = 1) const bool deep = false;
+layout(binding = 0, std430) readonly buffer From { uint from[]; };
+layout(binding = 1, std430) writeonly buffer To { uint to[]; };
+layout(push_constant) uniform Sizes { uint width, height, to_at, to_stride, light_stride, colours_at, colours_stride, wide, red_weight, blue_weight; } s;
+
+const float most = deep ? 1023.0 : 255.0, scale = deep ? 4.0 : 1.0;
+
+float sample_at(uint at, uint stride, uint x, uint y) {
+    const uint row = at + y * stride;
+    if (deep) return float((from[row + x / 2] >> (x % 2 * 16) & 0xffffu) >> 6);
+    return float(from[row + x / 4] >> (x % 4 * 8) & 255u);
+}
+
+void main() {
+    const uvec2 at = gl_GlobalInvocationID.xy;
+    if (at.x >= s.width || at.y >= s.height) return;
+    const uvec2 c = halved ? at / 2 : at;
+    const float light = sample_at(0, s.light_stride, at.x, at.y) / scale;
+    const vec2 colours = vec2(sample_at(s.colours_at, s.colours_stride, c.x * 2, c.y), sample_at(s.colours_at, s.colours_stride, c.x * 2 + 1, c.y)) / scale - 128.0;
+    const bool wide = s.wide != 0;
+    const float y = wide ? light / 255.0 : (light - 16.0) / 219.0;
+    const vec2 d = colours / (wide ? 255.0 : 224.0);
+    const float kr = uintBitsToFloat(s.red_weight), kb = uintBitsToFloat(s.blue_weight), kg = 1.0 - kr - kb;
+    const float r = y + 2.0 * (1.0 - kr) * d.y, b = y + 2.0 * (1.0 - kb) * d.x;
+    const vec3 rgb = clamp(vec3(r, (y - kr * r - kb * b) / kg, b), 0.0, 1.0);
+    const uvec3 v = uvec3(rgb * most + 0.5);
+    to[s.to_at + at.y * s.to_stride + at.x] = deep ? v.b | v.g << 10 | v.r << 20 | 3u << 30 : v.b | v.g << 8 | v.r << 16 | 255u << 24;
+}

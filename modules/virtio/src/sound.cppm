@@ -6,6 +6,7 @@ export module openhal.virtio.sound;
 import std;
 import openhal.machine;
 import openhal.virtio;
+import openhal.virtio.layout;
 
 export namespace openhal::virtio {
 
@@ -58,14 +59,13 @@ namespace openhal::virtio {
 
 namespace {
 
-constexpr std::uint32_t kControl = 0, kEvents = 1, kPlayed = 2, kRecorded = 3;
+namespace of = layout::sound;
+constexpr std::uint32_t kControl = of::kControl, kEvents = of::kEvents, kPlayed = of::kPlays, kRecorded = of::kRecords;
 constexpr std::uint32_t kOutput = 0, kInput = 1;    // the streams
-// Requests and statuses (virtio 1.2 §5.14.6).
-constexpr std::uint32_t kJackInfo = 1, kPcmInfo = 0x100, kSetParameters = 0x101, kPrepare = 0x102, kRelease = 0x103,
-                        kStart = 0x104, kStop = 0x105, kChannelMaps = 0x200;
-constexpr std::uint32_t kOk = 0x8000, kBad = 0x8001, kNotSupported = 0x8002;
-constexpr std::uint8_t  kSigned16 = 5, kAt48000 = 7;
-constexpr std::size_t   kTransfer = 4, kStatus = 8, kMostAsked = 64;
+using namespace of::request;
+constexpr std::uint32_t kOk = of::answer::well, kBad = of::answer::bad, kNotSupported = of::answer::unsupported;
+constexpr std::uint8_t  kSigned16 = of::sample::signed16, kAt48000 = of::rate::hz48000;
+constexpr std::size_t   kTransfer = sizeof(of::Transfer), kStatus = sizeof(of::Went), kMostAsked = 64;
 
 std::uint32_t le32(std::span<const std::byte> b, std::size_t at) {
     std::uint32_t v = 0;
@@ -79,18 +79,17 @@ std::size_t whole(std::size_t bytes) { return bytes - bytes % machine::kSoundFor
 
 }  // namespace
 
-Sound::Sound(machine::Running running) : Mmio("sound", 25, 4, 0), running_(std::move(running)) {
-    config_.resize(12);
-    config_[4] = std::byte{2};    // two streams; no jack and no map of channels
+Sound::Sound(machine::Running running) : Mmio("sound", layout::device::sound, 4, 0), running_(std::move(running)) {
+    config_ = bytes_of(of::Config{.jacks = 0, .streams = 2, .channel_maps = 0});
 }
 
 std::uint32_t Sound::control(std::span<const std::byte> asked, std::vector<std::byte>& body) {
     if (asked.size() < 4) return kBad;
     const auto code = le32(asked, 0);
-    if (code == kJackInfo || code == kPcmInfo || code == kChannelMaps) {
+    if (code == jack_info || code == stream_info || code == channel_map_info) {
         if (asked.size() < 16) return kBad;
         const auto first = le32(asked, 4), count = le32(asked, 8), size = le32(asked, 12);
-        const std::uint32_t held = code == kPcmInfo ? 2 : 0;
+        const std::uint32_t held = code == stream_info ? 2 : 0;
         if (first > held || count > held - first || (count && size < 32)) return kBad;
         for (std::uint32_t stream = first; stream < first + count; ++stream) {
             const auto begin = body.size();
@@ -104,7 +103,7 @@ std::uint32_t Sound::control(std::span<const std::byte> asked, std::vector<std::
         }
         return kOk;
     }
-    if (code >= kSetParameters && code <= kStop) return pcm(code, asked);
+    if (code >= set_parameters && code <= stop) return pcm(code, asked);
     return kNotSupported;
 }
 
@@ -112,7 +111,7 @@ std::uint32_t Sound::pcm(std::uint32_t code, std::span<const std::byte> asked) {
     if (asked.size() < 8 || le32(asked, 4) >= streams_.size()) return kBad;
     const auto id = le32(asked, 4);
     const auto state = streams_[id].state;
-    if (code == kSetParameters) {
+    if (code == set_parameters) {
         if (asked.size() < 24 || state == State::running) return kBad;
         const auto buffer = le32(asked, 8), period = le32(asked, 12), features = le32(asked, 16);
         const auto channels = std::to_integer<std::uint32_t>(asked[20]), format = std::to_integer<std::uint32_t>(asked[21]),
@@ -120,13 +119,13 @@ std::uint32_t Sound::pcm(std::uint32_t code, std::span<const std::byte> asked) {
         if (features || channels != machine::kSoundFormat.channels || format != kSigned16 || rate != kAt48000) return kNotSupported;
         if (!period || period > kLargestBuffer || !buffer || buffer % period) return kBad;
         state_to(id, State::set);
-    } else if (code == kPrepare) {
+    } else if (code == prepare) {
         if (state != State::set && state != State::prepared && state != State::stopped) return kBad;
         state_to(id, State::prepared);
-    } else if (code == kStart) {
+    } else if (code == start) {
         if (state != State::prepared && state != State::stopped) return kBad;
         state_to(id, State::running);
-    } else if (code == kStop) {
+    } else if (code == stop) {
         if (state != State::running) return kBad;
         state_to(id, State::stopped);
     } else {

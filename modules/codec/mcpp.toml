@@ -1,0 +1,43 @@
+# openhal.codec: video, encoded and decoded for a program over a connection (openhal §13): the conversation, over openkal alone, and
+# VP9 by a program, so that it is there in an ok image and where there is no hardware. The system's hardware is in ../codec-hardware.
+[package]
+namespace   = "openhal"
+name        = "codec"
+version     = "0.1.0"
+description = "Video for programs that load no driver: the conversation with a provider, and VP9 by a program"
+license     = "Apache-2.0"
+
+[targets.codec]
+kind = "lib"
+
+[features]
+default = ["vp9"]
+vp9     = { sources = ["src/colours.cppm", "src/vp9.cppm", "src/vp9.cpp"] }
+
+[feature-deps.vp9]
+mcpplibs.mwrap = { version = "2026.12.28.1", default-features = false, features = ["libvpx"] }
+
+[dependencies]
+openlifa.openhal = "0.8.0"
+openhal.link     = { path = "../link" }
+mcpplibs.openkal = ">=0.27.1, <0.28.0"
+
+[target.linux.dependencies]
+mcpplibs.openkal-linux = ">=0.28.6, <0.29.0"
+[target.macos.dependencies]
+mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
+[target.windows.dependencies]
+mcpplibs.openkal-windows = "0.24.14"
+
+[build]
+sources = ["src/provider.cppm"]
+
+[dev-dependencies]
+openlifa.openhal-conformance = "0.8.0"
+mcpplibs.mtest = "0.11.6"
+openhal.client = { path = "../client" }
+openhal.codec-testing = { path = "tests/support" }
+
+[test]
+programs = "directory"
+discover = ["tests/*.cpp"]

@@ -22,7 +22,7 @@ public:
     bool flush() override { return !writes_ || file_->flush(); }
     // Nothing is let go: a file has no call for that here, and a block device promises nothing by it.
     bool discard(std::uint64_t at, std::uint64_t length) override { return within(at, length); }
-    Traits traits() const override { return {.read_only = !writes_}; }
+    Traits traits() const override { return {.read_only = !writes_, .apart = kApart}; }
     Result<std::vector<Extent>> extents() const override { return std::vector<Extent>{{0, size_}}; }
 
     // A file says nothing of itself: its size, its beginning, where partitions and file systems have their own names and the

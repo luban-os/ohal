@@ -27,7 +27,7 @@ sdl     = { implies = ["program"], sources = ["src/native/sdl.cpp"], defines = [
 compat.sdl3 = "3.4.18"
 
 [dependencies]
-openlifa.openhal = "0.7.0"
+openlifa.openhal = "0.8.0"
 openhal.link     = { path = "../link" }
 mcpplibs.openkal = ">=0.27.1, <0.28.0"
 
@@ -42,7 +42,7 @@ mcpplibs.openkal-windows = "0.24.14"
 sources = ["src/provider.cppm", "src/headless.cppm", "src/mix.cppm", "src/server.cppm"]
 
 [dev-dependencies]
-openlifa.openhal-conformance = "0.7.0"
+openlifa.openhal-conformance = "0.8.0"
 mcpplibs.mtest = "0.11.6"
 openhal.client = { path = "../client" }
 

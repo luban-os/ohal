@@ -1,0 +1,59 @@
+# openhal.codec-hardware: the video hardware of this system for openhal.codec, and `openhal-codec`, the program that gives it to one user
+# over a connection (openhal §13): a graphics card's by Vulkan on Linux and Windows, a Mac's by VideoToolbox. Where there is none a program
+# does it.
+[package]
+namespace   = "openhal"
+name        = "codec-hardware"
+version     = "0.1.0"
+description = "The system's video hardware for programs that load no driver, by Vulkan and by VideoToolbox"
+license     = "Apache-2.0"
+
+[targets.openhal-codec]
+kind = "bin"
+main = "src/main.cpp"
+
+[targets.codec-hardware]
+kind = "lib"
+
+[dependencies]
+openlifa.openhal = "0.8.0"
+openhal.codec    = { path = "../codec" }
+openhal.link     = { path = "../link" }
+mcpplibs.openkal = ">=0.27.1, <0.28.0"
+
+[target.linux.dependencies]
+mcpplibs.openkal-linux = ">=0.28.6, <0.29.0"
+[target.macos.dependencies]
+mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
+[target.windows.dependencies]
+mcpplibs.openkal-windows = "0.24.14"
+
+# Vulkan's loader, which finds the drivers of a system: of the index, which has none for Linux on arm64.
+[target.'cfg(any(windows, all(linux, not(arch = "aarch64"))))'.dependencies]
+compat.vulkan         = "1.4.357.3"
+compat.vulkan-headers = "1.4.357.0"
+# NVIDIA's encoder, whose library is the driver's and loaded while this runs.
+compat.nv-codec-headers = "12.1.14.1"
+
+[build]
+sources = ["src/units.cppm", "src/system.cppm", "src/native/program.cpp"]
+[target.'cfg(any(windows, all(linux, not(arch = "aarch64"))))'.build]
+sources = ["src/native/vulkan/*.cppm", "src/native/vulkan/*.cpp", "src/native/nvidia/*.cppm", "src/native/nvidia/*.cpp", "src/native/khronos.cpp"]
+[target.macos.build]
+sources = ["src/native/videotoolbox.cpp"]
+ldflags = ["-Wl,-framework,VideoToolbox", "-Wl,-framework,CoreMedia", "-Wl,-framework,CoreVideo", "-Wl,-framework,CoreFoundation"]
+[target.'cfg(all(linux, arch = "aarch64"))'.build]
+sources = ["src/native/none.cpp"]
+
+[dev-dependencies]
+mcpplibs.mtest        = "0.11.6"
+openhal.client        = { path = "../client" }
+openhal.codec-testing = { path = "../codec/tests/support" }
+openhal.far           = { path = "../far" }
+openhal.far-testing   = { path = "../far/tests/support" }
+openhal.display       = { path = "../display", default-features = false }
+openlifa.openhal-conformance = "0.8.0"
+
+[test]
+programs = "directory"
+discover = ["tests/*.cpp"]

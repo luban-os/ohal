@@ -6,6 +6,7 @@ export module openhal.virtio.input;
 import std;
 import openhal.machine;
 import openhal.virtio;
+import openhal.virtio.layout;
 
 export namespace openhal::virtio {
 
@@ -41,15 +42,15 @@ namespace openhal::virtio {
 
 namespace {
 
-constexpr std::uint32_t kEvents = 0, kStatus = 1;
-// What the guest selects (virtio 1.2 §5.8.2), and the types and codes of Linux's input layer.
-constexpr std::uint8_t  kName = 0x01, kIds = 0x03, kProperties = 0x10, kEventBits = 0x11, kAxis = 0x12;
+namespace of = layout::input;
+constexpr std::uint32_t kEvents = of::kEvents, kStatus = of::kStatus;
+// The types and codes of Linux's input layer.
 constexpr std::uint16_t kSync = 0, kKey = 1, kRelative = 2, kAbsolute = 3, kRepeat = 0x14;
 constexpr std::uint16_t kX = 0, kY = 1, kSlot = 0x2f, kContactX = 0x35, kContactY = 0x36, kContact = 0x39;
 constexpr std::uint16_t kHorizontalWheel = 6, kWheel = 8, kLeft = 0x110, kTouch = 0x14a;
 constexpr std::uint16_t kLastKey = 248;                   // the keys of a keyboard: codes 1 to this
 constexpr std::int32_t  kContacts = 10;
-constexpr std::size_t   kSpace = 136, kUnion = 8;
+constexpr std::size_t   kData = __builtin_offsetof(of::Config, data);
 
 // The codes of one type a kind of device gives.
 std::vector<std::uint16_t> codes(Input::Kind kind, std::uint16_t type) {
@@ -69,40 +70,35 @@ std::vector<std::uint16_t> codes(Input::Kind kind, std::uint16_t type) {
     return out;
 }
 
-void put16(std::span<std::byte> into, std::uint16_t v) { into[0] = static_cast<std::byte>(v), into[1] = static_cast<std::byte>(v >> 8); }
-void put32(std::span<std::byte> into, std::uint32_t v) { put16(into, static_cast<std::uint16_t>(v)), put16(into.subspan(2), static_cast<std::uint16_t>(v >> 16)); }
-
 }  // namespace
 
-Input::Input(Kind kind, std::function<void()> room) : Mmio("input", 18, 2, 0), kind_(kind), room_(std::move(room)) {
-    config_.resize(kSpace);
+Input::Input(Kind kind, std::function<void()> room) : Mmio("input", layout::device::input, 2, 0), kind_(kind), room_(std::move(room)) {
+    config_.resize(sizeof(of::Config));
 }
 
 // What the selection stands for, in the union and its size.
 void Input::answer() {
     const auto select = std::to_integer<std::uint8_t>(config_[0]), which = std::to_integer<std::uint8_t>(config_[1]);
     std::ranges::fill(std::span(config_).subspan(2), std::byte{0});
-    const std::span into = std::span(config_).subspan(kUnion);
+    const std::span into = std::span(config_).subspan(kData);
     std::size_t size = 0;
-    if (select == kName && which == 0) {
+    const auto says = [&](const auto& one) { std::ranges::copy(bytes_of(one), into.begin()), size = sizeof one; };
+    if (select == of::select::name && which == 0) {
         const std::string_view name = kind_ == Kind::keyboard ? "openhal keyboard" : kind_ == Kind::pointer ? "openhal pointer" : "openhal touch screen";
         size = name.size();
         std::ranges::transform(name, into.begin(), [](char c) { return static_cast<std::byte>(c); });
-    } else if (select == kIds && which == 0) {
-        size = 8;
-        const std::array<std::uint16_t, 4> ids{0x06, 0x4f48, static_cast<std::uint16_t>(1 + static_cast<int>(kind_)), 1};    // a virtual bus
-        for (std::size_t i = 0; i < ids.size(); ++i) put16(into.subspan(2 * i), ids[i]);
-    } else if (select == kProperties && which == 0 && kind_ == Kind::touch) {
+    } else if (select == of::select::ids && which == 0) {
+        says(of::Ids{.bus = 0x06, .vendor = 0x4f48, .product = static_cast<std::uint16_t>(1 + static_cast<int>(kind_)), .version = 1});    // a virtual bus
+    } else if (select == of::select::properties && which == 0 && kind_ == Kind::touch) {
         size = 1;
         into[0] = std::byte{1 << 1};    // the screen is what is touched
-    } else if (select == kEventBits) {
+    } else if (select == of::select::events) {
         for (const auto code : codes(kind_, which)) {
             into[code / 8] |= std::byte{1} << (code % 8);
             size = std::max<std::size_t>(size, code / 8 + 1);
         }
-    } else if (select == kAxis && std::ranges::contains(codes(kind_, kAbsolute), std::uint16_t{which})) {
-        size = 20;    // least, most, fuzz, flat, resolution
-        put32(into.subspan(4), static_cast<std::uint32_t>(which == kSlot ? kContacts - 1 : which == kContact ? 0xffff : machine::kAxisMost));
+    } else if (select == of::select::axis && std::ranges::contains(codes(kind_, kAbsolute), std::uint16_t{which})) {
+        says(of::Axis{.least = 0, .most = static_cast<std::uint32_t>(which == kSlot ? kContacts - 1 : which == kContact ? 0xffff : machine::kAxisMost), .fuzz = 0, .flat = 0, .resolution = 0});
     }
     config_[2] = static_cast<std::byte>(size);
 }
@@ -130,10 +126,7 @@ bool Input::give(std::span<const machine::InputEvent> report) {
         const auto chain = take(kEvents);
         if (!chain) break;    // the queue cannot be followed: the device has stopped
         const auto event = i < report.size() ? report[i] : machine::InputEvent{kSync, 0, 0};
-        std::array<std::byte, 8> bytes;
-        put16(bytes, event.type);
-        put16(std::span(bytes).subspan(2), event.code);
-        put32(std::span(bytes).subspan(4), static_cast<std::uint32_t>(event.value));
+        const auto bytes = bytes_of(of::Event{event.type, event.code, static_cast<std::uint32_t>(event.value)});
         const bool fits = length(chain->writable) >= bytes.size();
         finish(kEvents, *chain, fits ? static_cast<std::uint32_t>(scatter(*chain, 0, bytes)) : 0);
     }

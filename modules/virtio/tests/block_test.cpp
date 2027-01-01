@@ -40,6 +40,7 @@ struct Held {
     }
     bool flush() { ++calls; ++flushes; return true; }
     bool discard(std::uint64_t at, std::uint64_t length) { ++calls; discarded.emplace_back(at, length); return true; }
+    disk::Traits traits() const { return {.apart = 4096}; }
 };
 static_assert(disk::Disk<Held>);
 
@@ -99,8 +100,9 @@ UTest Virtio__ABlockDeviceReadsAndWritesItsDisk{"Virtio.ABlockDeviceReadsAndWrit
     expect(eq(guest.read_register(0x008), 2u));
     expect(eq(config(guest, 0, 8), std::uint64_t{4096}));
     expect(eq(config(guest, 20, 4), std::uint64_t{512}));
+    expect(eq(config(guest, 24, 1), std::uint64_t{3}));    // eight sectors are one block of its medium
     expect(eq(config(guest, 16, 2) * config(guest, 18, 1) * config(guest, 19, 1), std::uint64_t{4 * 16 * 63}));
-    for (const std::uint32_t bit : {2u, 4u, 6u, 9u, 13u, 14u}) expect((features(guest) >> bit & 1) != 0) << bit;
+    for (const std::uint32_t bit : {2u, 4u, 6u, 9u, 10u, 13u, 14u}) expect((features(guest) >> bit & 1) != 0) << bit;
     expect((features(guest) >> 5 & 1) == 0);    // not read-only
     guest.start(1);
 

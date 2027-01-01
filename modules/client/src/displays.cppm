@@ -43,6 +43,8 @@ public:
     std::optional<Canvas> next(std::uint32_t width, std::uint32_t height);
     // It is drawn: what of it is other than in the last one shown. Its number.
     std::uint64_t show(std::vector<display::Rect> changed);
+    // In the place of one of these, a picture that lies in other memory of this provider's: it stays as it is until a later one is shown.
+    std::uint64_t show(const Memory& memory, std::uint64_t offset, std::uint32_t stride, std::uint32_t width, std::uint32_t height);
     // The provider's answer; true when it is of these.
     bool shown(const display::Shown& shown);
     bool waits() const { return waits_; }
@@ -108,6 +110,13 @@ std::uint64_t Pictures::show(std::vector<display::Rect> changed) {
     if (changed.empty()) changed.push_back({0, 0, static_cast<std::int32_t>(one.width), static_cast<std::int32_t>(one.height)});
     last_  = std::move(changed);
     draws_ = 1 - draws_;
+    waits_ = true;
+    return number_;
+}
+
+std::uint64_t Pictures::show(const Memory& memory, std::uint64_t offset, std::uint32_t stride, std::uint32_t width, std::uint32_t height) {
+    of_->say(display::Frame{display_, ++number_, memory.id(), offset, stride, width, height, {}});
+    for (auto& one : two_) one.width = one.height = 0;    // neither has anything of it
     waits_ = true;
     return number_;
 }

@@ -6,6 +6,7 @@ export module openhal.virtio.net;
 import std;
 import openhal.machine;
 import openhal.virtio;
+import openhal.virtio.layout;
 
 export namespace openhal::virtio {
 
@@ -39,20 +40,17 @@ namespace openhal::virtio {
 
 namespace {
 
-constexpr std::uint32_t kReceive = 0, kTransmit = 1;
-constexpr std::size_t   kHeader = 12, kEthernet = 14, kTag = 4;    // virtio_net_hdr of version 1
-// Features: the MTU, the address and the link's status are in the configuration.
-constexpr std::uint64_t kMtu = 1ull << 3, kMac = 1ull << 5, kStatus = 1ull << 16;
+namespace of = layout::net;
+constexpr std::uint32_t kReceive = of::kReceives, kTransmit = of::kSends;
+constexpr std::size_t   kHeader = sizeof(of::Header), kEthernet = 14, kTag = 4;
 
 }  // namespace
 
 Net::Net(const Address& address, machine::SendFrame send, std::function<void()> room, std::uint16_t mtu)
-    : Mmio("network", 1, 2, kMtu | kMac | kStatus), send_(std::move(send)), room_(std::move(room)), longest_(mtu + kEthernet + kTag) {
-    config_.resize(12);
-    std::ranges::transform(address, config_.begin(), [](std::uint8_t b) { return static_cast<std::byte>(b); });
-    config_[6] = std::byte{1};    // the link is up
-    config_[10] = static_cast<std::byte>(mtu);
-    config_[11] = static_cast<std::byte>(mtu >> 8);
+    : Mmio("network", layout::device::network, 2, of::feature::mtu | of::feature::address | of::feature::status), send_(std::move(send)), room_(std::move(room)), longest_(mtu + kEthernet + kTag) {
+    of::Config is{.address = {}, .status = of::Config::up, .queue_pairs = 0, .mtu = mtu};
+    std::ranges::copy(address, is.address);
+    config_ = bytes_of(is);
 }
 
 bool Net::receive(std::span<const std::byte> frame) {
@@ -63,8 +61,9 @@ bool Net::receive(std::span<const std::byte> frame) {
         waiting_ = true;
         return false;
     }
-    std::array<std::byte, kHeader> header{};
-    header[10] = std::byte{1};    // the buffers the frame takes
+    of::Header is{};
+    is.buffers = 1;    // that the frame takes
+    const auto header = bytes_of(is);
     std::size_t written = 0;
     if (length(chain->writable) >= header.size() + frame.size())
         written = scatter(*chain, 0, header) + scatter(*chain, header.size(), frame);

@@ -1,0 +1,14 @@
+# A network between two sides in one program, for the cases of openhal.far and of what is made of it.
+[package]
+namespace = "openhal"
+name      = "far-testing"
+version   = "0.1.0"
+
+[targets.far-testing]
+kind = "lib"
+
+[dependencies]
+openlifa.openhal = "0.8.0"
+
+[build]
+sources = ["src/*.cppm"]
