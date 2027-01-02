@@ -125,9 +125,10 @@ Shares::~Shares() {
 bool Shares::puts(unsigned long window, unsigned depth, const Picture& picture, std::span<const Rect> changed) {
     auto& s = *state_;
     if (changed.empty() || picture.stride % 4 != 0 || picture.stride / 4 > 32767 || picture.height > 32767 || picture.offset > 0xffff'ffff || !picture.memory->file().file()) return false;
-    // What is asked of memory that is shorter by now would be an error that ends this program.
+    // What is asked beyond the memory is an error that ends this program. A server counts the last row whole, where openhal lets it
+    // end with the picture; and the memory may be shorter than it was.
     struct stat is {};
-    if (::fstat(State::descriptor(*picture.memory), &is) != 0 || static_cast<std::uint64_t>(is.st_size) < picture.memory->size()) return false;
+    if (::fstat(State::descriptor(*picture.memory), &is) != 0 || picture.offset + std::uint64_t{picture.stride} * picture.height > static_cast<std::uint64_t>(is.st_size)) return false;
     const auto segment = s.segment(picture.memory);
     if (!segment) return false;
     auto& context = s.contexts[window];

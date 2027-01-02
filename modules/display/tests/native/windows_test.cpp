@@ -381,11 +381,24 @@ UTest Windows__APictureIsSeenFromWhereItLies{"Windows.APictureIsSeenFromWhereItL
                 held(shows(++number, {}) && is_seen(width, height), std::format("picture {} in a window of {} by {}", number, width, height));
             }
         }
+        // A picture whose last row ends with it, at the end of its memory: a server counts that row whole, and has not so much.
+        constexpr std::uint32_t kShort = 30;
+        const auto              small = (std::uint64_t{kStride} * kShort + unit - 1) / unit * unit, last = small - (std::uint64_t{kStride} * (kShort - 1) + kWidth * 4);
+        const auto              own = c.memory(small);
+        c.send(provider::Memory{2, small});
+        c.resizes(kOne, kWidth, kShort);
+        held(until<Display>(c, [&](const Display& d) { return Mode::of(d.mode).height == kShort; }).has_value(), "the window is as low as the picture");
+        for (int i = 0; i < 3; ++i) {
+            std::ranges::generate(picture, [&] { return random() & 0xffffffu; });
+            for (std::uint32_t y = 0; y < kShort; ++y) std::memcpy(own.data() + last + std::uint64_t{kStride} * y, picture.data() + std::size_t{y} * kWidth, std::size_t{kWidth} * 4);
+            c.send(Frame{.display = kOne, .number = ++number, .memory = 2, .offset = last, .stride = kStride, .width = kWidth, .height = kShort});
+            held(until<Shown>(c, [&](const Shown& s) { return s.number == number; }).has_value() && is_seen(kWidth, kShort), "a picture that ends where its memory does");
+        }
         // A program that makes its memory shorter harms its own pictures, and nothing of a server's that reads them. Elsewhere it ends who has them mapped here.
-        if (!looks_at(kOne, 1, 1) || kal_fs_truncate(kal_file{c.made.back()->file().file()}, 0) != kal_ok) return;
+        if (!looks_at(kOne, 1, 1) || kal_fs_truncate(kal_file{c.made.front()->file().file()}, 0) != kal_ok) return;
         c.send(Frame{.display = kOne, .number = ++number, .memory = 1, .offset = kFirst, .stride = kStride, .width = kWidth, .height = kHeight});
         held(until<Shown>(c, [&](const Shown& s) { return s.number == number; }).has_value(), "the windows are there still");
-        const auto seen = looks_at(kOne, kWidth, kHeight);
+        const auto seen = looks_at(kOne, kWidth, kShort);
         held(!seen || !seen->empty(), "and the server");
     });
     for (const auto& line : wrong) expect(false) << line;
