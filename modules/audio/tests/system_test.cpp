@@ -124,8 +124,10 @@ UTest System__ASmallRoomIsHeardSoon{"System.ASmallRoomIsHeardSoon", tag{"audio"}
         const std::vector<std::byte> quiet(room / 4 * format.frame_bytes());
         while ((*stream)->put(quiet) != 0) {}
         (*stream)->start();
-        // An endpoint nobody has used for a while begins when it likes.
-        expect(fatal((*stream)->wait(room / 4, 10s))) << (*stream)->closed().value_or("nothing was taken");
+        // A first quarter is taken before anything is heard, and more once the endpoint begins: one that nobody has used for a while does when it
+        // likes (PulseAudio's without a device has two seconds of silence made by then).
+        expect(fatal((*stream)->wait(room / 2, 10s))) << (*stream)->closed().value_or("the endpoint did not begin");
+        while ((*stream)->put(quiet) != 0) {}
         std::vector<double> all;
         // It is told a few times a second; the first is none of it yet.
         for (const auto begun = std::chrono::steady_clock::now(); std::chrono::steady_clock::now() - begun < 1500ms;) {
