@@ -63,12 +63,38 @@ public:
     virtual void wake() = 0;    // from any thread
 };
 
+// What the displays mean to a person who has the system read them (§6.19 to §6.21), for a backend whose system can: which display speaks what, and a
+// connection for each protocol while somebody reads. What passes there is the backend's. On the thread the conversation is on.
+class Subjects {
+public:
+    // The protocols the backend has words for, and the most that who reads may have done.
+    explicit Subjects(std::vector<std::string> protocols = {}, May most = May::read) : protocols_{std::move(protocols)}, most_{most} {}
+    void begin(Talk& talk) { talk_ = &talk, speak_.clear(), settle(); }
+    void speaks(const Speaks& what);
+    void gone(std::uint32_t display);
+    // Whether somebody reads, as the system says it.
+    void read(bool somebody);
+    std::optional<Speaks> of(std::uint32_t display) const;
+    // The backend's end of a protocol's connection; none while nobody reads or no display speaks it. Whoever keeps one lets it go as it ends.
+    std::shared_ptr<link::End> end(const std::string& protocol) const;
+
+private:
+    void settle();
+    Talk*                                             talk_ { nullptr };
+    std::vector<std::string>                          protocols_;
+    May                                               most_;
+    bool                                              read_ { false };
+    std::map<std::uint32_t, Speaks>                   speak_;
+    std::map<std::string, std::shared_ptr<link::End>> ends_;
+};
+
 // The conversation with one user, until either side ends it. `parts`: those of the backend's that were given; none: all.
 void serve(std::shared_ptr<link::End> end, Backend& backend, std::span<const std::string> parts = {});
 // In the place of a hello.
 void refuse(link::End& end, std::vector<std::string> reasons);
 
-// Files as a message carries them: opened to be read (`writes`: made, to be written), in messages of a few; one that cannot be is left out.
+// Files as a message carries them: opened to be read (`writes`: to be written, and made where there is none; one that is there keeps what it holds
+// until its user writes), in messages of a few; one that cannot be is left out.
 void say_files(Talk& talk, std::uint64_t number, std::span<const std::filesystem::path> files, bool writes = false);
 // Bytes as a message carries them: a file with no name; nothing where there are none.
 void say_bytes(Talk& talk, std::uint64_t number, std::string_view type, std::optional<std::span<const std::byte>> bytes);
@@ -228,6 +254,8 @@ private:
                              [&](const Offer& o) { return parts_.states(o.place == Place::over ? part::drop : part::exchange); },
                              [&](const Ask&) { return parts_.states(part::exchange) || parts_.states(part::drop); },
                              [&](const Pick&) { return parts_.states(part::pick); },
+                             [&](const Speaks&) { return parts_.states(part::subject); },
+                             [&](const Reader&) { return parts_.states(part::subject); },
                              [&](const Display& d) { return parts_.states(d.origin == Origin::hosted ? part::hosted : part::display); },
                              [&]<class M>(const M&) {
                                  if constexpr (std::is_same_v<M, Open> || std::is_same_v<M, Shut> || std::is_same_v<M, Set> || std::is_same_v<M, Areas>
@@ -333,6 +361,9 @@ private:
                 backend_.told(message);
             },
             [&](const Give&) {},    // one that is no longer waited for
+            [&](const Speaks& s) {
+                if (const auto* const on = drawn(s.display); on && on->is.origin == Origin::hosted) backend_.told(message);
+            },
             [&](const Pick& p) {
                 // It is a name and no place: where it would be saved is the person's to say.
                 auto pick = p;
@@ -366,6 +397,37 @@ private:
 
 void serve(std::shared_ptr<link::End> end, Backend& backend, std::span<const std::string> parts) { Conversation{std::move(end), backend, parts}.run(); }
 
+void Subjects::speaks(const Speaks& what) {
+    what.protocol.empty() ? void(speak_.erase(what.display)) : void(speak_.insert_or_assign(what.display, what));
+    settle();
+}
+void Subjects::gone(std::uint32_t display) { speak_.erase(display), settle(); }
+void Subjects::read(bool somebody) { read_ = somebody, settle(); }
+
+std::optional<Speaks> Subjects::of(std::uint32_t display) const {
+    const auto at = speak_.find(display);
+    return at == speak_.end() ? std::nullopt : std::optional(at->second);
+}
+std::shared_ptr<link::End> Subjects::end(const std::string& protocol) const {
+    const auto at = ends_.find(protocol);
+    return at == ends_.end() ? nullptr : at->second;
+}
+
+// One that is no longer wanted ends, and who wants it after that has another: nothing of what was said there stays.
+void Subjects::settle() {
+    for (const auto& protocol : protocols_) {
+        const bool wanted = read_ && talk_ && std::ranges::contains(speak_ | std::views::values, protocol, &Speaks::protocol);
+        if (const auto at = ends_.find(protocol); at != ends_.end() && !wanted) {
+            at->second->shut();
+            ends_.erase(at);
+        } else if (at == ends_.end() && wanted)
+            if (auto made = link::End::opened()) {
+                ends_.emplace(protocol, std::move(made->first));
+                talk_->say(Reader{protocol, most_}, std::span(&made->second, 1));
+            }
+    }
+}
+
 void refuse(link::End& end, std::vector<std::string> reasons) { end.send(encode(Refused{std::move(reasons)})); }
 
 void say_files(Talk& talk, std::uint64_t number, std::span<const std::filesystem::path> files, bool writes) {
@@ -387,7 +449,7 @@ void say_files(Talk& talk, std::uint64_t number, std::span<const std::filesystem
             if (kal_fs_dir_attenuate(dir, &only_read, &dir) != kal_ok) continue;
             handles.emplace_back(kal_handle{kal::kind::dir, dir.h});
         } else {
-            const auto how = writes ? kal::fs::open::write | kal::fs::open::create | kal::fs::open::truncate : kal::fs::open::read;
+            const auto how = writes ? kal::fs::open::write | kal::fs::open::create : kal::fs::open::read;
             if (kal_fs_open(at.base, rest, size, how.bits, &file) != kal_ok) continue;
             handles.emplace_back(kal_handle{kal::kind::file, file.h});
         }

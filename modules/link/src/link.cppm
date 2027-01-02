@@ -82,6 +82,8 @@ public:
 
     // The two ends of a new one.
     static std::expected<std::pair<std::shared_ptr<End>, std::shared_ptr<End>>, std::string> pair();
+    // One end of a new one, and the handle of the other, which a message takes to who is to have it.
+    static std::expected<std::pair<std::shared_ptr<End>, Held>, std::string> opened();
     // The one this program was started with as its input, or none.
     static std::shared_ptr<End> given();
 
@@ -261,10 +263,14 @@ End::~End() {
     kal_close(kal_handle{kal::kind::conn, connection_});
 }
 
-std::expected<std::pair<std::shared_ptr<End>, std::shared_ptr<End>>, std::string> End::pair() {
+std::expected<std::pair<std::shared_ptr<End>, Held>, std::string> End::opened() {
     kal_conn a{}, b{};
     if (kal_conn_pair(kal::conn::messages_with_handles.bits, &a, &b) != kal_ok) return std::unexpected("no connection can be made");
-    return std::pair{std::make_shared<End>(a.h), std::make_shared<End>(b.h)};
+    return std::pair{std::make_shared<End>(a.h), Held{kal_handle{kal::kind::conn, b.h}}};
+}
+
+std::expected<std::pair<std::shared_ptr<End>, std::shared_ptr<End>>, std::string> End::pair() {
+    return opened().transform([](auto made) { return std::pair{std::move(made.first), std::make_shared<End>(made.second.release().h)}; });
 }
 
 std::shared_ptr<End> End::given() {

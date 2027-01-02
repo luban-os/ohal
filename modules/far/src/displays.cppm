@@ -85,7 +85,7 @@ public:
 
     std::vector<std::string> parts() const override {
         auto all = hello_.parts;
-        std::erase(all, std::string(provider::kFar));
+        std::erase_if(all, [](const std::string& p) { return p == provider::kFar || p == d::part::subject; });    // a stream passes no connection
         return all;
     }
     bool copies() const override { return true; }
@@ -262,6 +262,7 @@ private:
     // Everything there is, is unplugged (§3.15): what is held is let go, and nobody is led to think that it may come back.
     void ends(const std::string& why) {
         if (std::exchange(ended_, true)) return;
+        line_.shut();
         for (const auto n : input_) talk_->let_go(n, now()), talk_->say(Gone{n, why});
         for (const auto& [n, s] : all_) talk_->say(Gone{n, why});
         input_.clear(), all_.clear();

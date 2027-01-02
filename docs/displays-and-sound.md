@@ -28,6 +28,11 @@ taken away. A monitor is there by itself. Both are one class, and a program that
 - **What is not given is not there**: `--parts=display,hosted` is a provider without a clipboard and without files.
 - **Displays in memory may be many programs' in one.** Their memories are read there and not mapped: a file its owner makes shorter
   under a mapping ends the program that reads it, and a read tells of it. `most_pixels` bounds the memory of one user's displays.
+- **What is saved over keeps what it held** until the program writes, which then gives the file its length. A program that ends before has
+  lost nobody anything.
+- **What a display means goes past the pictures.** For a person who has the system read the screen, `provider.cppm` keeps which display speaks
+  which protocol (`Subjects`) and makes a connection for each as long as somebody reads. The displays in memory have this part. The
+  system's windows do not state it yet: what is said there has to be put in the words of AT-SPI, UI Automation and NSAccessibility first.
 - A key is told by its place on the keyboard (evdev's numbers), and what it writes is told apart from that as text.
 
 ## `openhal-audio`

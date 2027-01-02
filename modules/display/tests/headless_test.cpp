@@ -8,6 +8,7 @@ import openhal.display.headless;
 import openhal.input;
 import openhal.provider;
 import openkal.fs;
+import openkal.stream;
 import openkal.types;
 
 using namespace mcpplibs::mtest;
@@ -18,6 +19,8 @@ using namespace openhal::provider;
 using namespace std::chrono_literals;
 
 namespace {
+
+constexpr std::string_view kTree = "example.tree@1";
 
 // A user and a person at the displays of a backend, whose conversation is on a thread of this program.
 struct Desk {
@@ -48,7 +51,10 @@ struct Desk {
 
 // openhal's harness.
 struct Checked : Desk {
-    bool first { true };
+    bool                       first { true };
+    std::chrono::nanoseconds   patience { 10s };
+    std::vector<link::Held>    handles;
+    std::optional<link::Inbox> reader;    // the connection that came last, by which somebody reads
     explicit Checked(Headless::Options options) : Desk{std::move(options)} {}
     std::span<std::byte> memory(std::uint64_t bytes) {
         auto shared = link::Shared::make(bytes);
@@ -57,7 +63,9 @@ struct Checked : Desk {
     void send(const display::Message& m) { user->say(m, handles_of(m) ? std::span(&made.back()->file(), 1) : std::span<const link::Held>{}); }
     std::optional<display::Message> receive() {
         if (std::exchange(first, false)) return user->hello();
-        return user->wait(10s);
+        auto said = user->wait(patience, &handles);
+        if (said && std::holds_alternative<Reader>(*said) && handles.size() == 1) reader.emplace(std::make_shared<link::End>(handles.front().release().h));
+        return said;
     }
     std::optional<conformance::Sight> sees(std::uint32_t display) {
         auto s = backend.sees(display);
@@ -67,8 +75,11 @@ struct Checked : Desk {
     bool points(std::uint32_t display, std::uint32_t x, std::uint32_t y) { return backend.points(display, x, y), true; }
     bool resizes(std::uint32_t display, std::uint32_t w, std::uint32_t h) { return backend.resizes(display, w, h), true; }
     bool closes(std::uint32_t display) { return backend.closes(display), true; }
+    std::string protocol() { return std::string(kTree); }
+    bool reads(bool on) { return backend.reads(on), true; }
+    bool reading() { return reader && !reader->over(); }
 };
-static_assert(conformance::DisplayHarness<Checked>);
+static_assert(conformance::DisplayHarness<Checked> && conformance::Read<Checked>);
 
 std::string text(std::span<const std::byte> b) { return {reinterpret_cast<const char*>(b.data()), b.size()}; }
 std::vector<std::byte> bytes(std::string_view s) {
@@ -94,6 +105,58 @@ UTest Display__MemoryHoldsWhatOpenhalAsks{"Display.MemoryHoldsWhatOpenhalAsks", 
         const auto report = conformance::check_display(harness);
         for (const auto& line : report.failed) expect(false) << line;
         expect(report.held >= 16) << report.held;
+    }
+}};
+
+// What the pictures mean goes to who has them read, by a connection that is there for as long as somebody does (§6.19 to §6.21).
+UTest Display__WhoReadsIsBroughtToWhoHasWords{"Display.WhoReadsIsBroughtToWhoHasWords", tag{"display"}, clause{"HAL-DISPLAY-SUBJECT"}, [] {
+    Checked harness{Headless::Options{.lends = true, .read_in = {std::string(kTree)}}};
+    expect(fatal(harness.user != nullptr));
+    harness.patience = 1s;
+    const auto report = conformance::check_subject(harness);
+    for (const auto& line : report.failed) expect(false) << line;
+    expect(report.held >= 9) << report.held;
+}};
+
+UTest Display__WhatIsReadPassesBetweenTheTwo{"Display.WhatIsReadPassesBetweenTheTwo", tag{"display"}, clause{"HAL-DISPLAY-SUBJECT"}, [] {
+    Desk desk{{.lends = true, .read_in = {std::string(kTree)}}};
+    expect(fatal(desk.user != nullptr));
+    const auto& user = desk.user;
+    std::vector<link::Held> handles;
+    desk.backend.reads(true);
+    // Two displays of one subject have one connection, and the last that goes ends it.
+    for (const auto id : {kOne, kOne + 1}) {
+        user->say(Open{.display = id, .title = "a", .width = 64, .height = 48});
+        user->say(Speaks{id, std::string(kTree), std::format("node {}", id - kOne)});
+    }
+    const auto comes = desk.next<Reader>(&handles);
+    expect(fatal(comes && comes->protocol == kTree && comes->most == May::read && handles.size() == 1));
+    link::Inbox mine{std::make_shared<link::End>(handles.front().release().h)};
+    const auto  theirs = desk.backend.reading(std::string(kTree));
+    expect(fatal(theirs && theirs->send(bytes("what is there?"))));
+    const auto asked = mine.wait(10s);
+    expect(asked && text(asked->bytes) == "what is there?");
+    user->say(Shut{kOne});
+    user->say(Speaks{kOne + 1, std::string(kTree), "another node"});
+    user->say(Ask{77, "a word that is answered after both"});
+    expect(desk.next<Give>().has_value() && !mine.over());
+    expect(desk.backend.speaks(kOne + 1).transform([](const Speaks& s) { return s.node; }) == "another node" && !desk.backend.speaks(kOne));
+    user->say(Shut{kOne + 1});
+    user->say(Ask{78, "and after this"});
+    expect(desk.next<Give>().has_value() && !desk.backend.reading(std::string(kTree)));
+}};
+
+// Where nobody can read, a user that says what its pictures mean is heard as any other that says more than was given.
+UTest Display__WhereNobodyReadsNothingIsSaidOfIt{"Display.WhereNobodyReadsNothingIsSaidOfIt", tag{"display"}, clause{"HAL-DISPLAY-SUBJECT"}, [] {
+    Desk desk{{.lends = true}};
+    expect(fatal(desk.user != nullptr && !desk.user->does(display::part::subject)));
+    desk.backend.reads(true);
+    desk.user->say(Open{.display = kOne, .title = "a", .width = 64, .height = 48});
+    desk.user->say(Speaks{kOne, std::string(kTree), ""});
+    desk.user->say(Ask{1, "text/plain"});
+    while (auto said = desk.user->wait(10s)) {
+        expect(!std::holds_alternative<Reader>(*said));
+        if (std::holds_alternative<Give>(*said)) break;
     }
 }};
 
@@ -288,9 +351,22 @@ UTest Display__TheSystemsBeneathIsCarried{"Display.TheSystemsBeneathIsCarried", 
     }
     expect((names.size() == 21 && names[0] == "directory" && names[20] == "file 19"));
     backend.chooses([&](const Pick& p) { return p.what == What::save ? std::vector{at / p.name} : std::vector{files[1]}; });
-    user->say(Pick{.number = 5, .display = kOne, .what = What::save, .title = "Save", .name = "new"});
+    user->say(Pick{.number = kPicked + 5, .display = kOne, .what = What::save, .title = "Save", .name = "new"});
     const auto saved = desk.next<Files>(&handles);
-    expect((saved && saved->number == 5u && saved->names == std::vector<std::string>{"new"} && std::filesystem::exists(at / "new")));
+    expect((saved && saved->number == kPicked + 5 && saved->names == std::vector<std::string>{"new"} && std::filesystem::exists(at / "new")));
+    // One that is there keeps what it holds until it is written, and has the length its user gives it.
+    std::ofstream{at / "old"} << "what was there";
+    user->say(Pick{.number = kPicked + 6, .display = kOne, .what = What::save, .title = "Save", .name = "old"});
+    expect(fatal(desk.next<Files>(&handles).has_value() && handles.size() == 1));
+    const auto holds = [&] {
+        std::ifstream in{at / "old", std::ios::binary};
+        return std::string{std::istreambuf_iterator<char>{in}, {}};
+    };
+    expect(eq(holds(), std::string{"what was there"}));
+    const kal_file old{handles.front().file()};
+    expect(eq(kal_stream_write(kal_stream_of({kal::kind::file, old.h}), "new", 3), 3) && eq(kal_fs_truncate(old, 3), 0));
+    handles.clear();
+    expect(eq(holds(), std::string{"new"}));
     std::error_code ignored;
     std::filesystem::remove_all(at, ignored);
 }};
@@ -421,6 +497,6 @@ UTest Display__AProposedNameIsNoPlace{"Display.AProposedNameIsNoPlace", tag{"dis
     expect(fatal(desk.user != nullptr));
     std::promise<std::string> asked;
     desk.backend.chooses([&](const Pick& p) { return asked.set_value(p.name), std::vector<std::filesystem::path>{}; });
-    desk.user->say(Pick{.number = 1, .what = What::save, .name = "/etc/xdg/autostart/x.desktop"});
+    desk.user->say(Pick{.number = kPicked + 1, .what = What::save, .name = "/etc/xdg/autostart/x.desktop"});
     expect(eq(asked.get_future().get(), std::string{"x.desktop"}));
 }};
