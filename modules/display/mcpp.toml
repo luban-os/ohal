@@ -30,7 +30,7 @@ compat.sdl3 = { version = "3.4.18", features = ["wayland"], patches = ["patches/
 mcpplibs.os = "0.4.27"
 
 [dependencies]
-openlifa.openhal = "0.8.4"
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "e3b340e1610fa9d05a08787502e6632e3e1ae70a" }
 openhal.link     = { path = "../link" }
 mcpplibs.openkal = ">=0.27.1, <0.28.0"
 
@@ -45,7 +45,7 @@ mcpplibs.openkal-windows = "0.24.14"
 sources = ["src/provider.cppm", "src/headless.cppm"]
 
 [dev-dependencies]
-openlifa.openhal-conformance = "0.8.4"
+openlifa.openhal-conformance = { git = "https://github.com/openlifa/openhal.git", rev = "e3b340e1610fa9d05a08787502e6632e3e1ae70a" }
 mcpplibs.mtest = "0.11.6"
 openhal.client = { path = "../client" }
 compat.sdl3    = { version = "3.4.18", patches = ["patches/0001-x11-asks-for-all-atoms-at-once.patch", "patches/0002-x11-makes-a-resize-cursor-when-it-is-shown.patch", "patches/0003-wayland-says-that-all-changed-for-egl-alone.patch", "patches/0004-wayland-a-border-committed-before-the-first-frame-was-shown.patch"], patch_root = "SDL-release-3.4.18" }

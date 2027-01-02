@@ -16,7 +16,7 @@ main = "src/main.cpp"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = "0.8.4"
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "e3b340e1610fa9d05a08787502e6632e3e1ae70a" }
 openhal.codec    = { path = "../codec" }
 openhal.link     = { path = "../link" }
 mcpplibs.openkal = ">=0.27.1, <0.28.0"
@@ -52,7 +52,7 @@ openhal.codec-testing = { path = "../codec/tests/support" }
 openhal.far           = { path = "../far" }
 openhal.far-testing   = { path = "../far/tests/support" }
 openhal.display       = { path = "../display", default-features = false }
-openlifa.openhal-conformance = "0.8.4"
+openlifa.openhal-conformance = { git = "https://github.com/openlifa/openhal.git", rev = "e3b340e1610fa9d05a08787502e6632e3e1ae70a" }
 
 [test]
 programs = "directory"

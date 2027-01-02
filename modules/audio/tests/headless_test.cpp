@@ -133,6 +133,42 @@ UTest Audio__AStreamIsAsLoudAsItsProgramSays{"Audio.AStreamIsAsLoudAsItsProgramS
     }
 }};
 
+// openhal §5.8: where much may lie the computer wakes seldom, where little may often, and the change of it while it plays leaves nothing out.
+UTest Audio__WhereMuchMayLieItWakesSeldom{"Audio.WhereMuchMayLieItWakesSeldom", tag{"audio"}, clause{"HAL-AUDIO"}, [] {
+    Room room{{.keeps = 480000}};
+    expect(fatal(room.sound != nullptr));
+    constexpr std::uint32_t kRoom = 65536, kPart = 48000;
+    auto stream = room.sound->stream({.frames = kRoom, .latency = 400ms});
+    expect(fatal(stream.has_value()));
+    auto& s = **stream;
+    std::uint32_t put = s.put(counted(kRoom));
+    s.start();
+    // For a second of sound: how often it woke.
+    const auto second = [&] {
+        const auto woke = room.backend.woke();
+        for (std::uint32_t left = kPart; left != 0;) {
+            const auto piece = std::min(left, 2000u);
+            expect(fatal(s.wait(piece, 5s)));
+            const auto n = s.put(counted(piece, put));
+            put += n, left -= n;
+        }
+        return room.backend.woke() - woke;
+    };
+    const auto seldom = second();
+    s.latency(0ns);
+    (void)second();    // what lay there by then is played first
+    const auto often = second();
+    s.latency(400ms);
+    (void)second();
+    const auto seldom_again = second();
+    std::println("      for a second of sound it wakes {} times where 400 ms may lie, {} times where as little as can be, and then {}", seldom, often, seldom_again);
+    expect(seldom <= 5u && seldom_again <= 5u && often >= 200u) << seldom << often << seldom_again;
+    expect(s.drained(5s) && s.lacked() == 0u);
+    auto heard = left(room.backend.played().first);
+    for (int i = 0; i < 300 && heard.size() < put; ++i) std::this_thread::sleep_for(10ms), heard = left(room.backend.played().first);
+    expect(std::ranges::equal(heard, left(counted(put)))) << heard.size() << put;
+}};
+
 UTest Audio__WhatIsRecordedIsTaken{"Audio.WhatIsRecordedIsTaken", tag{"audio"}, clause{"HAL-AUDIO"}, [] {
     std::uint32_t given = 0;
     Room room{{.records_what = [&](std::span<std::byte> into, const Format& f) {

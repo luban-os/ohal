@@ -49,7 +49,9 @@ struct Program final : Moves {
     }
     void recorded(std::span<const std::byte> from, std::uint32_t d) override { taken.insert(taken.end(), from.begin(), from.end()), delay = d; }
     void fails(std::string reason) override { failed = std::move(reason); }
-    std::uint32_t room() const override { return 4096; }
+    std::uint32_t lies { 1024 };
+    std::uint32_t may_lie() const override { return lies; }
+    std::uint32_t there() const override { return static_cast<std::uint32_t>((sound.size() - at) / format.frame_bytes()); }
 };
 std::shared_ptr<Program> plays(std::span<const float> sound, Format format) {
     auto p = std::make_shared<Program>();
@@ -147,6 +149,16 @@ UTest Mix__StreamsAreHeardTogether{"Mix.StreamsAreHeardTogether", tag{"audio"}, 
     expect(mixer->failed() && late->failed == "gone");
     // What is no number is silence.
     a.reset(), b.reset();
+    // Of two who let another much lie there the least holds, in the endpoint's frames, and for as long as that one is there.
+    expect(mixer->may_lie() == 48000u && mixer->there() == 48000u);
+    const auto patient = plays(std::vector<float>(44100, .1f), {44100, 1, Sample::float32}), hasty = plays(std::vector<float>(960, .1f), {48000, 2, Sample::float32});
+    patient->lies = 8820, hasty->lies = 120;
+    a = Mixer::add(mixer, patient->format, patient);
+    expect(mixer->may_lie() == 9600u && mixer->there() == 48000u);
+    b = Mixer::add(mixer, hasty->format, hasty);
+    expect(mixer->may_lie() == 120u && mixer->there() == 480u);
+    b.reset();
+    expect(mixer->may_lie() == 9600u);
     const auto odd = plays(std::vector<float>(960, std::numeric_limits<float>::quiet_NaN()), {48000, 2, Sample::float32});
     a = Mixer::add(mixer, odd->format, odd);
     mixer->play(piece, 0);

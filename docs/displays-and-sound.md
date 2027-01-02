@@ -57,17 +57,22 @@ taken away. A monitor is there by itself. Both are one class, and a program that
 - A stream has the form its program gives it. Where its endpoint has another, the server, SDL or `openhal.audio.mix` converts it.
 - A stream on the default endpoint moves with it. One on an endpoint that is taken away is closed, with its reason.
 - `delay` is told a few times a second, so that pictures can be shown when their sound is heard.
-- **How soon it is heard is the program's choice, by the room of its ring.** Beyond the ring lies a quarter of that room, and no more than
-  40 ms:
+- **How soon it is heard is the program's to say** (`latency`, openhal §5.8): for how long what it has given may lie at the provider, beside
+  the ring. It may say it again while it plays, and nothing is left out for it. A program that says nothing lets a quarter of its ring's room lie
+  there, and no more than 40 ms; of what is recorded, 10 ms.
 
-  | Sound is | Beyond a ring of 1024 frames at 48 kHz | Of 16384 |
+  | Sound is | Where as little as can be is asked for | Where much is allowed |
   |---|---|---|
-  | a sound server's | 5 to 6 ms, and twice as much each time the server had nothing to play, up to 40 ms | 40 to 50 ms |
-  | by SDL | 10 ms (a Mac), as the first stream of a device asks for it | 39 ms |
-  | the kernel's devices | what two to three periods of the device's last, of 10 ms each | the same |
+  | a sound server's | 2.5 ms at the server, and what its endpoint makes ahead: 5 to 8 ms in all | up to half a second, as far as the program has written it |
+  | the kernel's devices | two periods of the device, which are of 2.5 to 10 ms, by what its first stream asked for | the same |
+  | by SDL | a period of the device, by what its first stream asked for: 10 ms on a Mac. It stays so while the device is open, and `delay` says what it is | 20 ms, for the device takes that much at once whether it is there or not |
+  | another computer's | what is said for there is said here. The way comes to it, and is in `delay` | the same, and as much goes ahead, so that a way that stands still for a while is not heard |
 
-  What a system itself takes is not in anybody's hands: Windows shares its devices in pieces of about 10 ms. Over a stream of bytes
-  (openhal §5.7) nothing of this applies: `heard` is said there every 20 ms.
+- **Much allowed is few wakes**: a second of sound takes 3 where 400 ms may lie, and 400 where as little as can be.
+- **What an endpoint needs is found out once.** Where a sound server or a device had nothing to play in time, twice as much lies there from then on, up
+  to 40 ms. That is kept in the user's run-time directory (`openhal-audio/`, a number for each endpoint) for the next stream, of any program; and a
+  stream that played for a minute without a gap lets the next try a quarter less.
+- What a system itself takes is not in anybody's hands: Windows shares its devices in pieces of about 10 ms.
 
 ## Tests
 

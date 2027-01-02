@@ -727,6 +727,10 @@ private:
     void take(const a::Volume& m, Content) {
         if (auto* const s = at(m.stream)) s->is->volume(static_cast<float>(std::min(m.level, 65536u)) / 65536.f, m.muted);
     }
+    void take(const a::Latency& m, Content) {
+        if (!states(a::part::latency)) throw Misfit{"how soon it is heard is not the borrower's to say"};
+        if (auto* const s = at(m.stream)) s->is->latency(std::chrono::nanoseconds{std::min<std::uint64_t>(m.most, 1'000'000'000)});
+    }
     void take(const a::Close& m, Content) { streams_.erase(m.stream); }
     template <class M> void take(const M&, Content) { throw Misfit{std::format("whoever borrows sound says no message {}", M::kNumber)}; }
     One* at(std::uint32_t stream) {

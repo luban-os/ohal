@@ -144,3 +144,45 @@ UTest System__ASmallRoomIsHeardSoon{"System.ASmallRoomIsHeardSoon", tag{"audio"}
     expect(small <= large + 5) << small << large;
     if (asked() == "system") expect(small <= 1024 / 48.0 + 12) << small;
 }};
+
+// openhal §5.8, before it starts and while it plays: what lies beyond the ring follows what its user says, and nothing is missing for it.
+UTest System__HowSoonIsItsUsersToSay{"System.HowSoonIsItsUsersToSay", tag{"audio"}, clause{"HAL-AUDIO-SYSTEM"}, [] {
+    auto had = has();
+    expect(fatal(had.has_value())) << (had ? "" : had.error());
+    auto ends = link::End::pair();
+    expect(fatal(ends.has_value()));
+    std::jthread provides{[&, end = std::move(ends->second)] { audio::serve(end, **had); }};
+    auto met = client::Sound::at({std::move(ends->first), nullptr});
+    expect(fatal(met.has_value()));
+    constexpr Format        format{48000, 2, Sample::float32};
+    constexpr std::uint32_t kRoom = 32768, kPiece = 1024;
+    auto stream = (*met)->stream({.format = format, .frames = kRoom, .latency = 200ms});
+    expect(fatal(stream.has_value()));
+    auto& s = **stream;
+    const std::vector<std::byte> quiet(kPiece * format.frame_bytes());
+    while (s.put(quiet) != 0) {}
+    s.start();
+    expect(fatal(s.wait(kRoom / 2, 10s))) << s.closed().value_or("the endpoint did not begin");
+    while (s.put(quiet) != 0) {}
+    const auto lacked = s.lacked();
+    const auto beyond = [&](std::chrono::nanoseconds most) {
+        expect(s.latency(most));
+        std::vector<double> all;
+        for (const auto begun = std::chrono::steady_clock::now(); std::chrono::steady_clock::now() - begun < 2s;) {
+            if (!s.wait(kPiece, 2s)) break;
+            if (std::chrono::steady_clock::now() - begun > 1200ms) all.push_back(std::chrono::duration<double, std::milli>(s.delay()).count() - double(s.under_way()) / 48);
+            s.put(quiet);
+        }
+        expect(fatal(!all.empty())) << s.closed().value_or("nothing more was taken");
+        std::ranges::sort(all);
+        return all[all.size() / 2];
+    };
+    const auto much = beyond(200ms), little = beyond(0ns), much_again = beyond(200ms);
+    std::println("      beyond the ring {:.1f} ms where 200 ms may lie there, {:.1f} ms where as little as can be, and then {:.1f} ms", much, little, much_again);
+    expect(little <= much + 5 && little <= much_again + 5 && much <= 200 + 60 && much_again <= 200 + 60) << much << little << much_again;
+    // A device of SDL's stays as its first stream asked for it, and names its endpoints so.
+    const auto endpoints = (*met)->endpoints();
+    const bool by_sdl    = std::ranges::any_of(endpoints, [](const auto& e) { return e.device.id.starts_with("out:"); });
+    if (asked() == "system" && !by_sdl) expect(little <= 15 && much >= 100 && much_again >= 100) << much << little << much_again;
+    expect(s.lacked() == lacked) << s.lacked() - lacked;
+}};
