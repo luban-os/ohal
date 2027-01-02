@@ -502,6 +502,9 @@ private:
         auto* const memory = memory_of(w);
         if (!memory) return goes(w.id, std::format("no picture can be shown: {}", why()));
         if (!w.holds) return draw(w);
+        // A window may be smaller than its picture, for a program that has not drawn for its new size yet.
+        for (auto& r : changed) r.width = std::min(r.x + r.width, memory->w) - r.x, r.height = std::min(r.y + r.height, memory->h) - r.y;
+        std::erase_if(changed, [](const Rect& r) { return r.width <= 0 || r.height <= 0; });
         for (const auto& r : changed) copies(w, *memory, r);
         shows(w, changed);
     }
@@ -517,24 +520,21 @@ private:
         return memory;
     }
     static constexpr const char* kHolds = "openhal.holds";
-    // The pixels are blue, green, red and opacity, as a window's memory nearly always is.
+    // What is within both. The pixels are blue, green, red and opacity, as a window's memory nearly always is.
     static void copies(const Window& w, SDL_Surface& memory, Rect r) {
-        const auto right = std::min(r.x + r.width, memory.w), below = std::min(r.y + r.height, memory.h);
-        if (r.x >= right || r.y >= below) return;
         const bool held = SDL_MUSTLOCK(&memory) && SDL_LockSurface(&memory);
-        auto*      to   = static_cast<std::byte*>(memory.pixels) + static_cast<std::ptrdiff_t>(r.y) * memory.pitch + static_cast<std::ptrdiff_t>(r.x) * 4;
+        auto*      to   = static_cast<std::byte*>(memory.pixels) + static_cast<std::ptrdiff_t>(r.y) * memory.pitch + static_cast<std::ptrdiff_t>(r.x) * SDL_BYTESPERPIXEL(memory.format);
         if (memory.format == SDL_PIXELFORMAT_ARGB8888 || memory.format == SDL_PIXELFORMAT_XRGB8888)
-            for (auto y = r.y; y < below; ++y, to += memory.pitch) std::memcpy(to, w.last->at(r.x, y), static_cast<std::size_t>(right - r.x) * 4);
+            for (auto y = r.y; y < r.y + r.height; ++y, to += memory.pitch) std::memcpy(to, w.last->at(r.x, y), static_cast<std::size_t>(r.width) * 4);
         else
-            SDL_ConvertPixels(right - r.x, below - r.y, SDL_PIXELFORMAT_ARGB8888, w.last->at(r.x, r.y), static_cast<int>(w.last->stride), memory.format, to, memory.pitch);
+            SDL_ConvertPixels(r.width, r.height, SDL_PIXELFORMAT_ARGB8888, w.last->at(r.x, r.y), static_cast<int>(w.last->stride), memory.format, to, memory.pitch);
         if (held) SDL_UnlockSurface(&memory);
     }
-    // … and from there to where it is seen: these rectangles, or all of it.
+    // … and from there to where it is seen. What is asked beyond the memory ends a program of X11.
     void shows(Window& w, const std::vector<Rect>& changed) {
         std::vector<SDL_Rect> parts;
         for (const auto& r : changed) parts.push_back({r.x, r.y, r.width, r.height});
-        if (parts.empty()) SDL_UpdateWindowSurface(w.window.get());
-        else SDL_UpdateWindowSurfaceRects(w.window.get(), parts.data(), static_cast<int>(parts.size()));
+        if (!parts.empty()) SDL_UpdateWindowSurfaceRects(w.window.get(), parts.data(), static_cast<int>(parts.size()));
         seen(w);
     }
 
@@ -546,11 +546,11 @@ private:
             if (!w.holds) {
                 // What the picture does not cover is black, or nothing where the user has the border.
                 SDL_FillSurfaceRect(memory, nullptr, SDL_MapSurfaceRGBA(memory, 0, 0, 0, w.framed ? 255 : 0));
-                if (w.last) copies(w, *memory, {0, 0, static_cast<std::int32_t>(w.last->width), static_cast<std::int32_t>(w.last->height)});
+                if (w.last) copies(w, *memory, {0, 0, std::min(static_cast<std::int32_t>(w.last->width), memory->w), std::min(static_cast<std::int32_t>(w.last->height), memory->h)});
                 w.holds = true;
                 SDL_SetBooleanProperty(SDL_GetSurfaceProperties(memory), kHolds, true);
             }
-            return shows(w, {});
+            return shows(w, {{0, 0, memory->w, memory->h}});
         }
         auto* const r = w.renderer.get();
         SDL_SetRenderDrawColor(r, 0, 0, 0, w.framed ? 255 : 0);

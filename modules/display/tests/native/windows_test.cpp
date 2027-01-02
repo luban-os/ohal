@@ -246,7 +246,6 @@ UTest Windows__WhatAPersonDoesIsTold{"Windows.WhatAPersonDoesIsTold", tag{"displ
 }};
 
 UTest Windows__APictureNobodySeesIsNotSeen{"Windows.APictureNobodySeesIsNotSeen", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
-    if (the_systems()) skip("what a system does with a window that is put away is its own");
     std::vector<std::string> wrong;
     with_windows([&](Checked& c) {
         const auto held = [&](bool b, std::string_view what) { if (!b) wrong.emplace_back(what); };
@@ -276,8 +275,33 @@ UTest Windows__APictureNobodySeesIsNotSeen{"Windows.APictureNobodySeesIsNotSeen"
         held(!early, "nothing is shown to nobody");
         held(stands(SDL_EVENT_WINDOW_SHOWN, true), "the window is back");
         held(until<Shown>(c, [](const Shown& s) { return s.number == 2; }).has_value(), "and its picture is seen");
+        if (the_systems()) return;    // whose windows nobody can look at
         const auto sight = c.sees(kOne);
         held(sight && !sight->pixels.empty() && std::ranges::all_of(sight->pixels, [](std::uint32_t p) { return (p & 0xffffffu) == 0x405060u; }), "all of it");
+    });
+    for (const auto& line : wrong) expect(false) << line;
+}};
+
+UTest Windows__APictureMayBeLargerThanItsWindow{"Windows.APictureMayBeLargerThanItsWindow", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
+    std::vector<std::string> wrong;
+    with_windows([&](Checked& c) {
+        const auto held = [&](bool b, std::string_view what) { if (!b) wrong.emplace_back(what); };
+        c.send(Open{.display = kOne, .title = "one", .width = 400, .height = 200});
+        until<Display>(c, [](const Display&) { return true; });
+        const auto unit = link::Shared::unit(), bytes = (std::uint64_t{400 * 200 * 4} + unit - 1) / unit * unit;
+        const auto memory = c.memory(bytes);
+        std::ranges::fill(std::span(reinterpret_cast<std::uint32_t*>(memory.data()), 400 * 200), 0xff102030u);
+        const auto draws = [&](std::uint64_t number, std::vector<std::uint32_t> changed = {}) {
+            c.send(Frame{.display = kOne, .number = number, .memory = 1, .stride = 400 * 4, .width = 400, .height = 200, .changed = std::move(changed)});
+            return until<Shown>(c, [&](const Shown& s) { return s.number == number; }).has_value();
+        };
+        c.send(provider::Memory{1, bytes});
+        held(draws(1), "a picture is seen");
+        c.resizes(kOne, 200, 100);
+        held(until<Display>(c, [](const Display& d) { return Mode::of(d.mode).width <= 200; }).has_value(), "the window is smaller");
+        // The program has not drawn for the new size yet. What is asked beyond a window ends a program of X11.
+        held(draws(2, {300, 150, 40, 20}), "a change beside the window");
+        held(draws(3, {180, 90, 40, 20}), "a change over the window's edge");
     });
     for (const auto& line : wrong) expect(false) << line;
 }};
