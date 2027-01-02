@@ -145,8 +145,8 @@ struct Card : Caller {
     VkQueue                          queue    = numbered<VkQueue>(13);
     VkPhysicalDeviceMemoryProperties types {};
 
-    // `bound`: its queue to a timeline.
-    explicit Card(bool bound = false) {
+    // `bound`: its queue to a timeline. `first`: the card's memory is asked about before there is a device.
+    explicit Card(bool bound = false, bool first = true) {
         const VkInstanceCreateInfo of{.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         command::vkCreateInstance  create{.pCreateInfo = &of, .pInstance = &instance};
         ask(create);
@@ -157,14 +157,15 @@ struct Card : Caller {
         ask(list);
         if (count == 0) skip("no card here takes a program's memory");
         command::vkGetPhysicalDeviceMemoryProperties about{.physicalDevice = card, .pMemoryProperties = &types};
-        ask(about);
-        expect(fatal(types.memoryTypeCount > 0 && types.memoryTypeCount <= VK_MAX_MEMORY_TYPES));
+        if (first) ask(about);
 
         const float                   priority = 1;
         const VkDeviceQueueCreateInfo wanted{.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueCount = 1, .pQueuePriorities = &priority};
         const VkDeviceCreateInfo      with{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &wanted};
         command::vkCreateDevice       make{.physicalDevice = card, .pCreateInfo = &with, .pDevice = &device};
         expect(fatal(eq(int{ask(make).ret}, int{VK_SUCCESS})));
+        if (!first) ask(about);
+        expect(fatal(types.memoryTypeCount > 0 && types.memoryTypeCount <= VK_MAX_MEMORY_TYPES));
         const venus::VkDeviceQueueTimelineInfoMESA timeline{.sType = venus::Listed<venus::VkDeviceQueueTimelineInfoMESA>::type, .ringIdx = kTimeline};
         const VkDeviceQueueInfo2                   which{.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2, .pNext = &timeline};
         if (bound) say(command::vkGetDeviceQueue2{.device = device, .pQueueInfo = &which, .pQueue = &queue});
@@ -304,6 +305,16 @@ UTest Provider__SaysOfACardWhatAProgramCanUse{"Provider.SaysOfACardWhatAProgramC
                || std::ranges::any_of(venus::kExtensions, [&](const auto& k) { return std::string_view(k.name) == e.extensionName && k.version >= e.specVersion; });
     };
     expect(std::ranges::all_of(all, known));
+}};
+
+// What is shown of a card's memory is learned from a device: one made to be asked, or the program's.
+UTest Provider__ACardsMemoryIsTheSameBeforeADeviceAndAfter{"Provider.ACardsMemoryIsTheSameBeforeADeviceAndAfter", tag{"gpu"}, clause{"HAL-GPU-MEMORY"}, [] {
+    const Card before, after{false, false};
+    expect(fatal(eq(before.types.memoryTypeCount, after.types.memoryTypeCount)));
+    expect(eq(before.types.memoryHeapCount, after.types.memoryHeapCount));
+    expect(!after.seen().empty());
+    for (std::uint32_t i = 0; i < before.types.memoryTypeCount; ++i)
+        expect(eq(before.types.memoryTypes[i].propertyFlags, after.types.memoryTypes[i].propertyFlags) and eq(before.types.memoryTypes[i].heapIndex, after.types.memoryTypes[i].heapIndex));
 }};
 
 UTest Provider__MemoryNobodyGaveIsLent{"Provider.MemoryNobodyGaveIsLent", tag{"gpu"}, clause{"HAL-GPU-MEMORY"}, [] {

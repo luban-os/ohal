@@ -179,6 +179,8 @@ int serve(std::uintptr_t handle) {
     // Every card there is, for all that Vulkan does on one: which they are is what the commands answer.
     say(provider::Hello{.interfaces = {std::string(kInterface)}, .parts = {std::string(part::render), std::string(part::compute)}, .memory_unit = Shared::unit()});
     say((*renderer)->describe());
+    // The drivers are loaded while the program goes on to its first instance, which waits for them.
+    const std::jthread early{[at = *renderer] { at->prepare(); }};
     const auto over = [&](int status) {
         (*renderer)->stop();
         const std::lock_guard lock(sending->mutex);
@@ -200,6 +202,7 @@ int program() {
         std::println(std::cerr, "openhal-gpu: it is started by a program, with the connection to it as its input (openhal §11)");
         return 2;
     }
+    leave_out_drivers();
     return serve(user.h);
 }
 

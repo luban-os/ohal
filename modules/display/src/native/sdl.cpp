@@ -171,7 +171,7 @@ public:
     ~Windows() override {
         SDL_RemoveEventWatch(&Windows::watched, this);
         SDL_ClearClipboardData();
-        windows_.clear(), dead_.clear(), gamepads_.clear(), cursors_.clear();
+        windows_.clear(), dead_.clear(), gamepads_.clear(), cursors_.clear(), waits_.reset();
         SDL_QuitSubSystem(SDL_INIT_VIDEO | (gamepads_there_ ? SDL_INIT_GAMEPAD : 0));
         there_ = false;
     }
@@ -288,6 +288,8 @@ public:
         }();
         const auto  at = now();
         const Sint32 most = !until ? -1 : *until <= at ? 0 : static_cast<Sint32>((*until - at + 999'999) / 1'000'000);
+        // SDL sleeps before a window alone: without one it looks for something to do a thousand times a second.
+        if (windows_.empty() && !waits_) waits_.reset(SDL_CreateWindow("", 1, 1, SDL_WINDOW_HIDDEN | SDL_WINDOW_UTILITY));
         SDL_Event e;
         if (SDL_WaitEventTimeout(&e, most))
             do happens(e); while (SDL_PollEvent(&e));
@@ -1089,6 +1091,7 @@ private:
     std::atomic<bool>                                 woken_ { false };
     std::map<std::uint32_t, Window>                   windows_;
     std::vector<Window>                               dead_;
+    Owned<SDL_Window>                                 waits_;                   // nobody's, and never shown: `wait`
     std::uint32_t                                     under_ { 0 };    // the pointer
     std::map<SDL_SystemCursor, Owned<SDL_Cursor>>     cursors_;
     std::uint64_t                                     numbers_ { 0 }, clipboard_ { 0 }, users_ { 0 }, dropping_ { 0 };
