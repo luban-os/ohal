@@ -1,0 +1,17 @@
+What libdecor commits of a border counts from the window's next commit. SDL has the window drawn again for that, but not where the first frame was still on
+its way: a window that is drawn once has a border then that lies over all of it, and hears no pointer.
+
+diff --git a/src/video/wayland/SDL_waylandwindow.c b/src/video/wayland/SDL_waylandwindow.c
+index 2487ca1..2031e5c 100644
+--- a/src/video/wayland/SDL_waylandwindow.c
++++ b/src/video/wayland/SDL_waylandwindow.c
+@@ -717,6 +717,9 @@ static void surface_frame_done(void *data, struct wl_callback *cb, uint32_t time
+          */
+         if (wind->suspended) {
+             SDL_SendWindowEvent(wind->sdlwindow, SDL_EVENT_WINDOW_OCCLUDED, 0, 0);
++        } else if (wind->shell_surface_type == WAYLAND_SHELL_SURFACE_TYPE_LIBDECOR) {
++            // What libdecor committed meanwhile waits for a commit of the client's (see decoration_frame_commit()).
++            SDL_SendWindowEvent(wind->sdlwindow, SDL_EVENT_WINDOW_EXPOSED, 0, 0);
+         }
+     }
+ 

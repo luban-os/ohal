@@ -158,11 +158,14 @@ struct Pressed {
     std::uint32_t display, width, height;
     std::uint64_t number { 0 };
 
-    // Waits for a press from now on; on other systems nobody has to.
-    bool again() {
+    static bool here() {
         bool wayland = false;
         there([&] { const char* const v = SDL_GetCurrentVideoDriver(); wayland = v && std::string_view(v) == "wayland"; });
-        if (!wayland) return true;
+        return wayland;
+    }
+    // Waits for a press from now on; on other systems nobody has to.
+    bool again() {
+        if (!here()) return true;
         if (number == 0) {
             const auto unit = link::Shared::unit(), bytes = (std::uint64_t{width} * height * 4 + unit - 1) / unit * unit;
             std::ranges::fill(by.memory(bytes), std::byte{0xff});
@@ -170,7 +173,11 @@ struct Pressed {
         }
         // What was pressed before a frame is told before it is shown.
         by.send(Frame{.display = display, .number = ++number, .memory = 1, .stride = width * 4, .width = width, .height = height});
-        return until<Shown>(by, [&](const Shown& s) { return s.number == number; }) && until<input::Report>(by, [](const input::Report& r) {
+        return until<Shown>(by, [&](const Shown& s) { return s.number == number; }) && is_told();
+    }
+    // … and with the picture it has.
+    bool is_told() {
+        return !here() || until<input::Report>(by, [](const input::Report& r) {
             return std::ranges::contains(r.events | std::views::transform(input::Event::of), input::Event{input::ev::key, input::ev::middle, 1});
         });
     }
@@ -533,6 +540,32 @@ UTest Windows__APictureIsSeenFromWhereItLies{"Windows.APictureIsSeenFromWhereItL
         held(until<Shown>(c, [&](const Shown& s) { return s.number == number; }).has_value(), "the windows are there still");
         const auto seen = looks_at(kOne, kWidth, kShort);
         held(!seen || !seen->empty(), "and the server");
+    });
+    for (const auto& line : wrong) expect(false) << line;
+}};
+
+// A window at rest draws nothing for being put away and had back, and a person presses upon it as before. On Wayland a border lies over it, whose hole for it
+// counts from what is said of the window next (`Compositor::stays`).
+UTest Windows__OneThatComesBackHearsThePointer{"Windows.OneThatComesBackHearsThePointer", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
+    std::vector<std::string> wrong;
+    with_windows([&](Checked& c) {
+        const auto held = [&](bool b, std::string_view what) { if (!b) wrong.emplace_back(what); };
+        c.send(Open{.display = kOne, .title = "one", .width = 200, .height = 100});
+        until<Display>(c, [](const Display&) { return true; });
+        Pressed person{c, kOne, 200, 100};
+        held(person.again(), "a press before");
+        if (!Pressed::here()) return;
+        const auto stands = [&](bool away) { return until<State>(c, [&](const State& s) { return ((s.flags & is::put_away) != 0) == away; }).has_value(); };
+        // A window of the same program is pressed upon, which may then bring the other before all.
+        c.send(Open{.display = kOne + 1, .title = "two", .width = 400, .height = 300});
+        until<Display>(c, [](const Display& d) { return d.display == kOne + 1; });
+        c.send(Set{.display = kOne, .title = "one", .flags = is::put_away});
+        held(stands(true), "it is put away");
+        held((Pressed{c, kOne + 1, 200, 100, 1}.again()), "a press upon the other");
+        c.send(Set{.display = kOne, .title = "one", .flags = is::before_others});
+        held(stands(false), "it is there again");
+        c.send(Shut{kOne + 1});
+        held(person.is_told(), "a press after");
     });
     for (const auto& line : wrong) expect(false) << line;
 }};

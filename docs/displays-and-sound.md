@@ -24,6 +24,12 @@ taken away. A monitor is there by itself. Both are one class, and a program that
 | Input | of the window that has it, with the text an input method gives | every device that is there, as it reports |
 | Beside pictures | clipboard, what is dropped, the file chooser, menus, the pointer's shape | the pointer's shape |
 
+- **A picture is read by the system itself where it can be**, in its program's memory, and nobody here copies it: an X server of this machine
+  takes the memory's file by MIT-SHM, and a compositor of Wayland by `wl_shm`. The memory is the program's again as soon as the system says that
+  it has read it, and only then is the picture said to be seen. A compositor may keep what it shows until the next picture comes; one that has
+  not given it back within two pictures of the monitor's is given a copy, for as long as it does so: the first picture of a window waits
+  that long there, 17 ms at 120 Hz, and none after it. `SDL_RENDER_DRIVER` names a renderer of
+  SDL's instead.
 - **One program has one provider.** Nothing of one program's is seen by another's.
 - **What is not given is not there**: `--parts=display,hosted` is a provider without a clipboard and without files.
 - **Displays in memory may be many programs' in one.** Their memories are read there and not mapped: a file its owner makes shorter
