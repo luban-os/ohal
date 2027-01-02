@@ -391,7 +391,7 @@ std::optional<std::vector<std::uint32_t>> looks_on_a_mac(std::uint32_t display, 
 
 // Pictures of a Mac's window are what its layer has: each part as it was drawn, the top left where it is of another size, and nothing where the user
 // has the border and drew nothing.
-UTest Windows__APictureIsWhatTheWindowsLayerHas{"Windows.APictureIsWhatTheWindowsLayerHas", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
+UTest Windows__APictureIsWhatTheWindowsLayerHas{"Windows.APictureIsWhatTheWindowsLayerHas", tag{"display"}, tag{"mac"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
     if (!said("1")) skip("there is nobody before whom windows may be opened");
     std::vector<std::string> wrong;
     bool                     looked = false;
@@ -785,7 +785,7 @@ bool is_shown(Checked& c, std::uint64_t number, std::chrono::nanoseconds most) {
 }
 
 // A server that is busy has not read a picture yet: it is not said to be shown, and the memory is not given back.
-UTest Windows__WhatIsNotReadIsNotShown{"Windows.WhatIsNotReadIsNotShown", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
+UTest Windows__WhatIsNotReadIsNotShown{"Windows.WhatIsNotReadIsNotShown", tag{"display"}, tag{"own-server"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
     std::vector<std::string> wrong;
     upon_a_server([&](Checked& c, const auto& tells) {
         const auto held = [&](bool b, std::string_view what) { if (!b) wrong.emplace_back(what); };
@@ -811,7 +811,7 @@ UTest Windows__WhatIsNotReadIsNotShown{"Windows.WhatIsNotReadIsNotShown", tag{"d
 
 // Nothing composes that screen: what another window covered is lost, and is read once more where it lies as that goes away, while the program draws
 // the next there already. That may be seen half drawn; with the next it is whole, and each has its answer.
-UTest Windows__WhatWasCoveredIsWholeWithTheNext{"Windows.WhatWasCoveredIsWholeWithTheNext", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
+UTest Windows__WhatWasCoveredIsWholeWithTheNext{"Windows.WhatWasCoveredIsWholeWithTheNext", tag{"display"}, tag{"own-server"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
     std::vector<std::string> wrong;
     upon_a_server([&](Checked& c, const auto&) {
         const auto held = [&](bool b, std::string_view what) { if (!b) wrong.emplace_back(what); };
