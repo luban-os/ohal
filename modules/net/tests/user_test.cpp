@@ -67,6 +67,7 @@ struct Guest {
     std::deque<Frame>       in;
     bool                    full{false};    // a card with no buffer
     std::function<void()>   hold;           // called, on the network's thread, as it gives a frame; set before any
+    std::function<bool(const packet::Segment&)> loses;    // which of a connection's it takes and never sees, as one without memory; set before any
     user::Network           network;
 
     explicit Guest(user::Options options)
@@ -74,10 +75,18 @@ struct Guest {
               if (hold) hold();
               const std::scoped_lock held{mutex};
               if (full) return false;
+              if (loses && lost(frame)) return true;
               in.emplace_back(frame.begin(), frame.end());
               arrived.notify_all();
               return true;
           }) {}
+
+    bool lost(Bytes frame) const {
+        const auto ethernet = packet::ethernet(frame);
+        const auto ip       = ethernet && ethernet->type == packet::kIpv4 ? packet::ipv4(ethernet->payload) : std::nullopt;
+        const auto segment  = ip && ip->protocol == packet::kTcp ? packet::tcp(*ip) : std::nullopt;
+        return segment && loses(*segment);
+    }
 
     std::optional<Frame> next() {
         std::unique_lock held{mutex};
@@ -621,6 +630,71 @@ UTest Net__AGuestThatHadNoRoomLosesNothing{"Net.AGuestThatHadNoRoomLosesNothing"
     expect(tcp.receive(data.size()));
     while (!tcp.ended && tcp.step()) {}
     expect(tcp.received == data && tcp.ended);
+}};
+
+// A guest may lose a frame its card has taken, as where it has no memory for one. Nobody tells of that: what it does not acknowledge is sent
+// again, each after it was lost, and what was lost together comes without a wait for each.
+UTest Net__WhatTheGuestLostIsSentAgain{"Net.WhatTheGuestLostIsSentAgain", tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    std::string data(40'000, ' ');
+    for (std::size_t i = 0; i < data.size(); ++i) data[i] = static_cast<char>('a' + i % 23);
+    Server server([&](kal_conn conn) { kal_stream_write(kal::conn::stream_of(conn), data.data(), data.size()); });
+    Asked asked;
+    Guest guest({.may = asked.answering(true), .loopback = true});
+    int opens = 0, carries = 0, ends = 0;
+    guest.loses = [&](const packet::Segment& s) {
+        if (s.flags & packet::kSyn) return ++opens == 1;
+        if (s.flags & packet::kFin) return ++ends == 1;
+        if (!s.payload.empty()) return ++carries >= 3 && carries <= 12;
+        return false;
+    };
+    Tcp        tcp{guest, 40010, user::kGateway, server.port};
+    const auto began = std::chrono::steady_clock::now();
+    tcp.segment(packet::kSyn);
+    while (!tcp.open && tcp.step()) {}    // what the server says comes before the answer that was lost
+    expect(fatal(tcp.open)) << "the answer to its opening";
+    expect(fatal(tcp.receive(data.size()))) << tcp.received.size();
+    expect(tcp.received == data) << "in its order, and once";
+    while (!tcp.ended && tcp.step()) {}
+    expect(tcp.ended && opens == 2 && ends == 2) << std::format("{} openings, {} ends", opens, ends);
+    const auto took = std::chrono::steady_clock::now() - began;
+    expect(took < std::chrono::seconds{8}) << "what was lost together comes without a wait for each: " << std::chrono::duration_cast<std::chrono::milliseconds>(took);
+}};
+
+// So is its word that there is room again: whoever has something for it asks.
+UTest Net__AGuestWithoutRoomIsAsked{"Net.AGuestWithoutRoomIsAsked", tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    Server server([](kal_conn conn) { kal_stream_write(kal::conn::stream_of(conn), "hello", 5); });
+    Asked asked;
+    Guest guest({.may = asked.answering(true), .loopback = true});
+    Tcp   tcp{guest, 40011, user::kGateway, server.port};
+    tcp.offered = 0;
+    expect(fatal(tcp.connect()));
+    expect(fatal(tcp.step())) << "it is asked";
+    expect(tcp.received.empty() && !tcp.ended);
+    tcp.offered = 65535;
+    tcp.segment(packet::kAck);    // as it answers what has no place in the connection
+    expect(tcp.receive(5) && tcp.received == "hello");
+}};
+
+// What was acknowledged is not said again, and costs nothing while it is quiet.
+UTest Net__WhatTheGuestHasIsSentOnce{"Net.WhatTheGuestHasIsSentOnce", tag{"net"}, clause{"HAL-NET-USER"}, [] {
+    std::binary_semaphore over{0};
+    Server server([&](kal_conn conn) {
+        kal_stream_write(kal::conn::stream_of(conn), "hello", 5);
+        std::ignore = over.try_acquire_for(kPatience);
+    });
+    Asked asked;
+    Guest guest({.may = asked.answering(true), .loopback = true});
+    std::atomic<int> segments{0};
+    guest.loses = [&](const packet::Segment&) { return ++segments, false; };
+    Tcp tcp{guest, 40012, user::kGateway, server.port};
+    expect(fatal(tcp.connect() && tcp.receive(5)));
+    std::this_thread::sleep_for(std::chrono::milliseconds{200});
+    const auto said = segments.load();
+    const auto went = guest.network.rounds();
+    std::this_thread::sleep_for(std::chrono::milliseconds{2500});
+    expect(eq(segments.load(), said)) << "nothing is sent again";
+    expect(guest.network.rounds() - went <= 2) << guest.network.rounds() - went;
+    over.release();
 }};
 
 UTest Net__WhatIsNotAllowedIsRefused{"Net.WhatIsNotAllowedIsRefused", tag{"net"}, clause{"HAL-NET-USER"}, [] {
