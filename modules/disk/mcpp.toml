@@ -9,7 +9,7 @@ version     = "0.1.0"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = "0.8.1"
+openlifa.openhal = "0.8.3"
 mcpplibs.openkal = ">=0.27.1, <0.28.0"
 
 [target.linux.dependencies]
@@ -23,7 +23,7 @@ mcpplibs.openkal-windows = "0.24.14"
 sources = ["src/*.cppm"]
 
 [dev-dependencies]
-openlifa.openhal-conformance = "0.8.1"
+openlifa.openhal-conformance = "0.8.3"
 mcpplibs.os    = "0.4.27"
 mcpplibs.mtest = "0.11.6"
 

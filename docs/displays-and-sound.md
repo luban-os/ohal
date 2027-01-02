@@ -33,6 +33,11 @@ taken away. A monitor is there by itself. Both are one class, and a program that
 - **What a display means goes past the pictures.** For a person who has the system read the screen, `provider.cppm` keeps which display speaks
   which protocol (`Subjects`) and makes a connection for each as long as somebody reads. The displays in memory have this part. The
   system's windows do not state it yet: what is said there has to be put in the words of AT-SPI, UI Automation and NSAccessibility first.
+- **A device is read for somebody.** The conversation keeps which kinds of input its user listens to, and says nothing of the others. A gamepad
+  nobody listens to is known and not open: SDL looks at an open one a thousand times a second, and what tells of gamepads begins a second after
+  the first window, which it would delay. A user that wants them says `listens`.
+- **A window is its program's** where the system asks a window for that, as X11 and Wayland do: `program` names it. macOS and Windows know a
+  program by how it was started, and the part is not stated there.
 - A key is told by its place on the keyboard (evdev's numbers), and what it writes is told apart from that as text.
 
 ## `openhal-audio`

@@ -460,3 +460,101 @@ UTest Windows__TheClipboardIsCarriedBothWays{"Windows.TheClipboardIsCarriedBothW
     expect(pasted == "ours") << pasted;
     expect((offered && given && given->there && given->bytes == 6u)) << came << (given ? std::format("given {} bytes", given->bytes) : "nothing given") << SDL_GetError();
 }};
+
+namespace {
+
+// Whose a window is, as its X server has it: what a taskbar groups by.
+struct Named : Checked {
+    explicit Named(Checked& from) : Checked{std::move(from)} {}
+    std::string belongs_to(std::uint32_t display) {
+        struct Hint { char* name; char* group; };
+        std::string out;
+        there([&] {
+            auto* const window = window_of(display);
+            auto* const x11    = SDL_LoadObject("libX11.so.6");
+            if (!window || !x11) return;
+            const auto of  = SDL_GetWindowProperties(window);
+            const auto asks = reinterpret_cast<int (*)(void*, unsigned long, Hint*)>(SDL_LoadFunction(x11, "XGetClassHint"));
+            const auto frees = reinterpret_cast<int (*)(void*)>(SDL_LoadFunction(x11, "XFree"));
+            Hint       hint{};
+            if (asks && asks(SDL_GetPointerProperty(of, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr), static_cast<unsigned long>(SDL_GetNumberProperty(of, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0)), &hint) != 0) {
+                out = hint.group;
+                frees(hint.name), frees(hint.group);
+            }
+            SDL_UnloadObject(x11);
+        });
+        return out;
+    }
+};
+
+// A gamepad nobody has in their hands.
+struct Pretended_pad {
+    SDL_JoystickID id { 0 };
+    SDL_Joystick*  held { nullptr };
+    Pretended_pad() {
+        there([&] {
+            SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");    // no window of these cases is typed to
+            SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+            SDL_VirtualJoystickDesc is;
+            SDL_INIT_INTERFACE(&is);
+            is.type = SDL_JOYSTICK_TYPE_GAMEPAD, is.naxes = SDL_GAMEPAD_AXIS_COUNT, is.nbuttons = SDL_GAMEPAD_BUTTON_COUNT, is.name = "a pretended gamepad";
+            id   = SDL_AttachVirtualJoystick(&is);
+            held = SDL_OpenJoystick(id);
+        });
+    }
+    ~Pretended_pad() { there([&] { SDL_CloseJoystick(held), SDL_DetachVirtualJoystick(id), SDL_QuitSubSystem(SDL_INIT_GAMEPAD); }); }
+    void moves(int axis, std::int16_t to) { there([&] { SDL_SetJoystickVirtualAxis(held, axis, to); }); }
+    void presses(int button, bool down) { there([&] { SDL_SetJoystickVirtualButton(held, button, down); }); }
+};
+
+}  // namespace
+
+// X11 and Wayland have a window say whose it is, and only an X server says it again to who asks; of other systems the part is not stated.
+UTest Windows__AWindowIsItsPrograms{"Windows.AWindowIsItsPrograms", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
+    std::string         system;
+    bool                states = false;
+    conformance::Report report;
+    with_windows([&](Checked& c) {
+        there([&] { const char* const v = SDL_GetCurrentVideoDriver(); system = v ? v : ""; });
+        states = c.user->does(part::program);
+        Named named{c};
+        if (system == "x11") report = conformance::check_program(named);
+    });
+    expect(states == (system == "x11" || system == "wayland")) << system;
+    for (const auto& line : report.failed) expect(false) << line;
+    expect(system != "x11" || report.held >= 3) << report.held;
+}};
+
+UTest Windows__AGamepadIsReadForWhoListens{"Windows.AGamepadIsReadForWhoListens", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
+    with_windows([&](Checked& c) {
+        const Pretended_pad nobodys;    // the system may have one as well
+        auto& pad = const_cast<Pretended_pad&>(nobodys);
+        pad.moves(SDL_GAMEPAD_AXIS_LEFTY, -9000);
+        // It is there, though nobody has asked; what it is, and what it does, is said to who listens.
+        std::uint32_t number = 0;
+        bool early = false;
+        expect(fatal(until<provider::There>(c, [&](const provider::There& t) { return number = t.number, t.device.name == "a pretended gamepad"; }).has_value()));
+        pad.presses(SDL_GAMEPAD_BUTTON_SOUTH, true), pad.presses(SDL_GAMEPAD_BUTTON_SOUTH, false);
+        while (auto m = c.user->wait(300ms)) {
+            if (const auto* r = std::get_if<input::Report>(&*m)) early |= r->device == number;
+            if (const auto* can = std::get_if<input::Capabilities>(&*m)) early |= can->device == number;
+        }
+        expect(!early);
+        const auto says = [&](input::Event what) {
+            return until<input::Report>(c, [&](const input::Report& r) { return r.device == number && std::ranges::contains(r.events | std::views::transform(input::Event::of), what); }).has_value();
+        };
+        c.send(input::Listens{input::kind::heard | input::kind::gamepad});
+        expect(until<input::Capabilities>(c, [&](const input::Capabilities& can) { return can.device == number && can.kinds == input::kind::gamepad; }).has_value());
+        expect(says({input::ev::abs, input::ev::abs_y, -9000})) << "how it stands is said to begin with";
+        pad.presses(SDL_GAMEPAD_BUTTON_SOUTH, true);
+        expect(says({input::ev::key, 0x130, 1}));
+        // What is held is let go for who listens no more.
+        c.send(input::Listens{});
+        expect(says({input::ev::key, 0x130, 0}));
+        pad.presses(SDL_GAMEPAD_BUTTON_SOUTH, false), pad.presses(SDL_GAMEPAD_BUTTON_EAST, true);
+        bool late = false;
+        while (auto m = c.user->wait(300ms))
+            if (const auto* r = std::get_if<input::Report>(&*m)) late |= r->device == number;
+        expect(!late);
+    });
+}};

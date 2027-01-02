@@ -1,0 +1,50 @@
+# openhal.power: what a computer runs by, and what is left of it (openhal §14). The library is the conversation, what the kernel of
+# Linux says in files, and what a program states itself, over openkal alone; the program `openhal-power` has the system's.
+[package]
+namespace   = "openhal"
+name        = "power"
+version     = "0.1.0"
+description = "What a computer runs by, its batteries, and whether it saves, for programs that reach no system: told when it changes"
+license     = "Apache-2.0"
+
+[targets.power]
+kind = "lib"
+
+[targets.openhal-power]
+kind = "bin"
+main = "src/main.cpp"
+
+[dependencies]
+openlifa.openhal = "0.8.3"
+openhal.link     = { path = "../link" }
+mcpplibs.openkal = ">=0.27.1, <0.28.0"
+
+[target.linux.dependencies]
+mcpplibs.openkal-linux = ">=0.28.6, <0.29.0"
+[target.macos.dependencies]
+mcpplibs.openkal-macos = ">=0.25.2, <0.26.0"
+[target.windows.dependencies]
+mcpplibs.openkal-windows = "0.24.14"
+
+[build]
+sources = ["src/*.cppm", "src/native/program.cpp"]
+[target.linux.build]
+sources = ["src/native/linux.cpp"]
+[target.macos.build]
+sources = ["src/native/macos.cpp"]
+ldflags = ["-Wl,-framework,IOKit", "-Wl,-framework,CoreFoundation", "-Wl,-framework,Foundation"]
+[target.windows.build]
+sources = ["src/native/windows.cpp"]
+ldflags = ["-lpowrprof"]
+# An image asks a provider: it has no system of its own.
+[target.'cfg(os = "openkal")'.build]
+sources = ["src/native/none.cpp"]
+
+[dev-dependencies]
+openlifa.openhal-conformance = "0.8.3"
+mcpplibs.mtest = "0.11.6"
+openhal.client = { path = "../client" }
+
+[test]
+programs = "directory"
+discover = ["tests/*.cpp"]

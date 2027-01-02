@@ -11,14 +11,14 @@ version     = "0.1.0"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = "0.8.1"
+openlifa.openhal = "0.8.3"
 openhal.virtio-layout = { path = "../virtio-layout" }
 
 [build]
 sources = ["src/*.cppm"]
 
 [dev-dependencies]
-openlifa.openhal-conformance = "0.8.1"
+openlifa.openhal-conformance = "0.8.3"
 mcpplibs.mtest = "0.11.6"
 openhal.virtio-harness = { path = "tests/support" }
 

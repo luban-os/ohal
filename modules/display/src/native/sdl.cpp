@@ -94,6 +94,8 @@ std::uint16_t evdev_of(SDL_Scancode key) {
     }
 }
 
+constexpr std::array<std::uint16_t, SDL_GAMEPAD_AXIS_COUNT> kGamepadAxes{ev::abs_x, ev::abs_y, ev::abs_rx, ev::abs_ry, ev::abs_z, ev::abs_rz};
+constexpr std::uint64_t kGamepadsAfter = 1'000'000'000;    // nanoseconds
 constexpr std::array<std::uint16_t, SDL_GAMEPAD_BUTTON_COUNT> kGamepadButtons = [] {
     std::array<std::uint16_t, SDL_GAMEPAD_BUTTON_COUNT> b{};
     b[SDL_GAMEPAD_BUTTON_SOUTH] = 0x130, b[SDL_GAMEPAD_BUTTON_EAST] = 0x131, b[SDL_GAMEPAD_BUTTON_NORTH] = 0x133, b[SDL_GAMEPAD_BUTTON_WEST] = 0x134;
@@ -161,9 +163,7 @@ public:
         }, nullptr);
         if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return std::unexpected(std::format("no windows: {}", why()));
         std::unique_ptr<Windows> made{new Windows};
-        // Without what tells of gamepads there are none.
-        made->gamepads_there_ = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
-        made->woken_event_    = SDL_RegisterEvents(1);
+        made->woken_event_ = SDL_RegisterEvents(1);
         // SDL's memory of a window is a renderer's texture as well, unless it is told otherwise.
         if (made->in_memory(true)) SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
         if (made->woken_event_ == 0) return std::unexpected("SDL has no event for us");
@@ -180,8 +180,8 @@ public:
 
     std::vector<std::string> parts() const override {
         std::vector<std::string> out;
-        for (const auto part : {part::hosted, part::pointers, part::text, part::exchange, part::drop, input::part::input, input::part::gamepad, input::part::layout}) out.emplace_back(part);
-        if (!gamepads_there_) std::erase(out, std::string(input::part::gamepad));
+        for (const auto part : {part::hosted, part::pointers, part::text, part::exchange, part::drop, input::part::input, input::part::gamepad, input::part::listens, input::part::layout}) out.emplace_back(part);
+        if (names_programs()) out.emplace_back(part::program);
         if (chooses()) out.emplace_back(part::pick);
         return out;
     }
@@ -197,11 +197,7 @@ public:
         talk.there(kPointer, device("pointer", "the pointer of this system"), Capabilities{.device = kPointer, .kinds = input::kind::pointer, .axes = across});
         layout();
         looks();
-        if (gamepads_there_) {
-            int count = 0;
-            const std::unique_ptr<SDL_JoystickID, Freed> all{SDL_GetGamepads(&count)};
-            for (int i = 0; i < count; ++i) gamepad_comes(all.get()[i]);
-        }
+        gamepads_due_ = now() + kGamepadsAfter;
         clipboard();
         SDL_AddEventWatch(&Windows::watched, this);
     }
@@ -286,8 +282,9 @@ public:
 
     void wait() override {
         dead_.clear();
+        if (gamepads_due_ && *gamepads_due_ <= now()) gamepads_there();
         const auto until = [&] {
-            std::optional<std::uint64_t> first;
+            std::optional<std::uint64_t> first = gamepads_due_;
             for (const auto& [id, w] : windows_)
                 if (w.presented) first = std::min(first.value_or(w.presented->second), w.presented->second);
             return first;
@@ -346,6 +343,7 @@ private:
         Owned<SDL_Cursor>                                    own_cursor;
         float                                                rest_x { 0 }, rest_y { 0 };    // motion of less than a whole
     };
+    // One nobody hears is known and not open: SDL looks at an open one a thousand times a second.
     struct Gamepad {
         SDL_JoystickID which;
         SDL_Gamepad*   pad;
@@ -354,13 +352,20 @@ private:
         Gamepad(SDL_JoystickID w, SDL_Gamepad* p, std::uint32_t i) : which{w}, pad{p}, id{i} {}
         Gamepad(Gamepad&& o) noexcept : which{o.which}, pad{std::exchange(o.pad, nullptr)}, id{o.id}, cross_x{o.cross_x}, cross_y{o.cross_y} {}
         Gamepad& operator=(Gamepad&& o) noexcept { return std::swap(which, o.which), std::swap(pad, o.pad), std::swap(id, o.id), std::swap(cross_x, o.cross_x), std::swap(cross_y, o.cross_y), *this; }
-        ~Gamepad() { if (pad) SDL_CloseGamepad(pad); }
+        ~Gamepad() { closes(); }
+        void closes() { if (pad) SDL_CloseGamepad(std::exchange(pad, nullptr)); cross_x = cross_y = 0; }
     };
 
     Windows() { there_ = true; }
 
     // ── a window ────────────────────────────────────────────────────
 
+    // X11 and Wayland know a window by the name its program gives; macOS and Windows a program by how it was started.
+    static bool names_programs() {
+        const char* const v = SDL_GetCurrentVideoDriver();
+        return v && (std::string_view{v} == "x11" || std::string_view{v} == "wayland");
+    }
+    void does(const Program& p) { SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_IDENTIFIER_STRING, p.name.empty() ? nullptr : p.name.c_str()); }
     void does(const Open& o) {
         const auto properties = SDL_CreateProperties();
         const auto flag       = [&](const char* name, bool is) { SDL_SetBooleanProperty(properties, name, is); };
@@ -1100,19 +1105,39 @@ private:
         talk_->report(kPen, time, events);
     }
 
+    // What tells of them takes longer to begin than a window to open, so it begins a second after the rest, or when somebody listens.
+    void gamepads_there() {
+        gamepads_due_.reset();
+        if (std::exchange(gamepads_there_, true)) return;
+        if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) return void(gamepads_there_ = false);    // there are none, then
+        int count = 0;
+        const std::unique_ptr<SDL_JoystickID, Freed> all{SDL_GetGamepads(&count)};
+        for (int i = 0; i < count; ++i) gamepad_comes(all.get()[i]);
+    }
+    void does(const input::Listens& l) {
+        gamepads_heard_ = (l.kinds & input::kind::gamepad) != 0;
+        if (gamepads_heard_) gamepads_there();
+        for (auto& g : gamepads_) gamepads_heard_ ? gamepad_opens(g) : g.closes();
+    }
+    // How its axes stand is said with it: who listens begins with that.
+    void gamepad_opens(Gamepad& g) {
+        if (g.pad || !(g.pad = SDL_OpenGamepad(g.which))) return;
+        std::vector<Event> stand;
+        for (std::size_t i = 0; i < kGamepadAxes.size(); ++i) stand.push_back({ev::abs, kGamepadAxes[i], SDL_GetGamepadAxis(g.pad, static_cast<SDL_GamepadAxis>(i))});
+        talk_->report(g.id, now(), stand);
+    }
     void gamepad_comes(SDL_JoystickID which) {
         if (std::ranges::contains(gamepads_, which, &Gamepad::which)) return;
-        auto* const pad = SDL_OpenGamepad(which);
-        if (!pad) return;
         const auto  id   = next_gamepad_++;
-        const auto* name = SDL_GetGamepadName(pad);
-        const auto* path = SDL_GetGamepadPath(pad);
-        gamepads_.emplace_back(which, pad, id);
+        const auto* name = SDL_GetGamepadNameForID(which);
+        const auto* path = SDL_GetGamepadPathForID(which);
         constexpr std::uint32_t kLeast = ~std::uint32_t{32767}, kMost = 32767;
         talk_->there(id, {.kind = openhal::Kind::Input, .id = std::format("gamepad-{}", path && *path ? path : std::to_string(which)), .name = name && *name ? name : "a gamepad"},
                      Capabilities{.device = id, .kinds = input::kind::gamepad,
                                   .axes = {ev::abs_x, kLeast, kMost, ev::abs_y, kLeast, kMost, ev::abs_rx, kLeast, kMost, ev::abs_ry, kLeast, kMost, ev::abs_z, 0, kMost, ev::abs_rz, 0, kMost,
                                            ev::abs_hat_x, ~std::uint32_t{0}, 1, ev::abs_hat_y, ~std::uint32_t{0}, 1}});
+        auto& g = gamepads_.emplace_back(which, nullptr, id);
+        if (gamepads_heard_) gamepad_opens(g);
     }
     void gamepad_goes(SDL_JoystickID which) {
         const auto at = std::ranges::find(gamepads_, which, &Gamepad::which);
@@ -1123,7 +1148,7 @@ private:
     }
     void gamepad_button(const SDL_GamepadButtonEvent& e, std::uint64_t time) {
         const auto at = std::ranges::find(gamepads_, e.which, &Gamepad::which);
-        if (at == gamepads_.end() || e.button >= kGamepadButtons.size()) return;
+        if (at == gamepads_.end() || !at->pad || e.button >= kGamepadButtons.size()) return;
         const auto held = [&](SDL_GamepadButton b) { return SDL_GetGamepadButton(at->pad, b) ? 1 : 0; };
         std::vector<Event> events;
         if (const auto code = kGamepadButtons[e.button]) events.push_back({ev::key, code, e.down ? 1 : 0});
@@ -1135,13 +1160,12 @@ private:
         talk_->report(at->id, time, events);
     }
     void gamepad_axis(const SDL_GamepadAxisEvent& e, std::uint64_t time) {
-        constexpr std::array<std::uint16_t, SDL_GAMEPAD_AXIS_COUNT> kAxes{ev::abs_x, ev::abs_y, ev::abs_rx, ev::abs_ry, ev::abs_z, ev::abs_rz};
         const auto at = std::ranges::find(gamepads_, e.which, &Gamepad::which);
-        if (at != gamepads_.end() && e.axis < kAxes.size()) talk_->report(at->id, time, std::array{Event{ev::abs, kAxes[e.axis], e.value}});
+        if (at != gamepads_.end() && e.axis < kGamepadAxes.size()) talk_->report(at->id, time, std::array{Event{ev::abs, kGamepadAxes[e.axis], e.value}});
     }
     void does(const input::Effect& e) {
         const auto at = std::ranges::find(gamepads_, e.device, &Gamepad::id);
-        if (at != gamepads_.end()) SDL_RumbleGamepad(at->pad, static_cast<Uint16>(std::min(e.strong, 65535u)), static_cast<Uint16>(std::min(e.weak, 65535u)), e.milliseconds);
+        if (at != gamepads_.end() && at->pad) SDL_RumbleGamepad(at->pad, static_cast<Uint16>(std::min(e.strong, 65535u)), static_cast<Uint16>(std::min(e.weak, 65535u)), e.milliseconds);
     }
 
     inline static bool                                there_ { false };
@@ -1165,6 +1189,8 @@ private:
     std::array<std::optional<SDL_FingerID>, kFingers> fingers_;
     std::int32_t                                      tracked_ { 0 };
     std::vector<Gamepad>                              gamepads_;
+    bool                                              gamepads_heard_ { false };
+    std::optional<std::uint64_t>                      gamepads_due_;    // when they are looked for
     std::uint32_t                                     next_gamepad_ { kFirstGamepad };
 };
 

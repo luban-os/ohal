@@ -131,7 +131,7 @@ public:
 
     std::vector<std::string> parts() const override {
         std::vector<std::string> out{std::string(part::display)};
-        if (hands_.any()) out.emplace_back(input::part::input);
+        if (hands_.any()) out.emplace_back(input::part::input), out.emplace_back(input::part::listens);
         if (hands_.any_gamepad()) out.emplace_back(input::part::gamepad);
         return out;
     }
@@ -182,6 +182,7 @@ public:
         if (const auto* take = std::get_if<Take>(&message)) takes(*take);
         else if (const auto* leave = std::get_if<Leave>(&message)) leaves(monitors_.at(leave->display));
         else if (const auto* effect = std::get_if<input::Effect>(&message)) hands_.effect(*effect);
+        else if (const auto* listens = std::get_if<input::Listens>(&message)) hands_.listens(listens->kinds);
         else if (const auto* point = std::get_if<Point>(&message)) {
             auto&      m      = monitors_.at(point->display);
             const auto before = where_pointer(m);

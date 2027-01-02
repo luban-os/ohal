@@ -15,7 +15,8 @@ HAL-DEVICES
 HAL-LINK
 
 # displays and input are given over a connection to a program that reaches none: every way to have them passes openhal's
-# check, a part that was not given is not there, and what does not fit ends the conversation with its reason (openhal §6, §7)
+# check, a part that was not given is not there, what does not fit ends the conversation with its reason, and a kind of input nobody
+# listens to is neither said nor open (openhal §6, §7)
 HAL-DISPLAY
 
 # what a display means to a person who has the system read it goes by a connection of its own: to a user that says it has words the
@@ -37,6 +38,17 @@ HAL-AUDIO-SYSTEM
 # where a system does not share its sound device out, streams of any rate, any channels and both kinds of sample are heard
 # together on it: a tone stays as loud as it was with everything else 60 dB beneath, and a sum stays within what there is
 HAL-AUDIO-MIX
+
+# what a computer runs by, whether it saves and how its batteries stand are told to a program that was given to know it, and again when
+# they are other; the time left alone wakes nobody (openhal §14)
+HAL-POWER
+
+# `openhal-power` has the system's word of it: the kernel's on Linux, IOKit's, and Windows' (openhal §14)
+HAL-POWER-SYSTEM
+
+# what the kernel of Linux says of it in files is read as it is meant: what is not said is not known, a mouse's battery is not the
+# computer's, and the time left is reckoned where it is not stated
+HAL-POWER-FILES
 
 # the displays, the input and the sound of another computer are devices of this one over a stream: a picture arrives as it was drawn,
 # what changes as a whole again and again goes as video, and when the stream ends they are unplugged; neither side believes the

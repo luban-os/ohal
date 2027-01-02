@@ -28,8 +28,8 @@ it needs by whoever puts it together: where bytes go, what may be reached, which
 
 ```text
   HAL view                              kernel view
-  host · display · audio · gpu ·        virtio.* · disk · net.user · cpu (and the program openhal-cpu)
-  terminal · client
+  host · display · audio · power ·      virtio.* · disk · net.user · cpu (and the program openhal-cpu)
+  gpu · terminal · client
             └──────────────────────────────────┬──────────────────────────────────┘
                           openhal: the interfaces and their conformance checks
                     openkal  ·  base (opensal, openbus, xbus)  ·  system headers, in src/native/
@@ -39,9 +39,10 @@ it needs by whoever puts it together: where bytes go, what may be reached, which
 |---|---|---|
 | `openhal.host` | this machine's devices by kind | `openhal`; one unit per system |
 | `openhal.link`, `.link.talk` | a connection with handles and memory both map; what a provider of any class does | `openhal.provider`, openkal |
-| `openhal.client.displays`, `.sound` | a program's side of a provider | `openhal.link` |
+| `openhal.client.displays`, `.sound`, `.power` | a program's side of a provider | `openhal.link` |
 | `openhal.display.provider`, `.headless`, `.system` | displays and input over a connection: in memory, windows, a machine's monitors ([more](displays-and-sound.md)) | `openhal.link`; SDL, DRM and evdev in `src/native/` |
 | `openhal.audio.provider`, `.headless`, `.server`, `.mix`, `.system` | sound over a connection: in memory, a sound server's, the kernel's devices, Core Audio and WASAPI ([more](displays-and-sound.md)) | `openhal.link`; SDL and ALSA's calls in `src/native/` |
+| `openhal.power.provider`, `.stated`, `.files`, `.system` | what a computer runs by, over a connection: as a program states it, in Linux's files, by the system | `openhal.link`; the kernel's events, IOKit and Windows' settings in `src/native/` |
 | `openhal.virtio`, `.block`, `.net`, `.input`, `.gpu`, `.render`, `.sound` | a machine's devices | `openhal.machine` only |
 | `openhal.disk.format`, `.raw`, `.qcow2` | a disk in a file, and upon others ([the format](disk-format.md)) | `openhal.disk`, openkal |
 | `openhal.net.user` | a guest's network | openkal |
