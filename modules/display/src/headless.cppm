@@ -261,7 +261,7 @@ std::vector<std::string> Headless::parts() const {
     if (!s_->options.displays.empty()) add({part::display});
     if (s_->options.lends) add({part::hosted, part::text, part::exchange, part::drop, part::pick});
     if (s_->options.lends && !s_->options.read_in.empty()) add({part::subject});
-    add({part::pointers, input::part::input});
+    add({part::pointers, input::part::input, input::part::listens});
     return parts;
 }
 

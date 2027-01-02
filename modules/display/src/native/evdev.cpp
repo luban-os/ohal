@@ -42,6 +42,16 @@ std::string text_of(int fd, unsigned long request) {
     return ::ioctl(fd, request, text.data()) > 0 ? std::string(text.data()) : std::string{};
 }
 
+Descriptor open_at(const std::string& path) {
+    Descriptor fd{::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK)};
+    return fd ? std::move(fd) : Descriptor{::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK)};    // its lamps are another's
+}
+void reads_alone(int fd) {
+    int clock = 1;    // CLOCK_MONOTONIC, by which openhal tells times
+    ::ioctl(fd, EVIOCSCLOCKID, &clock);
+    ::ioctl(fd, EVIOCGRAB, 1);    // and no console reads along
+}
+
 }  // namespace
 
 Hands::Hands(std::function<std::uint32_t()> next) : next_{std::move(next)}, watch_{::inotify_init1(IN_CLOEXEC | IN_NONBLOCK)} {
@@ -59,11 +69,18 @@ void Hands::begin(Talk& talk, std::function<std::uint32_t()> upon) {
 
 void Hands::descriptors(std::vector<int>& out) const {
     if (watch_) out.push_back(watch_.get());
-    for (const auto& d : devices_) out.push_back(d.fd.get());
+    for (const auto& d : devices_)
+        if (d.fd) out.push_back(d.fd.get());
 }
 
 void Hands::look() {
     std::error_code ignored;
+    // One that is not open does not say that it went.
+    std::erase_if(devices_, [&](const Device& d) {
+        const bool gone = !d.fd && !std::filesystem::exists(d.path, ignored);
+        if (gone && talk_) talk_->say(provider::Gone{d.number, "it was taken away"});
+        return gone;
+    });
     for (const auto& entry : std::filesystem::directory_iterator(kDirectory, ignored)) {
         const auto path = entry.path().string();
         if (!entry.path().filename().string().starts_with("event") || std::ranges::contains(devices_, path, &Device::path)) continue;
@@ -75,8 +92,7 @@ void Hands::look() {
 }
 
 std::optional<Hands::Device> Hands::opened(const std::string& path) {
-    Descriptor fd{::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK)};
-    if (!fd) fd = Descriptor{::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK)};    // its lamps are another's
+    Descriptor fd = open_at(path);
     if (!fd) return std::nullopt;
     const int  f     = fd.get();
     const auto types = bits<EV_CNT>(f, 0);
@@ -125,13 +141,28 @@ std::optional<Hands::Device> Hands::opened(const std::string& path) {
     // Two parts of one thing may say the same of themselves.
     if (std::ranges::contains(devices_, d.known.id, [](const Device& o) { return o.known.id; })) d.known.id += "-" + path.substr(kDirectory.size());
 
-    int clock = 1;    // CLOCK_MONOTONIC, by which openhal tells times
-    ::ioctl(f, EVIOCSCLOCKID, &clock);
-    ::ioctl(f, EVIOCGRAB, 1);    // and no console reads along
-    d.fd     = std::move(fd);
+    if (d.can.kinds != input::kind::gamepad || gamepads_) reads_alone(f), d.fd = std::move(fd);
     d.number = next_();
     d.can.device = d.number;
     return d;
+}
+
+void Hands::listens(std::uint32_t kinds) {
+    if (gamepads_ == ((kinds & input::kind::gamepad) != 0)) return;
+    gamepads_ = !gamepads_;
+    for (auto& d : devices_)
+        if (d.can.kinds == input::kind::gamepad) gamepads_ ? opens(d) : void(d.fd = Descriptor{});
+}
+
+// How its axes stand is said with it.
+void Hands::opens(Device& d) {
+    d.fd = open_at(d.path), d.shaking = -1, d.gathered.clear();
+    if (!d.fd) return;
+    reads_alone(d.fd.get());
+    std::vector<Event> stand;
+    for (std::size_t i = 0; i < d.can.axes.size(); i += 3)
+        if (input_absinfo is{}; ::ioctl(d.fd.get(), EVIOCGABS(d.can.axes[i]), &is) == 0) stand.push_back({ev::abs, static_cast<std::uint16_t>(d.can.axes[i]), is.value});
+    talk_->report(d.number, link::now(), stand);
 }
 
 void Hands::say(Device& d) {
@@ -234,7 +265,7 @@ void Hands::whole(Device& d, std::uint64_t when) {
 
 void Hands::effect(const input::Effect& e) {
     const auto d = std::ranges::find(devices_, e.device, &Device::number);
-    if (d == devices_.end()) return;
+    if (d == devices_.end() || !d->fd) return;
     const auto write = [&](std::initializer_list<input_event> events) { [[maybe_unused]] const auto n = ::write(d->fd.get(), events.begin(), events.size() * sizeof(input_event)); };
     const auto one   = [](unsigned type, unsigned code, int value) { return input_event{.type = static_cast<unsigned short>(type), .code = static_cast<unsigned short>(code), .value = value}; };
     if (d->can.kinds & input::kind::keyboard)

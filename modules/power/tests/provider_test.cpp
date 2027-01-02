@@ -100,7 +100,7 @@ UTest Power__AProgramHasWhatIsNow{"Power.AProgramHasWhatIsNow", tag{"power"}, cl
     expect(fatal(met.has_value())) << (met ? "" : met.error());
     auto& power = **met;
     expect(comes([&] { return power.supply() && power.batteries().size() == 2; }));
-    expect(power.supply() == kAway.supply && is_short(*power.supply()));
+    expect(power.supply() == kAway.supply);
     expect(power.batteries()[0].device.name == "the battery" && power.batteries()[0].is.charge == 80u && power.batteries()[1].is.stands == Stands::low);
     // The time left alone wakes nobody.
     std::this_thread::sleep_for(100ms);

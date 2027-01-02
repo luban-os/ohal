@@ -112,6 +112,8 @@ public:
         line_.say(Carried{d::encode(m), pixels(icon)});
     }
     void told(const d::Message& message) override {
+        // One of another version hears everything itself.
+        if (std::holds_alternative<input::Listens>(message) && !std::ranges::contains(hello_.parts, input::part::listens)) return;
         if (const auto* p = std::get_if<d::Pick>(&message)) asked_.insert(p->number);
         if (const auto* a = std::get_if<d::Ask>(&message)) asked_.insert(a->number);
         if (const auto* t = std::get_if<d::Take>(&message)) all_[t->display].whole = true;

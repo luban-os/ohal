@@ -15,7 +15,8 @@ HAL-DEVICES
 HAL-LINK
 
 # displays and input are given over a connection to a program that reaches none: every way to have them passes openhal's
-# check, a part that was not given is not there, and what does not fit ends the conversation with its reason (openhal §6, §7)
+# check, a part that was not given is not there, what does not fit ends the conversation with its reason, and a kind of input nobody
+# listens to is neither said nor open (openhal §6, §7)
 HAL-DISPLAY
 
 # what a display means to a person who has the system read it goes by a connection of its own: to a user that says it has words the

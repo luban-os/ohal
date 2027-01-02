@@ -56,7 +56,8 @@ public:
     virtual void frame(std::uint32_t display, std::uint64_t number, Picture picture, std::vector<Rect> changed) = 0;
     virtual void pointer(const Pointer& pointer, std::optional<Picture> picture) = 0;
     virtual void set(const Set& set, std::optional<Picture> icon) = 0;
-    // The rest a user says, of a display that is there and with numbers that are within reason.
+    // The rest a user says, of a display that is there and with numbers that are within reason. What of a person's hands is heard is kept here, and
+    // nothing of another kind is said; a backend opens no gamepad before `Listens` has named them, which is said also for a user that cannot.
     virtual void told(const Message& message) = 0;
     // Waits until something has happened, which it says, or `wake` was called, now or before.
     virtual void wait() = 0;
@@ -109,7 +110,7 @@ import openkal.fs;
 namespace openhal::display {
 
 using provider::Ended, provider::Forget, provider::Gone, provider::Hello, provider::Memory, provider::Refused, provider::There;
-using input::Capabilities, input::Effect, input::Event, input::Layout, input::Report;
+using input::Capabilities, input::Effect, input::Event, input::Layout, input::Listens, input::Report;
 using link::Misfit;
 
 namespace {
@@ -126,7 +127,9 @@ public:
 
     void run() {
         say(link::hello({kInterface, input::kInterface}, parts_), {});
+        if (!parts_.states(input::part::listens)) heard_ = ~0u;
         backend_.begin(*this);
+        if (!parts_.states(input::part::listens) && parts_.states(input::part::gamepad)) backend_.told(Listens{heard_});
         while (!over_) {
             serve();
             if (!over_) backend_.wait();
@@ -152,12 +155,14 @@ public:
     void there(std::uint32_t number, openhal::Device device, const Message& how) override {
         if (!stated(how)) return;
         say(There{number, std::move(device)}, {});
+        // What nobody hears is said to be there, and what it is once somebody does.
+        if (const auto* can = std::get_if<Capabilities>(&how); can && !hears(*can)) return void(devices_[can->device].can = *can);
         say(how, {});
     }
 
     void report(std::uint32_t device, std::uint64_t when, std::span<const Event> events) override {
         const auto at = devices_.find(device);
-        if (at == devices_.end() || events.empty()) return;
+        if (at == devices_.end() || events.empty() || !hears(at->second.can)) return;
         std::vector<std::uint64_t> packed;
         for (const auto& e : events) {
             if (e.type == input::ev::key) e.value ? void(at->second.held.insert(e.code)) : void(at->second.held.erase(e.code));
@@ -176,6 +181,7 @@ public:
         const auto here = [&](std::int32_t is) {
             if (at->second.can.kinds & input::kind::pointer) report(device, when, std::array{Event{input::ev::key, input::ev::here, is}});
         };
+        if (!hears(at->second.can)) return void(at->second.can.display = display);
         if (at->second.can.display != 0) here(0);
         auto can    = at->second.can;
         can.display = display;
@@ -239,6 +245,15 @@ private:
         std::set<std::uint16_t> held;
     };
 
+    bool hears(const Capabilities& can) const { return (can.kinds & heard_) != 0; }
+    void listens(std::uint32_t kinds) {
+        for (const auto& [id, d] : devices_)
+            if (hears(d.can) && (d.can.kinds & kinds) == 0) let_go(id, link::now());
+        const auto before = std::exchange(heard_, kinds);
+        for (const auto& [id, d] : devices_)
+            if (hears(d.can) && (d.can.kinds & before) == 0) say(auto{d.can}, {});
+    }
+
     // Whether this message is of a part that is stated; one that is of none is.
     bool stated(const Message& message) const {
         const auto of_kind = [&](std::uint32_t kinds) { return parts_.states(kinds == input::kind::gamepad ? input::part::gamepad : input::part::input); };
@@ -249,6 +264,8 @@ private:
                              [&](const Report& r) { return device(r.device); },
                              [&](const Effect& e) { return device(e.device); },
                              [&](const Layout&) { return parts_.states(input::part::layout); },
+                             [&](const Listens&) { return parts_.states(input::part::listens); },
+                             [&](const Program&) { return parts_.states(part::program); },
                              [&](const Typing&) { return parts_.states(part::text); },
                              [&](const Text&) { return parts_.states(part::text); },
                              [&](const Offer& o) { return parts_.states(o.place == Place::over ? part::drop : part::exchange); },
@@ -361,6 +378,11 @@ private:
                 backend_.told(message);
             },
             [&](const Give&) {},    // one that is no longer waited for
+            [&](const Listens& l) { listens(l.kinds), backend_.told(message); },
+            [&](const Program& p) {
+                if (!p.name.empty() && !names_program(p.name)) throw Misfit{"a program's name is letters, digits, `-` and `_`, in parts with a dot between them"};
+                backend_.told(message);
+            },
             [&](const Speaks& s) {
                 if (const auto* const on = drawn(s.display); on && on->is.origin == Origin::hosted) backend_.told(message);
             },
@@ -388,6 +410,7 @@ private:
     link::Memories                 memories_;
     std::map<std::uint32_t, Drawn> displays_;
     std::map<std::uint32_t, Hands> devices_;
+    std::uint32_t                  heard_ { input::kind::heard };
     std::deque<link::Received>     later_;
     bool                           over_ { false }, busy_ { false };
     link::Inbox                    inbox_;    // last: its thread is gone before the rest

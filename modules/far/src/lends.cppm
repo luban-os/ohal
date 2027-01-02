@@ -141,7 +141,9 @@ public:
         if (window_ && !user_->does(d::part::hosted)) return refused(*line_, "no window can be opened on this computer");
         auto hello = user_->hello();
         // Its windows are not lent: whoever borrows a display has that one, and no other.
-        std::erase_if(hello.parts, [&](const std::string& p) { return p == d::part::hosted || p == d::part::subject || p == provider::kFar || !lent(p); });
+        std::erase_if(hello.parts, [&](const std::string& p) { return p == d::part::hosted || p == d::part::program || p == d::part::subject || p == provider::kFar || !lent(p); });
+        // Who cannot say that they listen hears of all that is lent.
+        if (user_->does(input::part::listens) && !std::ranges::contains(hello.parts, input::part::listens)) user_->say(input::Listens{input::kind::heard | input::kind::gamepad});
         if (window_ && lent(d::part::display)) hello.parts.emplace_back(d::part::display);
         hello.parts.emplace_back(provider::kFar);
         parts_ = hello.parts;
@@ -535,6 +537,9 @@ private:
         auto of = m;
         of.display = here(m.display);
         if (at(of.display)) user_->say(of);
+    }
+    void take(const input::Listens& l, Content) {
+        if (states(input::part::listens)) user_->say(l);
     }
     void take(const input::Effect& e, Content) {
         if (lends_it(e.device)) user_->say(e);

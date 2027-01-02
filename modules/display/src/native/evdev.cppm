@@ -44,6 +44,8 @@ public:
     // What came by one of them, said.
     void read(int descriptor);
     void effect(const input::Effect& effect);
+    // Of which kinds somebody hears. A gamepad nobody does is known and not open.
+    void listens(std::uint32_t kinds);
 
 private:
     struct Range { std::int32_t least { 0 }, most { 0 }; };
@@ -68,6 +70,7 @@ private:
 
     std::optional<Device> opened(const std::string& path);
     void look();
+    void opens(Device& device);
     void say(Device& device);
     void read(Device& device);
     void take(Device& device, const input_event& e);
@@ -77,6 +80,7 @@ private:
     std::function<std::uint32_t()> next_, upon_;
     Talk*                          talk_ { nullptr };
     Descriptor                     watch_;
+    bool                           gamepads_ { false };
     std::vector<Device>            devices_;
 };
 

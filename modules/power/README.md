@@ -11,7 +11,7 @@ OPENHAL_POWER=<path of openhal-power> some-program    # it knows when to do less
 import openhal.client.power;
 
 auto power = openhal::client::Power::open([] { look_again(); });
-if (const auto supply = (*power)->supply(); supply && openhal::power::is_short(*supply)) draw_less();
+if (const auto supply = (*power)->supply(); supply && supply->saves == openhal::Known::yes) draw_less();
 ```
 
 | In `src/` | What it holds |
@@ -22,7 +22,7 @@ if (const auto supply = (*power)->supply(); supply && openhal::power::is_short(*
 | `system.cppm`, `native/` | this system's: those files and the kernel's events, IOKit's power sources, Windows' sum of its batteries |
 | `main.cpp` | the program `openhal-power`, one for each program that asks |
 
-- **Two parts.** `--parts=supply` says whether power is short and nothing of any battery, by which one computer could be told from another.
+- **Two parts.** `--parts=supply` says what the computer runs by and whether it saves, and nothing of any battery, by which one computer could be told from another.
 - **What a system does not say is not known**, and not no.
 - **Nothing is asked again and again where the system tells of a change**, as macOS and Windows do. On Linux it is looked at every half minute
   besides: many a battery does not say that it is a hundredth emptier, and of a mode that saves the kernel says nothing.
