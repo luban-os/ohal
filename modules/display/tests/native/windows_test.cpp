@@ -62,7 +62,9 @@ struct Checked {
             auto* const window   = window_of(display);
             auto* const renderer = window ? SDL_GetRenderer(window) : nullptr;
             auto* const read     = renderer ? SDL_RenderReadPixels(renderer, nullptr) : nullptr;
-            auto* const surface  = read ? SDL_ConvertSurface(read, SDL_PIXELFORMAT_ARGB8888) : nullptr;
+            // Without a renderer the picture is in the window's own memory.
+            auto* const from     = read || !window ? read : SDL_GetWindowSurface(window);
+            auto* const surface  = from ? SDL_ConvertSurface(from, SDL_PIXELFORMAT_ARGB8888) : nullptr;
             if (surface) {
                 out.emplace(static_cast<std::uint32_t>(surface->w), static_cast<std::uint32_t>(surface->h));
                 for (int y = 0; y < surface->h; ++y) {
@@ -239,6 +241,43 @@ UTest Windows__WhatAPersonDoesIsTold{"Windows.WhatAPersonDoesIsTold", tag{"displ
         const auto files = until<Files>(c, [](const Files&) { return true; });
         held(files && files->names == std::vector{file.filename().string()} && !files->more, "and given");
         std::filesystem::remove(file);
+    });
+    for (const auto& line : wrong) expect(false) << line;
+}};
+
+UTest Windows__APictureNobodySeesIsNotSeen{"Windows.APictureNobodySeesIsNotSeen", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
+    if (the_systems()) skip("what a system does with a window that is put away is its own");
+    std::vector<std::string> wrong;
+    with_windows([&](Checked& c) {
+        const auto held = [&](bool b, std::string_view what) { if (!b) wrong.emplace_back(what); };
+        c.send(Open{.display = kOne, .title = "one", .width = 64, .height = 32});
+        until<Display>(c, [](const Display&) { return true; });
+        const auto unit = link::Shared::unit(), bytes = (std::uint64_t{64 * 32 * 4} + unit - 1) / unit * unit;
+        const auto memory = c.memory(bytes);
+        const auto draws = [&](std::uint64_t number, std::uint32_t pixel, std::vector<std::uint32_t> changed = {}) {
+            std::ranges::fill(std::span(reinterpret_cast<std::uint32_t*>(memory.data()), 64 * 32), pixel);
+            c.send(Frame{.display = kOne, .number = number, .memory = 1, .stride = 64 * 4, .width = 64, .height = 32, .changed = std::move(changed)});
+        };
+        const auto stands = [&](SDL_EventType what, bool seen) {
+            Checked::happens(kOne, [&](SDL_Event& e, SDL_Window* window, SDL_WindowID id) {
+                seen ? SDL_ShowWindow(window) : SDL_HideWindow(window);
+                e.window.type = what, e.window.windowID = id;
+            });
+            return until<State>(c, [&](const State& s) { return ((s.flags & is::seen) != 0) == seen; }).has_value();
+        };
+        c.send(provider::Memory{1, bytes});
+        draws(1, 0xff102030u);
+        held(until<Shown>(c, [](const Shown& s) { return s.number == 1; }).has_value(), "a picture is seen");
+        held(stands(SDL_EVENT_WINDOW_HIDDEN, false), "the window is put away");
+        draws(2, 0xff405060u, {0, 0, 8, 8});    // it says what changed, and the window missed it
+        bool early = false;
+        for (const auto by = std::chrono::steady_clock::now() + 200ms; std::chrono::steady_clock::now() < by;)
+            if (const auto said = c.user->wait(50ms)) early = early || std::holds_alternative<Shown>(*said);
+        held(!early, "nothing is shown to nobody");
+        held(stands(SDL_EVENT_WINDOW_SHOWN, true), "the window is back");
+        held(until<Shown>(c, [](const Shown& s) { return s.number == 2; }).has_value(), "and its picture is seen");
+        const auto sight = c.sees(kOne);
+        held(sight && !sight->pixels.empty() && std::ranges::all_of(sight->pixels, [](std::uint32_t p) { return (p & 0xffffffu) == 0x405060u; }), "all of it");
     });
     for (const auto& line : wrong) expect(false) << line;
 }};

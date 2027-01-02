@@ -163,6 +163,8 @@ public:
         // Without what tells of gamepads there are none.
         made->gamepads_there_ = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
         made->woken_event_    = SDL_RegisterEvents(1);
+        // SDL's memory of a window is a renderer's texture as well, unless it is told otherwise.
+        if (made->in_memory(true)) SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
         if (made->woken_event_ == 0) return std::unexpected("SDL has no event for us");
         return made;
     }
@@ -203,6 +205,7 @@ public:
         auto& w = windows_.at(display);
         w.waits = number;
         const auto width = static_cast<int>(picture.width), height = static_cast<int>(picture.height);
+        if (!w.renderer) return keeps(w, std::move(picture), changed);
         if (!w.texture || w.texture->w != width || w.texture->h != height) {
             w.texture.reset(SDL_CreateTexture(w.renderer.get(), SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height));
             if (!w.texture) return goes(display, std::format("a picture of {}x{} cannot be shown: {}", width, height, why()));
@@ -306,16 +309,25 @@ public:
     }
 
 private:
+    // Whether a window has its picture in memory of its own: pictures are copied there then, and no library of a graphics card is
+    // loaded for them, which takes longer than all else of opening a window. What is seen through a window on Windows is a renderer's alone.
+    static bool in_memory(bool framed) {
+        const char* const      v = SDL_GetCurrentVideoDriver();
+        const std::string_view system{v ? v : ""};
+        return system == "x11" || system == "dummy" || (system == "windows" && framed);
+    }
+
     struct Window {
         std::uint32_t                                        id { 0 }, of { 0 };
         As                                                   as { As::window };
         display::State                                       stands;
         bool                                                 framed { true }, fresh { true };
         Owned<SDL_Window>                                    window;      // goes after what belongs to it
-        Owned<SDL_Renderer>                                  renderer;
+        Owned<SDL_Renderer>                                  renderer;    // none: the picture is in the window's own memory
         Owned<SDL_Texture>                                   texture;
         Display                                              is;
-        std::optional<Picture>                               last;        // what the texture holds, for when it is lost
+        std::optional<Picture>                               last;        // what the texture or the window's memory holds, for when it is lost
+        bool                                                 holds { false };    // the window's memory has it
         std::optional<std::uint64_t>                         waits;       // a frame that nobody saw yet
         std::optional<std::pair<std::uint64_t, std::uint64_t>> presented; // one that is seen, and from when
         std::uint64_t                                        before { 0 };// when the last one was
@@ -382,8 +394,9 @@ private:
             w.window.reset(SDL_CreateWindowWithProperties(properties));
         }
         SDL_DestroyProperties(properties);
-        if (w.window) w.renderer.reset(SDL_CreateRenderer(w.window.get(), nullptr));
-        if (!w.renderer) return talk_->say(Gone{o.display, std::format("no window can be made: {}", why())});
+        const bool alone = in_memory(o.framed);
+        if (w.window && !alone) w.renderer.reset(SDL_CreateRenderer(w.window.get(), nullptr));
+        if (!w.window || (!w.renderer && !alone)) return talk_->say(Gone{o.display, std::format("no window can be made: {}", why())});
         names(w.window.get(), o.title);
         SDL_SetNumberProperty(SDL_GetWindowProperties(w.window.get()), "openhal.display", o.display);
         auto& there = windows_.emplace(o.display, std::move(w)).first->second;
@@ -480,8 +493,65 @@ private:
         return state;
     }
 
+    // A picture into the window's own memory: what changed where it has the one before, else all of it. Where nobody sees the
+    // window it is taken, and shown when somebody does.
+    void keeps(Window& w, Picture picture, std::vector<Rect> changed) {
+        w.last = std::move(picture);
+        if (std::exchange(w.fresh, false)) w.holds = false, SDL_ShowWindow(w.window.get());
+        if (!(w.stands.flags & is::seen)) return void(w.holds = false);
+        auto* const memory = memory_of(w);
+        if (!memory) return goes(w.id, std::format("no picture can be shown: {}", why()));
+        if (!w.holds) return draw(w);
+        for (const auto& r : changed) copies(w, *memory, r);
+        shows(w, changed);
+    }
+    // The memory of the window as large as it is now; SDL keeps one of the size it had, which is not to be sent (X11 ends a
+    // program that asks for more than there is). One made anew has no picture.
+    SDL_Surface* memory_of(Window& w) {
+        auto* const window = w.window.get();
+        int         width = 0, height = 0;
+        SDL_GetWindowSizeInPixels(window, &width, &height);
+        auto* memory = SDL_GetWindowSurface(window);
+        if (memory && (memory->w != width || memory->h != height)) SDL_DestroyWindowSurface(window), memory = SDL_GetWindowSurface(window);
+        if (memory && !SDL_GetBooleanProperty(SDL_GetSurfaceProperties(memory), kHolds, false)) w.holds = false;
+        return memory;
+    }
+    static constexpr const char* kHolds = "openhal.holds";
+    // The pixels are blue, green, red and opacity, as a window's memory nearly always is.
+    static void copies(const Window& w, SDL_Surface& memory, Rect r) {
+        const auto right = std::min(r.x + r.width, memory.w), below = std::min(r.y + r.height, memory.h);
+        if (r.x >= right || r.y >= below) return;
+        const bool held = SDL_MUSTLOCK(&memory) && SDL_LockSurface(&memory);
+        auto*      to   = static_cast<std::byte*>(memory.pixels) + static_cast<std::ptrdiff_t>(r.y) * memory.pitch + static_cast<std::ptrdiff_t>(r.x) * 4;
+        if (memory.format == SDL_PIXELFORMAT_ARGB8888 || memory.format == SDL_PIXELFORMAT_XRGB8888)
+            for (auto y = r.y; y < below; ++y, to += memory.pitch) std::memcpy(to, w.last->at(r.x, y), static_cast<std::size_t>(right - r.x) * 4);
+        else
+            SDL_ConvertPixels(right - r.x, below - r.y, SDL_PIXELFORMAT_ARGB8888, w.last->at(r.x, r.y), static_cast<int>(w.last->stride), memory.format, to, memory.pitch);
+        if (held) SDL_UnlockSurface(&memory);
+    }
+    // … and from there to where it is seen: these rectangles, or all of it.
+    void shows(Window& w, const std::vector<Rect>& changed) {
+        std::vector<SDL_Rect> parts;
+        for (const auto& r : changed) parts.push_back({r.x, r.y, r.width, r.height});
+        if (parts.empty()) SDL_UpdateWindowSurface(w.window.get());
+        else SDL_UpdateWindowSurfaceRects(w.window.get(), parts.data(), static_cast<int>(parts.size()));
+        seen(w);
+    }
+
     void draw(Window& w) {
         if (!(w.stands.flags & is::seen) || w.fresh) return;
+        if (!w.renderer) {
+            auto* const memory = memory_of(w);
+            if (!memory) return;
+            if (!w.holds) {
+                // What the picture does not cover is black, or nothing where the user has the border.
+                SDL_FillSurfaceRect(memory, nullptr, SDL_MapSurfaceRGBA(memory, 0, 0, 0, w.framed ? 255 : 0));
+                if (w.last) copies(w, *memory, {0, 0, static_cast<std::int32_t>(w.last->width), static_cast<std::int32_t>(w.last->height)});
+                w.holds = true;
+                SDL_SetBooleanProperty(SDL_GetSurfaceProperties(memory), kHolds, true);
+            }
+            return shows(w, {});
+        }
         auto* const r = w.renderer.get();
         SDL_SetRenderDrawColor(r, 0, 0, 0, w.framed ? 255 : 0);
         SDL_RenderClear(r);
@@ -490,6 +560,9 @@ private:
             SDL_RenderTexture(r, w.texture.get(), nullptr, &where);
         }
         SDL_RenderPresent(r);
+        seen(w);
+    }
+    void seen(Window& w) {
         if (!w.waits) return;
         // It is told when the monitor shows its next picture, so that nobody draws faster than can be seen.
         const auto period = 1'000'000'000'000ull / std::max(Mode::of(w.is.mode).refresh, 1000u);
@@ -859,7 +932,7 @@ private:
         if (!w.last) return;
         auto       picture = *w.last;
         const auto waits   = w.waits;
-        w.texture.reset();
+        w.texture.reset(), w.holds = false;
         const Rect all{0, 0, static_cast<std::int32_t>(picture.width), static_cast<std::int32_t>(picture.height)};
         frame(w.id, waits.value_or(0), std::move(picture), {all});
         if (!waits) w.presented.reset();
