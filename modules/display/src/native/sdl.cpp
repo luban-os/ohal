@@ -12,6 +12,7 @@ module;
 module openhal.display.system;
 
 import std;
+import openhal.display.mac;
 import openhal.display.x11;
 import openhal.link.talk;
 import mcpplibs.os.env;
@@ -183,7 +184,7 @@ public:
         for (const auto part : {part::hosted, part::pointers, part::text, part::exchange, part::drop, input::part::input, input::part::gamepad, input::part::listens, input::part::layout}) out.emplace_back(part);
         if (names_programs()) out.emplace_back(part::program);
         if (chooses()) out.emplace_back(part::pick);
-        if (in_memory(true)) out.emplace_back(part::ahead);    // a picture is the window's as it comes
+        if (in_memory(true) || has_layers()) out.emplace_back(part::ahead);    // a picture is the window's as it comes
         out.emplace_back(part::returns);    // it was copied from its memory, or read there, before it is said to be shown
         return out;
     }
@@ -330,6 +331,7 @@ private:
         display::State                                       stands;
         bool                                                 framed { true }, fresh { true };
         Owned<SDL_Window>                                    window;      // goes after what belongs to it
+        std::unique_ptr<Layer>                               layer;       // on a Mac; the picture is what it has
         Owned<SDL_Renderer>                                  renderer;    // none: the picture is in the window's own memory
         Owned<SDL_Texture>                                   texture;
         Display                                              is;
@@ -413,7 +415,8 @@ private:
             w.window.reset(SDL_CreateWindowWithProperties(properties));
         }
         SDL_DestroyProperties(properties);
-        const bool alone = in_memory(o.framed);
+        if (w.window) w.layer = layer_of(w);
+        const bool alone = w.layer || in_memory(o.framed);
         if (w.window && !alone) w.renderer.reset(SDL_CreateRenderer(w.window.get(), nullptr));
         if (!w.window || (!w.renderer && !alone)) return talk_->say(Gone{o.display, std::format("no window can be made: {}", why())});
         names(w.window.get(), o.title);
@@ -517,6 +520,7 @@ private:
     // window it is taken, and shown when somebody does.
     void keeps(Window& w, Picture picture, std::vector<Rect> changed) {
         w.last = std::move(picture);
+        if (w.layer) return lays(w, changed);
         if (std::exchange(w.fresh, false)) w.holds = false, SDL_ShowWindow(w.window.get());
         if (!(w.stands.flags & is::seen)) return void(w.holds = false);
         if (is_read_there(w, changed)) return;
@@ -528,6 +532,31 @@ private:
         std::erase_if(changed, [](const Rect& r) { return r.width <= 0 || r.height <= 0; });
         for (const auto& r : changed) copies(w, *memory, r);
         shows(w, changed);
+    }
+    // … or what a layer of the window has, whatever is done to the window after that: nobody draws it again.
+    static bool has_layers() {
+        const auto* const system = SDL_GetCurrentVideoDriver();
+        const auto* const way    = SDL_GetHint(SDL_HINT_RENDER_DRIVER);
+        return system && std::string_view(system) == "cocoa" && !(way && *way);    // who names a renderer has it
+    }
+    static std::unique_ptr<Layer> layer_of(const Window& w) {
+        if (!has_layers()) return nullptr;
+        static const std::array libraries{SDL_LoadObject("/System/Library/Frameworks/QuartzCore.framework/QuartzCore"), SDL_LoadObject("/System/Library/Frameworks/IOSurface.framework/IOSurface"),
+                                          SDL_LoadObject("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"), SDL_LoadObject("/usr/lib/libobjc.A.dylib")};
+        int width = 0, height = 0;
+        SDL_GetWindowSize(w.window.get(), &width, &height);
+        return Layer::upon(SDL_GetPointerProperty(SDL_GetWindowProperties(w.window.get()), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr), width, height, w.framed, [](const char* name) -> void* {
+            for (auto* const each : libraries)
+                if (auto* const at = each ? SDL_LoadFunction(each, name) : nullptr) return reinterpret_cast<void*>(at);
+            return nullptr;
+        });
+    }
+    void lays(Window& w, std::span<const Rect> changed) {
+        int width = 0, height = 0;
+        SDL_GetWindowSize(w.window.get(), &width, &height);
+        if (!w.layer->puts(*w.last, changed, width, height, SDL_GetWindowPixelDensity(w.window.get()))) return goes(w.id, "the system has no memory for its picture");
+        if (std::exchange(w.fresh, false)) SDL_ShowWindow(w.window.get());    // it opens with its picture
+        if (w.stands.flags & is::seen) seen(w);
     }
     // … or read by the system where it is, which then says so. A picture smaller than its window leaves something to be black, and is
     // put the other way, as the first of another size is: who sizes the window waits for SDL to have shown one.
@@ -610,6 +639,7 @@ private:
 
     void draw(Window& w) {
         if (!(w.stands.flags & is::seen) || w.fresh) return;
+        if (w.layer) return w.waits ? seen(w) : void();    // it has it still
         if (!w.renderer) {
             // All of it: what was there may be gone.
             w.reads = false;

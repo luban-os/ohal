@@ -106,7 +106,11 @@ struct Checked {
         });
     }
     bool resizes(std::uint32_t display, std::uint32_t width, std::uint32_t height) {
-        return happens(display, [&](SDL_Event&, SDL_Window* window, SDL_WindowID) { SDL_SetWindowSize(window, static_cast<int>(width), static_cast<int>(height)); });
+        // Said in its pixels, and a system may have several of them in one of its units.
+        return happens(display, [&](SDL_Event&, SDL_Window* window, SDL_WindowID) {
+            const auto density = SDL_GetWindowPixelDensity(window);
+            SDL_SetWindowSize(window, static_cast<int>(std::lround(static_cast<float>(width) / density)), static_cast<int>(std::lround(static_cast<float>(height) / density)));
+        });
     }
     bool closes(std::uint32_t display) {
         return happens(display, [&](SDL_Event& e, SDL_Window*, SDL_WindowID id) { e.window.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED, e.window.windowID = id; });
@@ -351,6 +355,108 @@ std::optional<std::vector<std::uint32_t>> looks_at(std::uint32_t display, std::u
     close(server);
     return out;
 }
+
+// What a window of a Mac shows, as the system composes it: one's own may be looked at. Nothing on other systems. The colours are the monitor's own,
+// so black and white alone are the same numbers as were drawn. `width`, `height`: of what is beneath the border, in pixels.
+std::optional<std::vector<std::uint32_t>> looks_on_a_mac(std::uint32_t display, std::uint32_t width, std::uint32_t height) {
+    std::optional<std::vector<std::uint32_t>> out;
+    there([&] {
+        auto* const window = SDL_GetPointerProperty(SDL_GetWindowProperties(window_of(display)), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
+        if (!window) return;
+        static const std::array libraries{SDL_LoadObject("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"), SDL_LoadObject("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"),
+                                          SDL_LoadObject("/usr/lib/libobjc.A.dylib")};
+        const auto find = []<class F>(F*& function, const char* name) {
+            for (auto* const each : libraries)
+                if (auto* const at = each ? SDL_LoadFunction(each, name) : nullptr) return function = reinterpret_cast<F*>(at), true;
+            return false;
+        };
+        struct Box { double x, y, width, height; };
+        constexpr double kNone = std::numeric_limits<double>::infinity();
+        void* (*named)(const char*); long (*number)(void*, void*); void* (*image)(Box, std::uint32_t, std::uint32_t, std::uint32_t); void (*release)(void*);
+        std::size_t (*wide)(void*); std::size_t (*high)(void*); std::size_t (*stride)(void*); void* (*provider)(void*); void* (*copy)(void*); const std::byte* (*bytes)(void*);
+        if (!find(named, "sel_registerName") || !find(number, "objc_msgSend") || !find(image, "CGWindowListCreateImage") || !find(wide, "CGImageGetWidth") || !find(high, "CGImageGetHeight") || !find(stride, "CGImageGetBytesPerRow")
+            || !find(provider, "CGImageGetDataProvider") || !find(copy, "CGDataProviderCopyData") || !find(bytes, "CFDataGetBytePtr") || !find(release, "CFRelease")) return;
+        void* const seen = image({kNone, kNone, 0, 0}, 1u << 3, static_cast<std::uint32_t>(number(window, named("windowNumber"))), 1u | 1u << 3);
+        if (!seen) return;
+        if (wide(seen) >= width && high(seen) >= height) {
+            void* const data = copy(provider(seen));
+            auto&       all  = out.emplace(std::size_t{width} * height);
+            for (std::uint32_t y = 0; y < height; ++y) std::memcpy(&all[std::size_t{y} * width], bytes(data) + (high(seen) - height + y) * stride(seen), std::size_t{width} * 4);
+            release(data);
+        }
+        release(seen);
+    });
+    return out;
+}
+
+// Pictures of a Mac's window are what its layer has: each part as it was drawn, the top left where it is of another size, and nothing where the user
+// has the border and drew nothing.
+UTest Windows__APictureIsWhatTheWindowsLayerHas{"Windows.APictureIsWhatTheWindowsLayerHas", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
+    if (!said("1")) skip("there is nobody before whom windows may be opened");
+    std::vector<std::string> wrong;
+    bool                     looked = false;
+    with_windows([&](Checked& c) {
+        const auto held = [&](bool b, std::string_view what) { if (!b) wrong.emplace_back(what); };
+        c.send(Open{.display = kOne, .title = "one", .width = 200, .height = 120});
+        auto first = until<Display>(c, [](const Display&) { return true; });
+        if (!first) return held(false, "a window");
+        auto       mode   = Mode::of(first->mode);
+        const auto unit   = link::Shared::unit(), bytes = (std::uint64_t{1200} * 800 * 4 + unit - 1) / unit * unit;
+        const auto memory = c.memory(bytes);
+        const auto pixels = std::span(reinterpret_cast<std::uint32_t*>(memory.data()), std::size_t{1200} * 800);
+        c.send(provider::Memory{1, bytes});
+        std::mt19937  random{3};
+        std::uint64_t number = 0;
+        const auto    shows  = [&](std::uint32_t display, std::uint32_t width, std::uint32_t height, std::vector<std::uint32_t> changed = {}) {
+            c.send(Frame{.display = display, .number = ++number, .memory = 1, .stride = width * 4, .width = width, .height = height, .changed = std::move(changed)});
+            return until<Shown>(c, [&](const Shown& s) { return s.number == number; }).has_value();
+        };
+        const auto fills = [&](std::uint32_t width, std::uint32_t height) { std::ranges::generate(pixels.first(std::size_t{width} * height), [&] { return random() & 1 ? 0xffffffffu : 0xff000000u; }); };
+        // A moment later the system has composed it.
+        const auto is_seen = [&](std::uint32_t display, std::uint32_t width, std::uint32_t height, std::uint32_t of_width, std::uint32_t of_height, std::uint32_t beyond) {
+            for (int n = 0; n < 40; ++n, std::this_thread::sleep_for(25ms)) {
+                const auto seen = looks_on_a_mac(display, of_width, of_height);
+                if (!seen) return true;
+                looked    = true;
+                bool same = true;
+                // The system draws a line beneath the title, upon the first row, and rounds the corners at the foot.
+                for (std::uint32_t y = 2; same && y + 24 < of_height; ++y)
+                    for (std::uint32_t x = 0; same && x < of_width; ++x) same = (*seen)[std::size_t{y} * of_width + x] == (x < width && y < height ? pixels[std::size_t{y} * width + x] : beyond);
+                if (same) return true;
+            }
+            return false;
+        };
+        fills(mode.width, mode.height);
+        held(shows(kOne, mode.width, mode.height) && is_seen(kOne, mode.width, mode.height, mode.width, mode.height, 0), "the first picture");
+        for (int i = 0; i < 12; ++i) {
+            std::vector<std::uint32_t> changed;
+            for (int n = 0; n < 3; ++n) {
+                const auto x = static_cast<std::uint32_t>(random() % (mode.width - 20)), y = static_cast<std::uint32_t>(random() % (mode.height - 20)), width = 1 + static_cast<std::uint32_t>(random() % 20), height = 1 + static_cast<std::uint32_t>(random() % 20);
+                for (auto row = y; row < y + height; ++row) std::ranges::generate(pixels.subspan(std::size_t{row} * mode.width + x, width), [&] { return random() & 1 ? 0xffffffffu : 0xff000000u; });
+                changed.append_range(std::array{x, y, width, height});
+            }
+            held(shows(kOne, mode.width, mode.height, std::move(changed)) && is_seen(kOne, mode.width, mode.height, mode.width, mode.height, 0), std::format("a part of it, {}", i));
+        }
+        const auto less_wide = mode.width * 2 / 3, less_high = mode.height / 2;
+        fills(less_wide, less_high);
+        held(shows(kOne, less_wide, less_high) && is_seen(kOne, less_wide, less_high, mode.width, mode.height, 0xff000000u), "a smaller one is at the top left, and the rest is black");
+        c.resizes(kOne, mode.width + 120, mode.height + 120);
+        if (const auto larger = until<Display>(c, [&](const Display& d) { return Mode::of(d.mode).width > mode.width; }); larger) mode = Mode::of(larger->mode);
+        else held(false, "the window is larger");
+        held(is_seen(kOne, less_wide, less_high, mode.width, mode.height, 0xff000000u), "it stays there in a larger window");
+        fills(mode.width, mode.height);
+        held(shows(kOne, mode.width, mode.height) && is_seen(kOne, mode.width, mode.height, mode.width, mode.height, 0), "the next is as large as the window");
+        // The user has the border: what it does not draw shows what is beneath.
+        c.send(Open{.display = kOne + 1, .title = "two", .width = 120, .height = 80, .framed = false});
+        const auto other = until<Display>(c, [](const Display& d) { return d.display == kOne + 1; });
+        if (!other) return held(false, "a window without a border");
+        const auto its = Mode::of(other->mode);
+        std::ranges::generate(pixels.first(std::size_t{its.width} * its.height), [&, n = 0u]() mutable { return n++ / 7 % 3 == 0 ? 0u : 0xffffffffu; });
+        held(shows(kOne + 1, its.width, its.height) && is_seen(kOne + 1, its.width, its.height, its.width, its.height, 0), "nothing is seen where it drew nothing");
+    });
+    if (wrong.empty() && !looked) skip("this is no Mac, or its windows cannot be looked at");
+    for (const auto& line : wrong) expect(false) << line;
+}};
 
 UTest Windows__APictureIsSeenFromWhereItLies{"Windows.APictureIsSeenFromWhereItLies", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
     std::vector<std::string> wrong;
