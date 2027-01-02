@@ -49,28 +49,9 @@ import openhal.link.talk;
 
 namespace openhal::audio {
 
-using link::Misfit, link::now;
+using link::Bell, link::Misfit, link::now;
 
 namespace {
-
-// What wakes the conversation, from any thread.
-struct Bell {
-    std::mutex              mutex;
-    std::condition_variable rings;
-    bool                    rung { false };
-    void ring() {
-        {
-            const std::lock_guard held{mutex};
-            rung = true;
-        }
-        rings.notify_all();
-    }
-    void wait(std::chrono::milliseconds most) {
-        std::unique_lock held{mutex};
-        rings.wait_for(held, most, [this] { return rung; });
-        rung = false;
-    }
-};
 
 class Stream final : public Moves {
 public:
@@ -164,7 +145,7 @@ private:
 class Conversation {
 public:
     Conversation(std::shared_ptr<link::End> end, Backend& backend, std::span<const std::string> given)
-        : end_{end}, backend_{backend}, parts_{backend.parts(), given}, bell_{std::make_shared<Bell>()}, inbox_{std::move(end), [bell = bell_] { bell->ring(); }} {}
+        : end_{end}, backend_{backend}, parts_{backend.parts(), given}, bell_{std::make_shared<Bell>()}, inbox_{std::move(end), bell_} {}
 
     void run() {
         say(link::hello({kInterface}, parts_));
@@ -182,7 +163,7 @@ public:
                 if (const auto why = s->failed()) say(Closed{id, *why}), ended.push_back(id);
             }
             for (const auto id : ended) streams_.erase(id);
-            if (!over_) bell_->wait(std::chrono::milliseconds{750});
+            if (!over_) bell_->wait(now() + 750'000'000);
         }
     }
 

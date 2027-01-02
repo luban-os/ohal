@@ -19,7 +19,7 @@ import openhal.far.displays;    // where they are used: a backend of openhal.dis
 | `picture.cppm` | what of a picture is other than in the one before, and what only moved |
 | `film.cppm` | a part that changes as a whole again and again goes as video |
 | `pace.cppm` | how much may be under way, so that no picture waits behind another |
-| `line.cppm`, `meets.cppm`, `bell.cppm` | messages upon a stream, each way by a thread of its own; the first word |
+| `line.cppm`, `meets.cppm` | messages upon a stream, each way by a thread of its own; the first word |
 
 - **Neither side believes the other.** A message that is none of its class ends the stream; a picture is checked before it is shown.
 - **When the stream ends**, the devices are unplugged, which a program sees as with any device.

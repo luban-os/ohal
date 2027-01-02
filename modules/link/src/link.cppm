@@ -96,18 +96,77 @@ public:
     std::uintptr_t handle() const { return connection_; }
 
 private:
+    friend class Inbox;
+    friend class Bell;
     std::uintptr_t    connection_;
     std::uintptr_t    waits_ { 0 };    // the queue a receive is waited for in: what is waited for there can be called off
+    std::atomic<std::uintptr_t> bell_ { 0 };    // another's, where an inbox at a bell receives
+    std::atomic<std::uint64_t>  asked_ { 0 };
     std::atomic<bool> shut_ { false };
     std::mutex        sending_;
 };
 
-// What a connection says, and that it has ended, gathered on a thread of its own, so that one who waits for several things
-// waits for all of them. `woken` is called after each, from that thread; `seen` is given each before anybody can take it, for
-// what must not wait until somebody does.
+// Nanoseconds of the clock openhal's times are told by (§3.10).
+std::uint64_t now();
+
+class Inbox;
+
+// Where a thread waits for several things at once: for what comes by the connections of its inboxes, and for whoever rings.
+// One thread waits at it and reads there, in the place of one for each connection; any thread rings. Who rings may hold it
+// for longer than anybody waits: it is rung for nobody then. Who has waited takes all that his inboxes have, until `next` gives none,
+// before he waits again: for what he left there nobody rings a second time.
+class Bell {
+public:
+    Bell();
+    ~Bell();
+    Bell(const Bell&) = delete;
+    Bell& operator=(const Bell&) = delete;
+
+    // One that comes between two waits ends the next at once, and many are one.
+    void ring();
+    // Until it is rung, until something came by one of its connections or one ended, or until `due`, by the clock of `now`.
+    void wait(std::optional<std::uint64_t> due = {});
+
+private:
+    friend class Inbox;
+    struct Receiving;
+    // What the queue has by then, each to whom it is for. Whether there is more than `by`, who asks for himself, is told by what he is given:
+    // a ring, what came by another connection, the end of his own. That ends the next wait at the bell, or nobody would know of it.
+    bool takes(std::uint64_t most, const Inbox* by = nullptr);
+    std::uintptr_t                          queue_ { 0 };
+    bool                                    owes_ { false };    // something has come that nobody has waited for
+    std::atomic<bool>                       rung_ { false };
+    std::vector<std::shared_ptr<Receiving>> asked_;    // what the queue has not given back yet: whoever asked may be gone before
+};
+
+// How one hears that something has come: by a call from a thread that reads for him, or at the bell where he waits, who then
+// reads it himself.
+class Woken {
+public:
+    Woken() = default;
+    Woken(std::shared_ptr<Bell> at) : at_{std::move(at)} {}
+    template <class F> requires std::invocable<F&> && std::constructible_from<std::function<void()>, F>
+    Woken(F call) : call_{std::move(call)} {}
+    const std::shared_ptr<Bell>& at() const { return at_; }
+    explicit operator bool() const { return at_ || call_; }
+    // Tells it, from any thread.
+    void operator()() const {
+        if (at_) at_->ring();
+        else if (call_) call_();
+    }
+
+private:
+    std::shared_ptr<Bell> at_;
+    std::function<void()> call_;
+};
+
+// What a connection says, and that it has ended, so that one who waits for several things waits for all of them. Without a bell it
+// is gathered on a thread of its own, which calls `woken` after each. With one, whoever waits there reads, and it is made, asked and
+// let go on that thread alone. `seen` is given each before anybody can take it, on the thread that reads: with a bell that is the
+// one who waits, so what must be seen while he is busy is not seen there.
 class Inbox {
 public:
-    Inbox(std::shared_ptr<End> end, std::function<void()> woken = {}, std::function<void(const Received&)> seen = {});
+    Inbox(std::shared_ptr<End> end, Woken woken = {}, std::function<void(const Received&)> seen = {});
     ~Inbox();    // lets the connection go
     Inbox(const Inbox&) = delete;
     Inbox& operator=(const Inbox&) = delete;
@@ -122,16 +181,21 @@ public:
     bool ended() const;
 
 private:
+    friend class Bell;
+    void asks();    // the bell's queue for the next
+    void came(std::optional<Received> received);
+
     // What one side may have waiting that nobody has taken: a side that says more is read no further until some is.
     static constexpr std::size_t kMost = 4096;
 
     std::shared_ptr<End>        end_;
-    std::function<void()>       woken_;
+    Woken                       woken_;
     std::function<void(const Received&)> seen_;
     mutable std::mutex          mutex_;
     std::condition_variable     changed_;
     std::deque<Received>        come_;
     bool                        over_ { false }, leaving_ { false };
+    std::shared_ptr<Bell::Receiving> receiving_;
     std::jthread                reads_;
 };
 
@@ -306,12 +370,90 @@ std::optional<Received> End::receive() {
 // The other side is told where a system can end a connection that is held still; where it cannot, it is told by its release.
 void End::shut() {
     shut_ = true;
-    kal_event_cancel(kal_event{waits_}, kReceive);
+    if (const auto bell = bell_.load()) kal_event_cancel(kal_event{bell}, asked_);
+    else kal_event_cancel(kal_event{waits_}, kReceive);
     kal_conn_shutdown(kal_conn{connection_}, static_cast<int>(kal::conn::shut::both));
 }
 
-Inbox::Inbox(std::shared_ptr<End> end, std::function<void()> woken, std::function<void(const Received&)> seen)
+std::uint64_t now() {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+// One receive a queue was asked for. What it is written to is the queue's until that gives it back, whoever is gone by then.
+struct Bell::Receiving {
+    Inbox*                                    of { nullptr };    // none any more where it was let go
+    std::array<std::byte, End::kMostBytes>    bytes;
+    std::array<kal_handle, End::kMostHandles> handles{};
+    kal_message                               into{};
+    std::uint64_t tag() const { return reinterpret_cast<std::uintptr_t>(this); }
+};
+
+Bell::Bell() {
+    if (kal_event made{}; kal_event_open(&made) == kal_ok) queue_ = made.h;
+}
+Bell::~Bell() { kal_close(kal_handle{kQueue, queue_}); }    // which gives back what it has, and after that the room for it goes
+
+void Bell::ring() {
+    if (!rung_.exchange(true) && kal_event_post(kal_event{queue_}, 0) != kal_ok) rung_ = false;    // or no later one would be tried
+}
+
+void Bell::wait(std::optional<std::uint64_t> due) {
+    const auto at = due ? now() : 0;
+    (void)takes(std::exchange(owes_, false) ? 0 : due ? *due - std::min(at, *due) : ~std::uint64_t{0});
+}
+
+bool Bell::takes(std::uint64_t most, const Inbox* by) {
+    std::array<kal_completion, 8> done;
+    for (auto& each : done) each = {.size = sizeof(kal_completion)};
+    bool       others = false;
+    const auto count  = kal_event_wait(kal_event{queue_}, done.data(), done.size(), most);
+    if (count < 0) std::this_thread::sleep_for(std::chrono::nanoseconds{std::min<std::uint64_t>(most, 10'000'000)});    // there is no queue: who waits looks by himself
+    for (const auto& each : std::span(done).first(static_cast<std::size_t>(std::max<kal_intptr>(count, 0)))) {
+        if (each.tag == 0) {
+            rung_.exchange(false), others = true;    // before who waits looks: a ring after this is another, and what came with one before is seen
+            continue;
+        }
+        const auto asked = std::ranges::find(asked_, each.tag, &Receiving::tag);
+        if (asked == asked_.end()) continue;
+        const auto given = std::move(*asked);
+        asked_.erase(asked);
+        std::optional<Received> received;
+        if (each.result > 0 || (each.result == 0 && each.count != 0)) {
+            received.emplace(std::vector(given->bytes.begin(), given->bytes.begin() + each.result));
+            for (const auto& handle : std::span(given->handles).first(each.count)) received->handles.emplace_back(handle);
+        }
+        if (given->of) others = others || given->of != by || !received, given->of->came(std::move(received));
+    }
+    return others;
+}
+
+void Inbox::asks() {
+    auto& bell = *woken_.at();
+    receiving_->into = {sizeof(kal_message), receiving_->bytes.data(), receiving_->bytes.size(), receiving_->handles.data(), receiving_->handles.size()};
+    if (kal_event_recv(kal_event{bell.queue_}, kal_conn{end_->connection_}, &receiving_->into, receiving_->tag()) != kal_ok) {
+        over_ = true;
+        return bell.ring();    // nothing else would end the wait for it
+    }
+    bell.asked_.push_back(receiving_);
+    if (end_->shut_) kal_event_cancel(kal_event{bell.queue_}, receiving_->tag());
+}
+
+void Inbox::came(std::optional<Received> received) {
+    if (!received) return void(over_ = true);
+    if (seen_) seen_(*received);
+    come_.push_back(std::move(*received));
+    if (come_.size() < kMost) asks();
+}
+
+Inbox::Inbox(std::shared_ptr<End> end, Woken woken, std::function<void(const Received&)> seen)
     : end_{std::move(end)}, woken_{std::move(woken)}, seen_{std::move(seen)} {
+    if (const auto& bell = woken_.at()) {
+        receiving_     = std::make_shared<Bell::Receiving>();
+        receiving_->of = this;
+        end_->asked_ = receiving_->tag(), end_->bell_ = bell->queue_;
+        asks();
+        return;
+    }
     reads_ = std::jthread{[this] {
         for (;;) {
             auto received = end_->receive();
@@ -323,7 +465,7 @@ Inbox::Inbox(std::shared_ptr<End> end, std::function<void()> woken, std::functio
                 else over_ = true;
             }
             changed_.notify_all();
-            if (woken_) woken_();
+            woken_();
             const std::lock_guard held{mutex_};
             if (over_) return;
         }
@@ -331,6 +473,12 @@ Inbox::Inbox(std::shared_ptr<End> end, std::function<void()> woken, std::functio
 }
 
 Inbox::~Inbox() {
+    if (receiving_) {
+        receiving_->of = nullptr;
+        end_->shut();
+        end_->bell_ = 0;
+        return;
+    }
     {
         const std::lock_guard held{mutex_};
         leaving_ = true;
@@ -343,6 +491,18 @@ std::optional<Received> Inbox::next() { return wait(std::chrono::nanoseconds{0})
 
 std::optional<Received> Inbox::wait(std::chrono::nanoseconds most) {
     std::optional<Received> first;
+    if (const auto& bell = woken_.at()) {
+        const auto due = now() + static_cast<std::uint64_t>(std::max<std::int64_t>(most.count(), 0));
+        for (auto at = now(); come_.empty() && !over_; at = now()) {
+            if (bell->takes(due - std::min(at, due), this)) bell->owes_ = true;
+            if (at >= due) break;
+        }
+        if (come_.empty()) return first;
+        first = std::move(come_.front());
+        come_.pop_front();
+        if (come_.size() == kMost - 1 && !over_) asks();
+        return first;
+    }
     {
         std::unique_lock held{mutex_};
         const auto any = [&] { return !come_.empty() || over_; };

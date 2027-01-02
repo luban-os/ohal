@@ -18,7 +18,6 @@ std::expected<std::unique_ptr<display::Backend>, std::string> displays(std::shar
 
 module :private;
 
-import openhal.far.bell;
 import openhal.far.meets;
 import openhal.far.pace;
 import openhal.far.picture;
@@ -29,7 +28,7 @@ import openkal.fs;
 namespace openhal::far {
 namespace {
 
-using link::now;
+using link::Bell, link::now;
 using provider::Ended, provider::Gone, provider::There;
 using input::Capabilities, input::Report;
 namespace d = openhal::display;

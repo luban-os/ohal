@@ -16,14 +16,13 @@ std::expected<std::unique_ptr<audio::Backend>, std::string> sounds(std::shared_p
 
 module :private;
 
-import openhal.far.bell;
 import openhal.far.meets;
 import openhal.link.talk;
 
 namespace openhal::far {
 namespace {
 
-using link::now;
+using link::Bell, link::now;
 namespace a = openhal::audio;
 
 constexpr std::uint64_t kSecond = 1'000'000'000, kTick = 5'000'000, kTells = 20'000'000;
