@@ -44,11 +44,17 @@ private:
 };
 
 // What the commands of an instance, a card or a device are carried out with.
+// What a program is shown of a card's memory, learned when it is first asked for: a device has to be there, which takes long to make.
+struct Learned {
+    std::once_flag once;
+    Types          types;
+};
+
 struct Side {
     luban::venus::Functions vk;
     VkInstance              instance {};
     VkPhysicalDevice        card {};
-    Types                   types;
+    std::shared_ptr<Learned> memory;    // a card's, and its devices'
     std::shared_ptr<const Side> of;    // a device's card, which answers what is asked of a card
     std::vector<std::shared_ptr<const Side>> cards;    // an instance's, those a program can use
     std::shared_ptr<Queues> queues;    // a device's

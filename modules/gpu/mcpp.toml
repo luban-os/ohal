@@ -39,6 +39,10 @@ sources = ["src/*.cppm"]
 sources = ["src/native/khronos.cpp"]
 [target.'cfg(all(linux, arch = "aarch64"))'.build]
 sources = ["src/native/none.cpp"]
+[target.linux.build]
+sources = ["src/native/linux.cpp"]
+[target.'cfg(not(linux))'.build]
+sources = ["src/native/every.cpp"]
 
 [dev-dependencies]
 openlifa.openhal-conformance = "0.8.1"

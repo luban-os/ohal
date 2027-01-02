@@ -13,6 +13,7 @@ export module openhal.gpu.renderer;
 
 import std;
 import luban.venus;
+import openhal.gpu.loader;
 import openhal.gpu;
 import openhal.gpu.memory;
 import openhal.gpu.objects;
@@ -32,6 +33,10 @@ public:
 
     // `get` is the system's vkGetInstanceProcAddr. The error says why no card can be used here.
     static std::expected<std::shared_ptr<Renderer>, std::string> open(Get get, Say say, Goes goes);
+    ~Renderer();
+
+    // Loads the drivers, which is most of what an instance takes, and keeps them. Once: who comes later waits until it is done.
+    void prepare();
 
     Takes    describe() const;
     Memories memories;
@@ -76,7 +81,10 @@ private:
     static const std::vector<Entry_point>& entries();
 
     std::shared_ptr<Side> side_of(VkInstance instance, VkPhysicalDevice card, VkDevice device) const;
-    std::optional<Types>  types_of(const Side& side, VkPhysicalDevice card) const;
+    void                  completes(VkInstanceCreateInfo& info, VkApplicationInfo& app, std::vector<const char*>& names) const;
+    bool                  usable(const Side& side, VkPhysicalDevice card) const;
+    Types                 learned(const Side& card, VkDevice there) const;
+    const Types&          types(const Side& card, VkDevice there = {}) const;
     std::vector<std::shared_ptr<const Side>> cards_of(const Side& instance) const;
     std::shared_ptr<Ring> ring(std::uint64_t number) const;
 
@@ -138,6 +146,9 @@ private:
     Goes                    goes_;
     std::uint32_t           version_ { VK_API_VERSION_1_0 };    // of the system's Vulkan
     venus::Functions        first_;                             // those that need no instance
+    std::once_flag          prepared_;
+    std::shared_ptr<Side>   kept_;                              // an instance of no program, which the drivers stay loaded for
+    std::vector<VkExtensionProperties> there_;                  // those of an instance, for which the loader goes through all manifests
     Objects                 objects_;
     Stream                  connection_;
     mutable std::shared_mutex                               rings_mutex_;
@@ -164,15 +175,29 @@ constexpr VkExtensionProperties kOfTheFormat[] {{"VK_KHR_external_memory_fd", 1}
 constexpr auto        kHost   = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
 constexpr VkMemoryPropertyFlags kSeen = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 
-// The extensions every device made of a card is asked for; none where the driver takes no memory of a program.
-std::vector<const char*> always(const Side& side, VkPhysicalDevice card) {
+bool has(const Side& side, VkPhysicalDevice card, std::string_view name) {
     std::uint32_t count = 0;
     side.vk.vkEnumerateDeviceExtensionProperties(card, nullptr, &count, nullptr);
     std::vector<VkExtensionProperties> there(count);
     side.vk.vkEnumerateDeviceExtensionProperties(card, nullptr, &count, there.data());
-    const auto has = [&](std::string_view name) { return std::ranges::any_of(there, [&](const auto& e) { return name == e.extensionName; }); };
-    if (!has(kImport)) return {};
-    return has(kPartly) ? std::vector{kImport, kPartly} : std::vector{kImport};
+    return std::ranges::any_of(there, [&](const auto& e) { return name == e.extensionName; });
+}
+
+// The extensions every device made of a card is asked for; none where the driver takes no memory of a program.
+std::vector<const char*> always(const Side& side, VkPhysicalDevice card) {
+    if (!has(side, card, kImport)) return {};
+    return has(side, card, kPartly) ? std::vector{kImport, kPartly} : std::vector{kImport};
+}
+
+// The family of queues that can do least, which a driver makes soonest.
+std::uint32_t least_of(const Side& side, VkPhysicalDevice card) {
+    std::uint32_t count = 0;
+    side.vk.vkGetPhysicalDeviceQueueFamilyProperties(card, &count, nullptr);
+    std::vector<VkQueueFamilyProperties> families(count);
+    side.vk.vkGetPhysicalDeviceQueueFamilyProperties(card, &count, families.data());
+    constexpr VkQueueFlags kCore = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT | VK_QUEUE_SPARSE_BINDING_BIT | VK_QUEUE_PROTECTED_BIT;
+    const auto least = std::ranges::min_element(families, {}, [](const auto& f) { return std::pair{(f.queueFlags & ~kCore) != 0, std::popcount(f.queueFlags)}; });
+    return static_cast<std::uint32_t>(least - families.begin());
 }
 
 // Fills the functions of a level `get` knows, by any of a command's names.
@@ -531,7 +556,8 @@ void Renderer::own(Stream&, command::vkEnumerateInstanceLayerProperties& c) { c.
 
 void Renderer::own(Stream& s, command::vkEnumerateInstanceExtensionProperties& c) {
     if (!first_.vkEnumerateInstanceExtensionProperties) return s.wrong("the system lists no extensions");
-    const auto all = known([&](auto... into) { return first_.vkEnumerateInstanceExtensionProperties(nullptr, into...); });
+    prepare();
+    const auto all = known([&](std::uint32_t* count, VkExtensionProperties* into) { listed<VkExtensionProperties>(there_, *count, into); });
     c.ret = listed<VkExtensionProperties>(all, *c.pPropertyCount, c.pProperties);
 }
 
@@ -542,29 +568,59 @@ void Renderer::own(Stream& s, command::vkEnumerateDeviceExtensionProperties& c) 
     c.ret = listed<VkExtensionProperties>(all, *c.pPropertyCount, c.pProperties);
 }
 
-void Renderer::own(Stream& s, command::vkCreateInstance& c) {
-    auto& info = changeable(c.pCreateInfo);
+Renderer::~Renderer() {
+    if (kept_) kept_->vk.vkDestroyInstance(kept_->instance, nullptr);
+}
+
+void Renderer::prepare() {
+    std::call_once(prepared_, [&] {
+        const auto finds_a_card = [&] {
+            std::uint32_t count = 0;
+            if (const auto list = first_.vkEnumerateInstanceExtensionProperties) {
+                list(nullptr, &count, nullptr);
+                there_.resize(count);
+                list(nullptr, &count, there_.data());
+            }
+            VkInstanceCreateInfo     info{.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+            VkApplicationInfo        app;
+            std::vector<const char*> names;
+            completes(info, app, names);
+            VkInstance made{};
+            if (first_.vkCreateInstance(&info, nullptr, &made) != VK_SUCCESS) return false;
+            kept_ = side_of(made, {}, {});
+            return !cards_of(*kept_).empty();
+        };
+        if (finds_a_card() || !take_all_drivers()) return;
+        if (const auto before = std::exchange(kept_, nullptr)) before->vk.vkDestroyInstance(before->instance, nullptr);
+        finds_a_card();
+    });
+}
+
+// What every instance is asked for beside what a program asks.
+void Renderer::completes(VkInstanceCreateInfo& info, VkApplicationInfo& app, std::vector<const char*>& names) const {
     // The newest version the system has: what a program is shown of it is its own driver's to say.
-    VkApplicationInfo app{.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO};
     if (info.pApplicationInfo) app = *info.pApplicationInfo;
     app.apiVersion         = version_;
     info.pApplicationInfo  = &app;
     info.enabledLayerCount = 0;
 
-    std::uint32_t count = 0;
-    first_.vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr);
-    std::vector<VkExtensionProperties> there(count);
-    first_.vkEnumerateInstanceExtensionProperties(nullptr, &count, there.data());
-    std::vector<const char*> names(info.ppEnabledExtensionNames, info.ppEnabledExtensionNames + info.enabledExtensionCount);
+    names.assign(info.ppEnabledExtensionNames, info.ppEnabledExtensionNames + info.enabledExtensionCount);
     // A driver that is not whole, as Vulkan over Metal is not, is listed only when it is asked for.
     constexpr const char* kPortable = "VK_KHR_portability_enumeration";
-    if (std::ranges::any_of(there, [&](const auto& e) { return std::string_view(e.extensionName) == kPortable; })) {
+    if (std::ranges::any_of(there_, [&](const auto& e) { return std::string_view(e.extensionName) == kPortable; })) {
         if (std::ranges::none_of(names, [&](std::string_view n) { return n == kPortable; })) names.push_back(kPortable);
         info.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     }
     info.enabledExtensionCount   = static_cast<std::uint32_t>(names.size());
     info.ppEnabledExtensionNames = names.data();
+}
 
+void Renderer::own(Stream& s, command::vkCreateInstance& c) {
+    prepare();
+    VkApplicationInfo        app;
+    std::vector<const char*> names;
+    completes(changeable(c.pCreateInfo), app, names);
     command::vkCreateInstance::call(first_, c);
     if (c.ret != VK_SUCCESS || s.named.yet.empty()) return;
     auto side   = side_of(*c.pInstance, {}, {});
@@ -586,35 +642,59 @@ std::shared_ptr<Side> Renderer::side_of(VkInstance instance, VkPhysicalDevice ca
     return side;
 }
 
-// What a program is shown of a card's memory (openhal §11.4); nothing where the driver takes no memory of a program.
-std::optional<Types> Renderer::types_of(const Side& side, VkPhysicalDevice card) const {
-    const auto names = always(side, card);
-    VkPhysicalDeviceProperties about{};
-    side.vk.vkGetPhysicalDeviceProperties(card, &about);
-    if (about.apiVersion < VK_API_VERSION_1_1 || names.empty()) return std::nullopt;
-
-    // Which types take a program's memory is a question to a device.
-    const float                   priority = 1;
-    const VkDeviceQueueCreateInfo queue{.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueCount = 1, .pQueuePriorities = &priority};
-    const VkDeviceCreateInfo      info{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue,
-                                       .enabledExtensionCount = static_cast<std::uint32_t>(names.size()), .ppEnabledExtensionNames = names.data()};
-    VkDevice device{};
-    if (side.vk.vkCreateDevice(card, &info, nullptr, &device) != VK_SUCCESS) return std::nullopt;
+// What a driver takes a program's memory in.
+VkDeviceSize unit_of(const Side& side, VkPhysicalDevice card) {
     VkPhysicalDeviceExternalMemoryHostPropertiesEXT limits{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
     VkPhysicalDeviceProperties2 more{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &limits};
     side.vk.vkGetPhysicalDeviceProperties2(card, &more);
+    return std::max<VkDeviceSize>(limits.minImportedHostPointerAlignment, 4096);
+}
+
+// Whether a program can use a card: its driver takes a program's memory, in no larger pieces than the program was told to give.
+bool Renderer::usable(const Side& side, VkPhysicalDevice card) const {
+    VkPhysicalDeviceProperties about{};
+    side.vk.vkGetPhysicalDeviceProperties(card, &about);
+    return about.apiVersion >= VK_API_VERSION_1_1 && !always(side, card).empty() && unit_of(side, card) <= Shared::unit();
+}
+
+// What a program is shown of a card's memory (openhal §11.4).
+const Types& Renderer::types(const Side& card, VkDevice there) const {
+    std::call_once(card.memory->once, [&] { card.memory->types = learned(card, there); });
+    return card.memory->types;
+}
+
+Types Renderer::learned(const Side& side, VkDevice there) const {
+    const auto card   = side.card;
+    auto       device = there;
+    // Which types take a program's memory is a question to a device: the program's, or one that is made for it alone.
+    if (!device) {
+        auto                           names    = always(side, card);
+        const float                    priority = 1;
+        VkPhysicalDeviceMaintenance9FeaturesKHR without{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_9_FEATURES_KHR, .maintenance9 = VK_TRUE};
+        VkDeviceQueueCreateInfo        queue{.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = least_of(side, card), .queueCount = 1, .pQueuePriorities = &priority};
+        VkDeviceCreateInfo             info{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue};
+        // Its queues are most of what a device takes, and where a driver allows it this one has none.
+        if (has(side, card, VK_KHR_MAINTENANCE_9_EXTENSION_NAME)) {
+            names.push_back(VK_KHR_MAINTENANCE_9_EXTENSION_NAME);
+            info.pNext = &without, info.queueCreateInfoCount = 0, info.pQueueCreateInfos = nullptr;
+        }
+        info.enabledExtensionCount   = static_cast<std::uint32_t>(names.size());
+        info.ppEnabledExtensionNames = names.data();
+        if (side.vk.vkCreateDevice(card, &info, nullptr, &device) != VK_SUCCESS) device = {};
+    }
     Types types;
-    types.unit = std::max<VkDeviceSize>(limits.minImportedHostPointerAlignment, 4096);
-    const bool larger = types.unit > Shared::unit();    // than the program was told to give
+    types.unit = unit_of(side, card);
     std::vector<std::byte> room(2 * types.unit);
     void*                  page  = room.data();
     std::size_t            space = room.size();
     std::align(types.unit, types.unit, page, space);
-    const auto get_device = reinterpret_cast<PFN_vkGetDeviceProcAddr>(get_(side.instance, "vkGetDeviceProcAddr"));
-    const auto takes      = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(get_device(device, "vkGetMemoryHostPointerPropertiesEXT"));
     VkMemoryHostPointerPropertiesEXT pointer{.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-    if (larger || (takes && takes(device, kHost, page, &pointer) != VK_SUCCESS)) pointer.memoryTypeBits = 0;
-    reinterpret_cast<PFN_vkDestroyDevice>(get_device(device, "vkDestroyDevice"))(device, nullptr);
+    if (device) {
+        const auto get_device = reinterpret_cast<PFN_vkGetDeviceProcAddr>(get_(side.instance, "vkGetDeviceProcAddr"));
+        const auto takes      = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(get_device(device, "vkGetMemoryHostPointerPropertiesEXT"));
+        if (!takes || takes(device, kHost, page, &pointer) != VK_SUCCESS) pointer.memoryTypeBits = 0;
+        if (!there) reinterpret_cast<PFN_vkDestroyDevice>(get_device(device, "vkDestroyDevice"))(device, nullptr);
+    }
 
     VkPhysicalDeviceMemoryProperties real{};
     side.vk.vkGetPhysicalDeviceMemoryProperties(card, &real);
@@ -643,7 +723,7 @@ std::optional<Types> Renderer::types_of(const Side& side, VkPhysicalDevice card)
                  }))
             show(i, unseen, false);
     }
-    return types.shared ? std::optional(types) : std::nullopt;
+    return types;
 }
 
 std::vector<std::shared_ptr<const Side>> Renderer::cards_of(const Side& instance) const {
@@ -653,10 +733,10 @@ std::vector<std::shared_ptr<const Side>> Renderer::cards_of(const Side& instance
     instance.vk.vkEnumeratePhysicalDevices(instance.instance, &count, cards.data());
     std::vector<std::shared_ptr<const Side>> out;
     for (const auto card : std::span(cards).first(count))
-        if (auto types = types_of(instance, card)) {
-            auto side   = std::make_shared<Side>(instance);
-            side->card  = card;
-            side->types = *types;
+        if (usable(instance, card)) {
+            auto side    = std::make_shared<Side>(instance);
+            side->card   = card;
+            side->memory = std::make_shared<Learned>();
             out.push_back(std::move(side));
         }
     return out;
@@ -703,8 +783,9 @@ void Renderer::own(Stream& s, command::vkCreateDevice& c) {
     command::vkCreateDevice::call(card->vk, c);
     if (c.ret != VK_SUCCESS || s.named.yet.empty()) return;
     auto side    = side_of(card->instance, card->card, *c.pDevice);
-    side->types  = card->types;
+    side->memory = card->memory;
     side->of     = card;
+    types(*card, *c.pDevice);    // while there is a device to ask
     side->queues = std::make_shared<Queues>();
     if (info.queueCreateInfoCount) {
         const auto&              first = info.pQueueCreateInfos[0];
@@ -849,11 +930,11 @@ void Renderer::own(Stream& s, command::vkImportSemaphoreResourceMESA& c) {
 
 // ── memory ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-void Renderer::own(Stream& s, command::vkGetPhysicalDeviceMemoryProperties& c) { *c.pMemoryProperties = s.named.side->types.shown; }
+void Renderer::own(Stream& s, command::vkGetPhysicalDeviceMemoryProperties& c) { *c.pMemoryProperties = types(*s.named.side).shown; }
 
 void Renderer::own(Stream& s, command::vkGetPhysicalDeviceMemoryProperties2& c) {
     plainly(s, c);
-    c.pMemoryProperties->memoryProperties = s.named.side->types.shown;
+    c.pMemoryProperties->memoryProperties = types(*s.named.side).shown;
 }
 
 std::expected<std::shared_ptr<Shared>, std::string> Renderer::lend(const Lend& asked) {
@@ -867,7 +948,7 @@ std::expected<std::shared_ptr<Shared>, std::string> Renderer::lend(const Lend& a
 // Memory the host sees is the program's file, or else one made here that the program may have lent.
 void Renderer::own(Stream& s, command::vkAllocateMemory& c) {
     auto&       info  = changeable(c.pAllocateInfo);
-    const auto& types = s.named.side->types;
+    const auto& types = s.named.side->memory->types;
     if (info.memoryTypeIndex >= types.shown.memoryTypeCount) return s.wrong("memory of a type that is not shown");
     const bool shared    = types.shared >> info.memoryTypeIndex & 1;
     info.memoryTypeIndex = types.real[info.memoryTypeIndex];
@@ -959,7 +1040,7 @@ namespace {
 
 void shown(const Named& named, const Objects& objects, VkMemoryRequirements& needs) {
     const auto entry     = objects.find(named.known.back());
-    needs.memoryTypeBits = named.side->types.of(needs.memoryTypeBits, entry && entry->shares);
+    needs.memoryTypeBits = named.side->memory->types.of(needs.memoryTypeBits, entry && entry->shares);
 }
 
 }  // namespace
@@ -974,7 +1055,7 @@ void Renderer::own(Stream& s, command::vkGetDeviceBufferMemoryRequirements& c) {
     const bool    shares = may(*s.named.side->of, changeable(c.pInfo->pCreateInfo));
     plainly(s, c);
     auto& needs = c.pMemoryRequirements->memoryRequirements;
-    needs.memoryTypeBits = s.named.side->types.of(needs.memoryTypeBits, shares);
+    needs.memoryTypeBits = s.named.side->memory->types.of(needs.memoryTypeBits, shares);
 }
 
 void Renderer::own(Stream& s, command::vkGetDeviceImageMemoryRequirements& c) {
@@ -982,7 +1063,7 @@ void Renderer::own(Stream& s, command::vkGetDeviceImageMemoryRequirements& c) {
     const bool    shares = may(*s.named.side->of, changeable(c.pInfo->pCreateInfo));
     plainly(s, c);
     auto& needs = c.pMemoryRequirements->memoryRequirements;
-    needs.memoryTypeBits = s.named.side->types.of(needs.memoryTypeBits, shares);
+    needs.memoryTypeBits = s.named.side->memory->types.of(needs.memoryTypeBits, shares);
 }
 
 // ── copies between a program's memory and an image ──────────────────────────────────────────────────────────────────

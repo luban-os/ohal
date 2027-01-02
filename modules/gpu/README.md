@@ -15,6 +15,7 @@ VK_DRIVER_FILES=<a driver's manifest> OPENHAL_GPU=<path of openhal-gpu> cards   
 | `renderer.cppm` | the commands: most by the driver's function of their name; rings, devices and memory by code of their own |
 | `objects.cppm` | the program's objects by the numbers it gave them, and what it is shown of a card's memory |
 | `memory.cppm` | the files a program shares, each mapped once |
+| `drivers.cppm` | which drivers are for cards a computer does not have, and are not loaded |
 | `loader.cppm`, `native/` | Vulkan's loader: the index's `compat.vulkan`, or none on Linux on arm64, where the index lacks a part of it |
 | `main.cpp` | the program `openhal-gpu`, one for each program that uses a card |
 
