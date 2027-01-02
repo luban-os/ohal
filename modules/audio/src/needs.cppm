@@ -53,6 +53,18 @@ private:
     bool                                  late_ { false };
 };
 
+// The memory of a device that says when it has room, in whole periods of its. It is let down by a quarter, or by a period, and filled again. What lies
+// there is counted by its room alone, as the device does when it says so: what it holds beyond it, as one on a wire of USB does, is neither.
+struct Level {
+    std::uint32_t period { 0 }, room { 0 };
+    // What may lie there where `frames` are wanted: two periods at the least, and no more than there is room for.
+    std::uint32_t of(std::uint32_t frames) const { return std::clamp(frames / period, 2u, room / period) * period; }
+    std::uint32_t less(std::uint32_t held) const { return std::max(held / 4 / period, 1u) * period; }
+    // The room at which it says so, and what is written then; 0: not yet.
+    std::uint32_t told_at(std::uint32_t held) const { return room - (held - less(held)); }
+    std::uint32_t wants(std::uint32_t held, std::uint32_t free) const { return free < told_at(held) ? 0 : (held - (room - std::min(free, room))) / period * period; }
+};
+
 }  // namespace openhal::audio
 
 module :private;

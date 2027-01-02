@@ -80,3 +80,17 @@ UTest Needs__AsMuchLiesAsItsUserLetsAndHasWritten{"Needs.AsMuchLiesAsItsUserLets
     for (int i = 0; i < 5; ++i) (void)other.lacked();
     expect(other.frames() == 1920u && !other.lacked());
 }};
+
+// Who sleeps until a device says that it has room is never woken for nothing, and never sleeps while there is something to write: also where the device
+// holds more than lies in its memory, as one of USB's does, for that is no room.
+UTest Needs__WhoIsToldOfRoomWrites{"Needs.WhoIsToldOfRoomWrites", tag{"audio"}, clause{"HAL-AUDIO"}, [] {
+    for (const auto& [period, room] : {std::pair{120u, 24000u}, {480u, 1440u}, {1024u, 2048u}, {441u, 22050u}}) {
+        const Level level{period, room};
+        for (std::uint32_t frames = 0; frames <= room + period; frames += 37) {
+            const auto held = level.of(frames), at = level.told_at(held);
+            expect(held % period == 0 && held >= 2 * period && held <= room) << held;
+            expect(at > 0 && at <= room && level.wants(held, at - 1) == 0 && level.wants(held, at) >= period) << std::format("{} of {}, told at {}", held, room, at);
+            expect(level.wants(held, room) == held && level.wants(held, at) + (room - at) <= held);
+        }
+    }
+}};

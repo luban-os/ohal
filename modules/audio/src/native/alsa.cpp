@@ -150,30 +150,26 @@ public:
     const std::shared_ptr<Mixer>& mixer() const { return mixer_; }
 
 private:
-    // What may lie there, in whole periods of it: two at the least, and no more than there is room for.
-    std::uint32_t periods(std::uint32_t frames) const { return std::clamp(frames / t_.period, 2u, t_.room / t_.period) * t_.period; }
-
-    // It is let down by a quarter, or a period, and filled again: this wakes once for each.
     void plays(std::stop_token over) {
         Lies                   lies{needs_, id_, t_.rate, mixer_->may_lie()};
+        const Level            level{t_.period, t_.room};
         std::vector<float>     sound;
         std::vector<std::byte> frames;
         std::uint32_t          tells_at = t_.period;
         // One period of silence first, so that there is one to be played while the next is made.
         for (bool begins = true; !over.stop_requested();) {
-            const auto held = periods(lies.frames());
-            const auto less = std::max(held / 4 / t_.period, 1u) * t_.period;
-            if (const auto at = t_.room - (held - less); at != std::exchange(tells_at, at)) (void)t_.tells_at(at, false);
-            const auto lying = begins ? 0u : delay();
-            if (!begins && lying + less > held) {
+            const auto held = level.of(lies.frames());
+            if (const auto at = level.told_at(held); at != std::exchange(tells_at, at)) (void)t_.tells_at(at, false);
+            const auto is    = stands();
+            const auto wants = begins ? t_.period : level.wants(held, is.free);
+            if (wants == 0) {
                 t_.device.waits();
                 continue;
             }
-            const auto wants = begins ? t_.period : (held - lying) / t_.period * t_.period;
             if (!begins && lies.turns(mixer_->may_lie(), mixer_->there(), wants)) continue;
             sound.resize(std::size_t{wants} * t_.channels), frames.resize(sound.size() * width());
             if (begins) std::ranges::fill(sound, 0.f);
-            else mixer_->play(sound, lying);
+            else mixer_->play(sound, std::max(is.beyond, t_.room - is.free));    // it says nothing of the first before it plays
             written(sound, frames);
             const int error = moves(over, SNDRV_PCM_IOCTL_WRITEI_FRAMES, frames, wants);
             if (error > 0) return mixer_->fails(std::format("the sound device ended it: {}", std::strerror(error)));
@@ -193,7 +189,7 @@ private:
             if (error > 0) return mixer_->fails(std::format("the sound device ended it: {}", std::strerror(error)));
             if (over.stop_requested()) return;
             read(frames, sound);
-            mixer_->recorded(sound, delay());
+            mixer_->recorded(sound, stands().beyond);
         }
     }
     // All of them; 0, or -1 where it stood still meanwhile, or the error that ends it.
@@ -213,9 +209,13 @@ private:
         }
         return stood ? -1 : 0;
     }
-    std::uint32_t delay() const {
-        snd_pcm_sframes_t frames = 0;
-        return t_.device.asks(SNDRV_PCM_IOCTL_DELAY, &frames) == 0 && frames > 0 ? static_cast<std::uint32_t>(frames) : 0;
+    // How many frames it has room for, or has; and how many go before one that is written now is heard, or came since one was recorded: a device may
+    // hold more than lies in its memory. One that stands still, or is gone, has room: what is done with it then says what it is.
+    struct Stands { std::uint32_t free { 0 }, beyond { 0 }; };
+    Stands stands() const {
+        snd_pcm_status is{};
+        if (t_.device.asks(SNDRV_PCM_IOCTL_STATUS, &is) != 0 || (is.state != SNDRV_PCM_STATE_RUNNING && is.state != SNDRV_PCM_STATE_PREPARED)) return {t_.room, 0};
+        return {static_cast<std::uint32_t>(std::min<snd_pcm_uframes_t>(is.avail, t_.room)), static_cast<std::uint32_t>(std::max<snd_pcm_sframes_t>(is.delay, 0))};
     }
     std::size_t width() const { return t_.format == static_cast<int>(SNDRV_PCM_FORMAT_S16_LE) ? 2 : 4; }
     void written(std::span<const float> sound, std::span<std::byte> to) const {
