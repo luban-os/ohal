@@ -19,6 +19,8 @@ openhal-display --monitors                                # as its provider in a
 - **What a user says is checked once**, in the conversation, for every way there is: a picture lies within its memory, a number
   names what is there, and a part that was not given (`--parts=`) is not there.
 - **A frame is shown before the next one is taken.** A window nobody sees asks for none.
+- **A picture is read where its program keeps it**, by an X server of this machine: it is given the file of the memory once, and
+  nobody here copies a pixel (`native/x11.cpp`).
 - **The system beneath is carried and not interpreted**: its clipboard, input method, file chooser and what is dropped upon a
   window cross as they are.
 - `windows` and `monitors` are features. A program that has displays in memory alone takes neither (`default-features = false`).

@@ -12,6 +12,7 @@ module;
 module openhal.display.system;
 
 import std;
+import openhal.display.x11;
 import openhal.link.talk;
 import mcpplibs.os.env;
 
@@ -171,6 +172,7 @@ public:
     ~Windows() override {
         SDL_RemoveEventWatch(&Windows::watched, this);
         SDL_ClearClipboardData();
+        SDL_SetX11EventHook(nullptr, nullptr), shares_.reset();
         windows_.clear(), dead_.clear(), gamepads_.clear(), cursors_.clear(), waits_.reset();
         SDL_QuitSubSystem(SDL_INIT_VIDEO | (gamepads_there_ ? SDL_INIT_GAMEPAD : 0));
         there_ = false;
@@ -183,6 +185,9 @@ public:
         if (chooses()) out.emplace_back(part::pick);
         return out;
     }
+
+    // A picture the system reads in its program's memory is mapped by nobody here.
+    bool copies() const override { return shares() != nullptr; }
 
     void begin(Talk& talk) override {
         talk_ = &talk;
@@ -231,7 +236,7 @@ public:
             if (surface) {
                 for (std::uint32_t y = 0; y < p.height; ++y) {
                     auto* const row = reinterpret_cast<std::uint32_t*>(static_cast<std::byte*>(surface->pixels) + static_cast<std::ptrdiff_t>(y) * surface->pitch);
-                    std::memcpy(row, picture->at(0, static_cast<std::int32_t>(y)), std::size_t{p.width} * 4);
+                    picture->row(0, static_cast<std::int32_t>(y), {row, p.width});
                     for (std::uint32_t x = 0; x < p.width; ++x) {
                         const auto alpha = row[x] >> 24;
                         if (alpha == 0 || alpha == 255) continue;
@@ -261,8 +266,9 @@ public:
         SDL_SetWindowMinimumSize(window, units(s.least_width), units(s.least_height));
         SDL_SetWindowMaximumSize(window, units(s.most_width), units(s.most_height));
         if (icon) {
-            const Owned<SDL_Surface> surface{SDL_CreateSurfaceFrom(static_cast<int>(icon->width), static_cast<int>(icon->height), SDL_PIXELFORMAT_ARGB8888,
-                                                                   const_cast<std::byte*>(icon->at(0, 0)), static_cast<int>(icon->stride))};
+            std::vector<std::uint32_t> pixels(std::size_t{icon->width} * icon->height);
+            for (std::uint32_t y = 0; y < icon->height; ++y) icon->row(0, static_cast<std::int32_t>(y), std::span(pixels).subspan(std::size_t{y} * icon->width, icon->width));
+            const Owned<SDL_Surface> surface{SDL_CreateSurfaceFrom(static_cast<int>(icon->width), static_cast<int>(icon->height), SDL_PIXELFORMAT_ARGB8888, pixels.data(), static_cast<int>(icon->width * 4))};
             if (surface) SDL_SetWindowIcon(window, surface.get());
         }
         const auto differs = [&](std::uint32_t flag) { return ((w.stands.flags ^ s.flags) & flag) != 0; };
@@ -330,6 +336,8 @@ private:
         Display                                              is;
         std::optional<Picture>                               last;        // what the texture or the window's memory holds, for when it is lost
         bool                                                 holds { false };    // the window's memory has it
+        bool                                                 reads { false };    // the system reads the last one in its program's memory
+        bool                                                 resized { false };  // since the last one was put
         std::optional<std::uint64_t>                         waits;       // a frame that nobody saw yet
         std::optional<std::pair<std::uint64_t, std::uint64_t>> presented; // one that is seen, and from when
         std::uint64_t                                        before { 0 };// when the last one was
@@ -419,6 +427,7 @@ private:
         for (const auto other : upon) goes(other, reason);
         auto node = windows_.extract(id);
         if (!node) return;
+        if (shares_) shares_->gone(x11_of(node.mapped()));
         SDL_HideWindow(node.mapped().window.get());
         if (under_ == id) {
             talk_->let_go(kPointer, now());
@@ -452,7 +461,7 @@ private:
         return other;
     }
     void sized(Window& w) {
-        if (measured(w)) talk_->say(w.is);
+        if (measured(w)) w.resized = !w.fresh, talk_->say(w.is);
     }
 
     void stands(Window& w) {
@@ -501,6 +510,7 @@ private:
         w.last = std::move(picture);
         if (std::exchange(w.fresh, false)) w.holds = false, SDL_ShowWindow(w.window.get());
         if (!(w.stands.flags & is::seen)) return void(w.holds = false);
+        if (is_read_there(w, changed)) return;
         auto* const memory = memory_of(w);
         if (!memory) return goes(w.id, std::format("no picture can be shown: {}", why()));
         if (!w.holds) return draw(w);
@@ -510,6 +520,51 @@ private:
         for (const auto& r : changed) copies(w, *memory, r);
         shows(w, changed);
     }
+    // … or read by the system where it is, which then says so. A picture smaller than its window leaves something to be black, and is
+    // put the other way, as the first of another size is: who sizes the window waits for SDL to have shown one.
+    bool is_read_there(Window& w, std::span<const Rect> changed = {}) {
+        if (!shares() || !w.last || std::exchange(w.resized, false)) return w.reads = false;
+        if (w.reads && changed.empty()) return seen(w), true;
+        int width = 0, height = 0;
+        SDL_GetWindowSizeInPixels(w.window.get(), &width, &height);
+        const auto format = SDL_GetWindowPixelFormat(w.window.get());
+        const auto depth = format == SDL_PIXELFORMAT_XRGB8888 ? 24u : format == SDL_PIXELFORMAT_ARGB8888 ? 32u : 0u;
+        const Rect all{0, 0, static_cast<std::int32_t>(w.last->width), static_cast<std::int32_t>(w.last->height)};
+        // What the window had of another way is not what changed since the one before.
+        if (!depth || width > all.width || height > all.height || !shares_->puts(x11_of(w), depth, *w.last, w.reads ? changed : std::span(&all, 1))) return w.reads = false;
+        w.holds = false;
+        if (SDL_WindowHasSurface(w.window.get())) SDL_DestroyWindowSurface(w.window.get());
+        return w.reads = true;
+    }
+    static unsigned long x11_of(const Window& w) { return static_cast<unsigned long>(SDL_GetNumberProperty(SDL_GetWindowProperties(w.window.get()), SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0)); }
+    // What an X server of this machine reads by itself; asked for as the first memory comes, when there is a window.
+    Shares* shares() const {
+        if (asked_ || windows_.empty()) return shares_.get();
+        asked_ = true;
+        if (const std::string_view system = SDL_GetCurrentVideoDriver(); system != "x11") return nullptr;
+        auto* const display = SDL_GetPointerProperty(SDL_GetWindowProperties(windows_.begin()->second.window.get()), SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr);
+        // libX11 itself may have what joins it with xcb, or a library beside it.
+        static const std::array libraries{SDL_LoadObject("libX11.so.6"), SDL_LoadObject("libXext.so.6"), SDL_LoadObject("libX11-xcb.so.1")};
+        shares_ = Shares::upon(display, [](const char* name) -> void* {
+            for (auto* const each : libraries)
+                if (auto* const at = each ? SDL_LoadFunction(each, name) : nullptr) return reinterpret_cast<void*>(at);
+            return nullptr;
+        });
+        if (shares_) SDL_SetX11EventHook(&Windows::x11, const_cast<Windows*>(this));
+        return shares_.get();
+    }
+    static bool SDLCALL x11(void* self, XEvent* event) {
+        auto& all = *static_cast<Windows*>(self);
+        const auto window = all.shares_ ? all.shares_->read_by(event) : std::nullopt;
+        if (!window) return true;
+        for (auto& [id, w] : all.windows_)
+            if (w.reads && x11_of(w) == *window) all.seen(w);
+        all.wake();    // SDL sleeps on else
+        return false;
+    }
+    mutable std::unique_ptr<Shares> shares_;
+    mutable bool                    asked_ { false };
+
     // The memory of the window as large as it is now; SDL keeps one of the size it had, which is not to be sent (X11 ends a
     // program that asks for more than there is). One made anew has no picture.
     SDL_Surface* memory_of(Window& w) {
@@ -527,9 +582,12 @@ private:
         const bool held = SDL_MUSTLOCK(&memory) && SDL_LockSurface(&memory);
         auto*      to   = static_cast<std::byte*>(memory.pixels) + static_cast<std::ptrdiff_t>(r.y) * memory.pitch + static_cast<std::ptrdiff_t>(r.x) * SDL_BYTESPERPIXEL(memory.format);
         if (memory.format == SDL_PIXELFORMAT_ARGB8888 || memory.format == SDL_PIXELFORMAT_XRGB8888)
-            for (auto y = r.y; y < r.y + r.height; ++y, to += memory.pitch) std::memcpy(to, w.last->at(r.x, y), static_cast<std::size_t>(r.width) * 4);
-        else
-            SDL_ConvertPixels(r.width, r.height, SDL_PIXELFORMAT_ARGB8888, w.last->at(r.x, r.y), static_cast<int>(w.last->stride), memory.format, to, memory.pitch);
+            for (auto y = r.y; y < r.y + r.height; ++y, to += memory.pitch) w.last->row(r.x, y, {reinterpret_cast<std::uint32_t*>(to), static_cast<std::size_t>(r.width)});
+        else {
+            std::vector<std::uint32_t> row(static_cast<std::size_t>(r.width));
+            for (auto y = r.y; y < r.y + r.height; ++y, to += memory.pitch)
+                if (w.last->row(r.x, y, row)) SDL_ConvertPixels(r.width, 1, SDL_PIXELFORMAT_ARGB8888, row.data(), r.width * 4, memory.format, to, memory.pitch);
+        }
         if (held) SDL_UnlockSurface(&memory);
     }
     // … and from there to where it is seen. What is asked beyond the memory ends a program of X11.
@@ -543,6 +601,9 @@ private:
     void draw(Window& w) {
         if (!(w.stands.flags & is::seen) || w.fresh) return;
         if (!w.renderer) {
+            // All of it: what was there may be gone.
+            w.reads = false;
+            if (is_read_there(w)) return;
             auto* const memory = memory_of(w);
             if (!memory) return;
             if (!w.holds) {

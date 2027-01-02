@@ -12,6 +12,8 @@ import openhal.conformance.display;
 import openhal.display.system;
 import openhal.input;
 import openhal.provider;
+import openkal.fs;
+import openkal.types;
 
 using namespace mcpplibs::mtest;
 using namespace openhal;
@@ -302,6 +304,102 @@ UTest Windows__APictureMayBeLargerThanItsWindow{"Windows.APictureMayBeLargerThan
         // The program has not drawn for the new size yet. What is asked beyond a window ends a program of X11.
         held(draws(2, {300, 150, 40, 20}), "a change beside the window");
         held(draws(3, {180, 90, 40, 20}), "a change over the window's edge");
+    });
+    for (const auto& line : wrong) expect(false) << line;
+}};
+
+// What a window of an X server shows, by a connection of one's own; nothing on other systems.
+std::optional<std::vector<std::uint32_t>> looks_at(std::uint32_t display, std::uint32_t width, std::uint32_t height) {
+    Sint64 window = 0;
+    there([&] { window = SDL_GetNumberProperty(SDL_GetWindowProperties(window_of(display)), SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0); });
+    if (!window) return std::nullopt;
+    static SDL_SharedObject* const library = SDL_LoadObject("libX11.so.6");
+    const auto find = []<class F>(F*& function, const char* name) { function = reinterpret_cast<F*>(SDL_LoadFunction(library, name)); return function != nullptr; };
+    struct Image { int width, height, offset, format; const std::byte* data; int order, unit, bits, pad, depth, stride; };
+    void* (*open)(const char*); int (*close)(void*); int (*release)(void*);
+    Image* (*image)(void*, unsigned long, int, int, unsigned, unsigned, unsigned long, int);
+    if (!library || !find(open, "XOpenDisplay") || !find(close, "XCloseDisplay") || !find(image, "XGetImage") || !find(release, "XFree")) return std::nullopt;
+    std::vector<std::uint32_t> out(std::size_t{width} * height);
+    void* const server = open(nullptr);
+    if (!server) return std::vector<std::uint32_t>{};    // it is there no more
+    auto* const seen = image(server, static_cast<unsigned long>(window), 0, 0, width, height, ~0ul, 2);
+    for (std::uint32_t y = 0; seen && y < height; ++y)
+        for (std::uint32_t x = 0; x < width; ++x) std::memcpy(&out[std::size_t{y} * width + x], seen->data + std::size_t{y} * static_cast<std::size_t>(seen->stride) + x * 4, 4), out[std::size_t{y} * width + x] &= 0xffffff;
+    close(server);
+    return out;
+}
+
+UTest Windows__APictureIsSeenFromWhereItLies{"Windows.APictureIsSeenFromWhereItLies", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
+    std::vector<std::string> wrong;
+    with_windows([&](Checked& c) {
+        const auto held = [&](bool b, std::string_view what) { if (!b) wrong.emplace_back(what); };
+        constexpr std::uint32_t kWidth = 240, kHeight = 120;
+        c.send(Open{.display = kOne, .title = "one", .width = kWidth, .height = kHeight});
+        until<Display>(c, [](const Display&) { return true; });
+        // Two pictures in one memory, whose rows are longer than they are, and begin where no page does.
+        constexpr std::uint32_t kStride = (kWidth + 24) * 4, kFirst = 512;
+        const auto unit = link::Shared::unit(), bytes = (kFirst + std::uint64_t{kStride} * kHeight * 2 + unit - 1) / unit * unit;
+        const auto memory = c.memory(bytes);
+        c.send(provider::Memory{1, bytes});
+        std::vector<std::uint32_t> picture(std::size_t{kWidth} * kHeight);
+        std::mt19937               random{7};
+        const auto upto = [&](std::uint32_t most) { return static_cast<std::uint32_t>(random() % most); };
+        const auto shows = [&](std::uint64_t number, std::vector<std::uint32_t> changed) {
+            const auto at = kFirst + std::uint64_t{kStride} * kHeight * (number % 2);
+            for (std::uint32_t y = 0; y < kHeight; ++y) std::memcpy(memory.data() + at + std::uint64_t{kStride} * y, picture.data() + std::size_t{y} * kWidth, std::size_t{kWidth} * 4);
+            c.send(Frame{.display = kOne, .number = number, .memory = 1, .offset = at, .stride = kStride, .width = kWidth, .height = kHeight, .changed = std::move(changed)});
+            return until<Shown>(c, [&](const Shown& s) { return s.number == number; }).has_value();
+        };
+        const auto is_seen = [&](std::uint32_t width, std::uint32_t height) {
+            const auto seen = looks_at(kOne, width, height);
+            if (!seen) return true;
+            for (std::uint32_t y = 0; y < height; ++y)
+                if (!std::ranges::equal(std::span(*seen).subspan(std::size_t{y} * width, width), std::span(picture).subspan(std::size_t{y} * kWidth, width))) return false;
+            return true;
+        };
+        std::ranges::generate(picture, [&] { return random() & 0xffffffu; });
+        std::uint64_t number = 1;
+        held(shows(number, {}) && is_seen(kWidth, kHeight), "the first picture");
+        for (int i = 0; i < 40; ++i) {
+            std::vector<std::uint32_t> changed;
+            for (std::uint32_t n = 1 + upto(3); n > 0; --n) {
+                const auto x = upto(kWidth - 1), y = upto(kHeight - 1), width = 1 + upto(kWidth - x), height = 1 + upto(kHeight - y), pixel = static_cast<std::uint32_t>(random()) & 0xffffffu;
+                for (auto row = y; row < y + height; ++row) std::ranges::fill(std::span(picture).subspan(std::size_t{row} * kWidth + x, width), pixel);
+                changed.append_range(std::array{x, y, width, height});
+            }
+            held(shows(++number, std::move(changed)) && is_seen(kWidth, kHeight), std::format("picture {}", number));
+        }
+        bool copied = false;
+        there([&] { copied = SDL_GetNumberProperty(SDL_GetWindowProperties(window_of(kOne)), SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0) != 0 && SDL_WindowHasSurface(window_of(kOne)); });
+        held(!copied, "an X server of this machine reads it, and nobody copies it");
+        // While a person sizes the window, and after.
+        for (const auto& [width, height] : {std::pair{200u, 90u}, std::pair{160u, 100u}, std::pair{kWidth, kHeight}}) {
+            c.resizes(kOne, width, height);
+            held(until<Display>(c, [&](const Display& d) { const auto mode = Mode::of(d.mode); return mode.width == width && mode.height == height; }).has_value(), "the window is of another size");
+            for (int i = 0; i < 3; ++i) {
+                std::ranges::generate(picture, [&] { return random() & 0xffffffu; });
+                held(shows(++number, {}) && is_seen(width, height), std::format("picture {} in a window of {} by {}", number, width, height));
+            }
+        }
+        // A picture whose last row ends with it, at the end of its memory: a server counts that row whole, and has not so much.
+        constexpr std::uint32_t kShort = 30;
+        const auto              small = (std::uint64_t{kStride} * kShort + unit - 1) / unit * unit, last = small - (std::uint64_t{kStride} * (kShort - 1) + kWidth * 4);
+        const auto              own = c.memory(small);
+        c.send(provider::Memory{2, small});
+        c.resizes(kOne, kWidth, kShort);
+        held(until<Display>(c, [&](const Display& d) { return Mode::of(d.mode).height == kShort; }).has_value(), "the window is as low as the picture");
+        for (int i = 0; i < 3; ++i) {
+            std::ranges::generate(picture, [&] { return random() & 0xffffffu; });
+            for (std::uint32_t y = 0; y < kShort; ++y) std::memcpy(own.data() + last + std::uint64_t{kStride} * y, picture.data() + std::size_t{y} * kWidth, std::size_t{kWidth} * 4);
+            c.send(Frame{.display = kOne, .number = ++number, .memory = 2, .offset = last, .stride = kStride, .width = kWidth, .height = kShort});
+            held(until<Shown>(c, [&](const Shown& s) { return s.number == number; }).has_value() && is_seen(kWidth, kShort), "a picture that ends where its memory does");
+        }
+        // A program that makes its memory shorter harms its own pictures, and nothing of a server's that reads them. Elsewhere it ends who has them mapped here.
+        if (!looks_at(kOne, 1, 1) || kal_fs_truncate(kal_file{c.made.front()->file().file()}, 0) != kal_ok) return;
+        c.send(Frame{.display = kOne, .number = ++number, .memory = 1, .offset = kFirst, .stride = kStride, .width = kWidth, .height = kHeight});
+        held(until<Shown>(c, [&](const Shown& s) { return s.number == number; }).has_value(), "the windows are there still");
+        const auto seen = looks_at(kOne, kWidth, kShort);
+        held(!seen || !seen->empty(), "and the server");
     });
     for (const auto& line : wrong) expect(false) << line;
 }};
