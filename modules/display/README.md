@@ -25,6 +25,9 @@ openhal-display --monitors                                # as its provider in a
   window cross as they are.
 - `windows` and `monitors` are features. A program that has displays in memory alone takes neither (`default-features = false`).
 
+`OPENHAL_OPEN_AT=x,y` is for what runs beside a person's work, as a check does: a window opens there, in the system's own numbers, and the
+person's keys stay where they are.
+
 `mcpp test -p display` runs its cases with a window system that is pretended; `OPENHAL_TEST_WINDOWS=1` takes the
 real one, and `nobody` where no person is at it. More:
 [displays and sound](../../docs/displays-and-sound.md).

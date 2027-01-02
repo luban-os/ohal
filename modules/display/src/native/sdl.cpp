@@ -223,7 +223,7 @@ public:
             SDL_UpdateTexture(w.texture.get(), &where, picture.at(r.x, r.y), static_cast<int>(picture.stride));
         }
         w.last = std::move(picture);
-        if (std::exchange(w.fresh, false)) SDL_ShowWindow(w.window.get());    // with something to be seen
+        if (std::exchange(w.fresh, false)) appears(w);    // with something to be seen
         draw(w);
     }
 
@@ -390,6 +390,10 @@ private:
         flag(SDL_PROP_WINDOW_CREATE_BORDERLESS_BOOLEAN, !o.framed);
         flag(SDL_PROP_WINDOW_CREATE_TRANSPARENT_BOOLEAN, !o.framed);
         float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
+        if (const auto& at = beside_a_person(); at && o.as == As::window) {
+            number(SDL_PROP_WINDOW_CREATE_X_NUMBER, at->x), number(SDL_PROP_WINDOW_CREATE_Y_NUMBER, at->y);
+            if (const auto there = SDL_GetDisplayForPoint(&*at)) scale = SDL_GetDisplayContentScale(there);
+        }
         if (const auto upon = windows_.find(o.of); upon != windows_.end() && o.as != As::window) {
             auto* const parent  = upon->second.window.get();
             const auto  density = SDL_GetWindowPixelDensity(parent);
@@ -523,12 +527,42 @@ private:
         return state;
     }
 
+    static void* of_xlib(const char* name) {
+        // libX11 itself may have what joins it with xcb, or a library beside it.
+        static const std::array libraries{SDL_LoadObject("libX11.so.6"), SDL_LoadObject("libXext.so.6"), SDL_LoadObject("libX11-xcb.so.1")};
+        for (auto* const each : libraries)
+            if (auto* const at = each ? SDL_LoadFunction(each, name) : nullptr) return reinterpret_cast<void*>(at);
+        return nullptr;
+    }
+    // `OPENHAL_OPEN_AT=x,y`, for what runs beside a person's work, as a check does: a window opens there, in the system's own numbers, and the
+    // person's keys stay where they are.
+    static const std::optional<SDL_Point>& beside_a_person() {
+        static const auto at = [] -> std::optional<SDL_Point> {
+            const auto* const said = std::getenv("OPENHAL_OPEN_AT");
+            SDL_Point         p{};
+            if (!said) return std::nullopt;
+            const std::string_view all{said};
+            const auto             first = std::from_chars(all.begin(), all.end(), p.x);
+            if (first.ec != std::errc{} || first.ptr == all.end() || *first.ptr != ',' || std::from_chars(first.ptr + 1, all.end(), p.y).ec != std::errc{}) return std::nullopt;
+            SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
+            return p;
+        }();
+        return at;
+    }
+    // The first time, with something to be seen.
+    static void appears(const Window& w) {
+        auto* const window = w.window.get();
+        if (const auto props = SDL_GetWindowProperties(window); beside_a_person())    // SDL does not heed its hint upon X11
+            if (auto* const display = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr))
+                leaves_the_keyboard(display, static_cast<unsigned long>(SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0)), &of_xlib);
+        SDL_ShowWindow(window);
+    }
     // A picture into the window's own memory: what changed where it has the one before, else all of it. Where nobody sees the
     // window it is taken, and shown when somebody does.
     void keeps(Window& w, Picture picture, std::vector<Rect> changed) {
         w.last = std::move(picture);
         if (w.layer) return lays(w, changed);
-        if (std::exchange(w.fresh, false)) w.holds = false, SDL_ShowWindow(w.window.get());
+        if (std::exchange(w.fresh, false)) w.holds = false, appears(w);
         if (!(w.stands.flags & is::seen)) return void(w.holds = false);
         if (compositor()) return gives(w, changed);
         if (is_read_there(w, changed)) return;
@@ -563,7 +597,7 @@ private:
         int width = 0, height = 0;
         SDL_GetWindowSize(w.window.get(), &width, &height);
         if (!w.layer->puts(*w.last, changed, width, height, SDL_GetWindowPixelDensity(w.window.get()))) return goes(w.id, "the system has no memory for its picture");
-        if (std::exchange(w.fresh, false)) SDL_ShowWindow(w.window.get());    // it opens with its picture
+        if (std::exchange(w.fresh, false)) appears(w);    // it opens with its picture
         if (w.stands.flags & is::seen) seen(w);
     }
     // … or read by the system where it is, which then says so. A picture smaller than its window leaves something to be black, and is
@@ -622,13 +656,7 @@ private:
         asked_ = true;
         if (const std::string_view system = SDL_GetCurrentVideoDriver(); system != "x11") return nullptr;
         auto* const display = SDL_GetPointerProperty(SDL_GetWindowProperties(windows_.begin()->second.window.get()), SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr);
-        // libX11 itself may have what joins it with xcb, or a library beside it.
-        static const std::array libraries{SDL_LoadObject("libX11.so.6"), SDL_LoadObject("libXext.so.6"), SDL_LoadObject("libX11-xcb.so.1")};
-        shares_ = Shares::upon(display, [](const char* name) -> void* {
-            for (auto* const each : libraries)
-                if (auto* const at = each ? SDL_LoadFunction(each, name) : nullptr) return reinterpret_cast<void*>(at);
-            return nullptr;
-        });
+        shares_ = Shares::upon(display, &of_xlib);
         if (shares_) SDL_SetX11EventHook(&Windows::x11, const_cast<Windows*>(this));
         return shares_.get();
     }
