@@ -18,6 +18,8 @@ public:
     virtual void recorded(std::span<const std::byte> from, std::uint32_t delay) = 0;
     // It does not go on.
     virtual void fails(std::string reason) = 0;
+    // The frames its user has room for between the two. Who would be heard soon has chosen little, and is not to wait for more behind it.
+    virtual std::uint32_t room() const = 0;
 };
 
 struct Heard_at {
@@ -85,6 +87,7 @@ public:
         }
         bell_->ring();
     }
+    std::uint32_t room() const override { return open.frames; }
 
     void volume(const Volume& v) { level_ = v.muted ? 0 : std::min(v.level, 65536u); }
     void tell(std::uint32_t position) {

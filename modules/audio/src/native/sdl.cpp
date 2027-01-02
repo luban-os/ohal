@@ -103,6 +103,8 @@ public:
         }
         const auto          device = line->on ? line->on : out ? SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK : SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
         const SDL_AudioSpec spec{format.sample == Sample::float32 ? SDL_AUDIO_F32LE : SDL_AUDIO_S16LE, static_cast<int>(format.channels), static_cast<int>(format.rate)};
+        // What the device takes at once: a quarter of what its first user has room for. Whoever comes while it is open has it as it is.
+        SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, std::to_string(std::clamp(moves->room() / 4, format.rate / 400, format.rate / 50)).c_str());
         line->moves  = std::move(moves);
         line->frame  = static_cast<std::uint32_t>(format.frame_bytes());
         line->stream = SDL_OpenAudioDeviceStream(device, &spec, out ? &Line::plays : &Line::records, line.get());

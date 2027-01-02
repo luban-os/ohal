@@ -57,6 +57,17 @@ taken away. A monitor is there by itself. Both are one class, and a program that
 - A stream has the form its program gives it. Where its endpoint has another, the server, SDL or `openhal.audio.mix` converts it.
 - A stream on the default endpoint moves with it. One on an endpoint that is taken away is closed, with its reason.
 - `delay` is told a few times a second, so that pictures can be shown when their sound is heard.
+- **How soon it is heard is the program's choice, by the room of its ring.** Beyond the ring lies a quarter of that room, and no more than
+  40 ms:
+
+  | Sound is | Beyond a ring of 1024 frames at 48 kHz | Of 16384 |
+  |---|---|---|
+  | a sound server's | 5 to 6 ms, and twice as much each time the server had nothing to play, up to 40 ms | 40 to 50 ms |
+  | by SDL | 10 ms (a Mac), as the first stream of a device asks for it | 39 ms |
+  | the kernel's devices | what two to three periods of the device's last, of 10 ms each | the same |
+
+  What a system itself takes is not in anybody's hands: Windows shares its devices in pieces of about 10 ms. Over a stream of bytes
+  (openhal §5.7) nothing of this applies: `heard` is said there every 20 ms.
 
 ## Tests
 
