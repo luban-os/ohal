@@ -39,6 +39,8 @@ struct One {
     std::uint64_t             asked { 0 };              // when it was opened
     std::uint64_t             ahead { kAhead };         // nanoseconds of sound that are under way or wait there, beside what the waits are late
     std::uint32_t             sent { 0 };               // of an output: to where it was sent; of an input: to where it has come
+    std::uint64_t             way { 0 };                // of an input: what it takes to come here
+    std::optional<std::uint64_t> said {};               // how long it may lie there, as that was told last: nanoseconds
     a::Heard                  heard;                    // as it was told last, and when
     std::uint64_t             heard_at { 0 }, told { 0 };
     std::uint64_t             settles { 0 };            // until then what is lacked there is no sign that more is to be sent ahead
@@ -99,6 +101,7 @@ public:
         const auto number = next_++;
         all_.emplace(number, one);
         line_->say(a::encode(a::Open{.stream = number, .direction = direction, .format = format, .frames = one->frames, .device = device}));
+        lies(number, *one);
         if (direction == a::Direction::input) line_->say(a::encode(a::Start{number}));
         bell_.ring();
         return std::shared_ptr<void>{one.get(), [this, one, number](void*) {
@@ -143,6 +146,13 @@ private:
         }
     }
 
+    // How long it may lie at the provider there is for its user here to say, and the room of the ring there says nothing of it. What the way takes is
+    // not in that (openhal §3.18), and is in `delay`.
+    void lies(std::uint32_t number, One& s) {
+        if (!std::ranges::contains(hello_.parts, a::part::latency)) return;
+        const auto most = std::uint64_t{s.moves->may_lie()} * kSecond / s.format.rate;
+        if (std::exchange(s.said, most) != most) line_->say(a::encode(a::Latency{number, most}));
+    }
     // To where it has been heard there by now, as far as is known: what was told, and the time since.
     static std::uint32_t by_now(const One& s, std::uint64_t at) {
         if (!s.begun) return s.heard.position;
@@ -152,17 +162,20 @@ private:
     void plays(std::uint32_t number, One& s) {
         const std::lock_guard calls{s.mutex};
         if (!s.moves || s.heard_at == 0) return;
+        lies(number, s);
         const auto at = now();
         const auto in_frames = [&](std::uint64_t ns) { return static_cast<std::uint32_t>(ns * s.format.rate / kSecond); };
         // The ring there has room for that much, whatever it plays meanwhile.
         const auto room = s.frames - std::min(s.sent - s.heard.position, s.frames);
-        const auto lies = s.sent - by_now(s, at), ahead = in_frames(s.ahead + 3 * late_.most());
+        const auto under_way = s.sent - by_now(s, at), ahead = in_frames(s.ahead + 3 * late_.most());
+        // More than that goes where its user lets more lie there and has written it: a way that stands still for a while is not heard then.
+        const auto more  = std::min(s.moves->may_lie() - std::min(s.moves->may_lie(), under_way + s.heard.delay), s.moves->there());
         // It is drawn from the program in pieces, so that one that writes as there is room keeps up where much is to be sent ahead.
-        for (auto wants = std::min({ahead > lies ? ahead - lies : 0u, room, in_frames(4 * kTick)}); wants != 0;) {
+        for (auto wants = std::min({std::max(ahead > under_way ? ahead - under_way : 0u, more), room, in_frames(4 * kTick)}); wants != 0;) {
             const auto n = std::min(wants, in_frames(kTick));
             if (n == 0) break;
             std::vector<std::byte> sound(n * s.format.frame_bytes());
-            s.moves->play(sound, lies + s.heard.delay);
+            s.moves->play(sound, under_way + s.heard.delay);
             const a::Sound m{number, s.sent, static_cast<std::uint32_t>(sound.size())};
             line_->say(Carried{a::encode(m), std::move(sound)});
             s.sent += n, wants -= n;
@@ -172,6 +185,7 @@ private:
     }
     void reads(std::uint32_t number, One& s) {
         const std::lock_guard calls{s.mutex};
+        if (s.moves) lies(number, s);
         if (const auto at = now(); s.moves && at - s.told >= kTells) s.told = at, line_->say(a::encode(a::Heard{number, s.sent, 0, 0}));
     }
 
@@ -198,7 +212,10 @@ private:
         if (!s) return;
         const std::lock_guard calls{s->mutex};
         const auto at = now();
-        if (s->direction == a::Direction::input) return void(s->heard = h);
+        if (s->direction == a::Direction::input) {
+            if (s->heard_at == 0) s->heard_at = at, s->way = (at - s->asked) / 2;    // the first is the answer to `open`, which went both ways
+            return void(s->heard = h);
+        }
         if (s->heard_at == 0) s->ahead = kAhead + (at - s->asked);    // the first is the answer to `open`, which took so long
         else if (h.lacked != s->heard.lacked && at > s->settles) s->ahead = std::min(s->ahead + s->ahead / 2, kMostAhead), s->settles = at + 2 * s->ahead;
         if (h.position - s->heard.position <= s->sent - s->heard.position) s->heard = h, s->heard_at = at;
@@ -209,7 +226,7 @@ private:
         const std::lock_guard calls{s->mutex};
         if (!s->moves || s->direction != a::Direction::input || content.size() % s->format.frame_bytes() != 0) return;
         s->sent = m.position + static_cast<std::uint32_t>(content.size() / s->format.frame_bytes());
-        s->moves->recorded(content, s->heard.delay);
+        s->moves->recorded(content, s->heard.delay + static_cast<std::uint32_t>(s->way * s->format.rate / kSecond));
     }
     void hear(const a::Closed& c, Content) {
         if (const auto s = at(c.stream)) fails(*s, c.reason);

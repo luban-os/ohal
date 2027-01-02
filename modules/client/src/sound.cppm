@@ -27,6 +27,7 @@ public:
         audio::Direction direction { audio::Direction::output };
         audio::Format    format;
         std::uint32_t    frames { 4096 };       // what is held between the two, a power of two: more of it bears more delay
+        std::optional<std::chrono::nanoseconds> latency {};    // as `Stream::latency`, from the start; none: by `frames`
         std::uint32_t    device { 0 };          // an endpoint's number; 0: the default one, wherever it moves
     };
     // It does not run yet.
@@ -54,6 +55,10 @@ public:
     bool start();
     bool stop();
     bool volume(float level, bool muted = false);
+    // How long what was given may lie at the provider before it is heard, or what was heard before it is here, beside what waits between the two
+    // (openhal §5.8): 0, as little as can be kept up; much, where nobody waits for it, and the computer wakes the less for it. At any time. False where
+    // the provider lets nobody say so: it goes by `frames` then.
+    bool latency(std::chrono::nanoseconds most);
     // Whole frames, as many as there is room for, or as there are; how many.
     std::uint32_t put(std::span<const std::byte> sound) { return ring_.put(sound); }
     std::uint32_t take(std::span<std::byte> sound) { return ring_.take(sound); }
@@ -135,7 +140,9 @@ std::expected<std::shared_ptr<Stream>, std::string> Sound::stream(const Wish& wi
     const auto id     = (*memory)->id();
     if (!say(audio::Open{number, wish.direction, wish.format, wish.frames, id, 0, wish.device})) return std::unexpected("the provider is gone");
     streams_.emplace(number, std::nullopt);
-    return std::shared_ptr<Stream>(new Stream{shared_from_this(), number, wish, *std::move(memory)});
+    auto made = std::shared_ptr<Stream>(new Stream{shared_from_this(), number, wish, *std::move(memory)});
+    if (wish.latency) made->latency(*wish.latency);
+    return made;
 }
 
 Stream::~Stream() {
@@ -147,6 +154,10 @@ Stream::~Stream() {
 bool Stream::start() { return of_->say(audio::Start{number_}); }
 bool Stream::stop() { return of_->say(audio::Stop{number_}); }
 bool Stream::volume(float level, bool muted) { return of_->say(audio::Volume{number_, static_cast<std::uint32_t>(std::clamp(level, 0.f, 1.f) * 65536), muted}); }
+
+bool Stream::latency(std::chrono::nanoseconds most) {
+    return of_->does(audio::part::latency) && of_->say(audio::Latency{number_, static_cast<std::uint64_t>(std::max<std::int64_t>(most.count(), 0))});
+}
 
 bool Stream::wait(std::uint32_t frames, std::chrono::nanoseconds most) {
     if (frames > wish_.frames) return false;

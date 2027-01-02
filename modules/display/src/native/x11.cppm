@@ -13,6 +13,9 @@ export namespace openhal::display {
 // By name, out of the libraries the window system itself was loaded from; nothing where none has it.
 using Found = std::function<void*(const char* name)>;
 
+// A window that is about to be shown does not ask for the keyboard: who was typed to still is.
+void leaves_the_keyboard(void* display, unsigned long window, const Found& found);
+
 class Shares {
 public:
     // Upon the connection `display` (Xlib's). None where the server is another machine's, or takes no files.

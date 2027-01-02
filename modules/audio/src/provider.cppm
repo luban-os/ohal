@@ -18,8 +18,11 @@ public:
     virtual void recorded(std::span<const std::byte> from, std::uint32_t delay) = 0;
     // It does not go on.
     virtual void fails(std::string reason) = 0;
-    // The frames its user has room for between the two. Who would be heard soon has chosen little, and is not to wait for more behind it.
-    virtual std::uint32_t room() const = 0;
+    // How many frames may lie with the backend, beside those in the ring: by the time its user said (openhal §5.8), or by the ring's room, for who would be
+    // heard soon has chosen little of it. It may be other at every call. A backend that cannot keep to it has more, and `delay` says how many.
+    virtual std::uint32_t may_lie() const = 0;
+    // Of an output: the frames there are to be played now.
+    virtual std::uint32_t there() const = 0;
 };
 
 struct Heard_at {
@@ -87,8 +90,18 @@ public:
         }
         bell_->ring();
     }
-    std::uint32_t room() const override { return open.frames; }
+    std::uint32_t may_lie() const override {
+        const bool output = open.direction == Direction::output;
+        if (const std::uint64_t most = most_; most != kUnsaid) {
+            // No more of an input than what finds room as it comes, all at once.
+            const auto frames = static_cast<std::uint32_t>(std::min<std::uint64_t>(most, 500'000'000) * open.format.rate / 1'000'000'000);
+            return output ? frames : std::min(frames, open.frames / 2);
+        }
+        return std::min(open.frames / 4, open.format.rate / (output ? 25 : 100));
+    }
+    std::uint32_t there() const override { return ring_.there(); }
 
+    void latency(const Latency& l) { most_ = std::min(l.most, kUnsaid - 1); }
     void volume(const Volume& v) { level_ = v.muted ? 0 : std::min(v.level, 65536u); }
     void tell(std::uint32_t position) {
         const std::lock_guard held{mutex_};
@@ -112,6 +125,7 @@ public:
     std::shared_ptr<void> runs;    // the backend's, while it does
 
 private:
+    static constexpr std::uint64_t kUnsaid = ~std::uint64_t{0};
     std::uint32_t counter() const { return open.direction == Direction::output ? ring_.read() : ring_.written(); }
     void reached() {
         const auto at = counter();
@@ -140,6 +154,7 @@ private:
     Ring                          ring_;
     std::shared_ptr<Bell>         bell_;
     std::atomic<std::uint32_t>    level_ { 65536 };
+    std::atomic<std::uint64_t>    most_ { kUnsaid };    // nanoseconds
     std::mutex                    mutex_;
     std::vector<std::uint32_t>    asked_;
     std::optional<std::string>    failed_;
@@ -240,6 +255,10 @@ private:
     }
     void take(const Stop& m) { if (const auto s = stream(m.stream)) s->runs.reset(); }
     void take(const Volume& m) { if (const auto s = stream(m.stream)) s->volume(m); }
+    void take(const Latency& m) {
+        if (!parts_.states(part::latency)) throw Misfit{"how soon it is heard is not the user's to say here"};
+        if (const auto s = stream(m.stream)) s->latency(m);
+    }
     void take(const Tell& m) {
         if (const auto s = stream(m.stream)) s->tell(m.position), bell_->ring();
     }

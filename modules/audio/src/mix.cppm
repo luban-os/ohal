@@ -44,11 +44,15 @@ public:
     // The sum of all, within -1 and 1; `delay` in the endpoint's frames, as of `Moves`.
     void play(std::span<float> into, std::uint32_t delay);
     void recorded(std::span<const float> from, std::uint32_t delay);
+    // Of `Moves`, for all of them and in the endpoint's frames: the least of each holds.
+    std::uint32_t may_lie();
+    std::uint32_t there();
     // For all there are, and for those that still come.
     void fails(const std::string& reason);
     bool failed();
 
 private:
+    std::uint32_t least(std::uint32_t (Moves::*of)() const);
     struct Voice {
         Format                 format;
         std::shared_ptr<Moves> moves;
@@ -257,6 +261,15 @@ void Mixer::recorded(std::span<const float> from, std::uint32_t delay) {
         v->moves->recorded(v->bytes, static_cast<std::uint32_t>((std::uint64_t{delay} + v->rates.behind()) * v->format.rate / rate_));
     }
 }
+
+std::uint32_t Mixer::least(std::uint32_t (Moves::*of)() const) {
+    const std::lock_guard held{mutex_};
+    std::uint64_t out = rate_;    // a second, where nobody is
+    for (const auto& v : voices_) out = std::min(out, std::uint64_t{((*v->moves).*of)()} * rate_ / v->format.rate);
+    return static_cast<std::uint32_t>(out);
+}
+std::uint32_t Mixer::may_lie() { return least(&Moves::may_lie); }
+std::uint32_t Mixer::there() { return least(&Moves::there); }
 
 void Mixer::fails(const std::string& reason) {
     const std::lock_guard held{mutex_};

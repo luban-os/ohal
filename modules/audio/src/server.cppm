@@ -8,6 +8,7 @@ export module openhal.audio.server;
 
 import std;
 export import openhal.audio.provider;
+import openhal.audio.needs;
 
 export namespace openhal::audio {
 
@@ -32,7 +33,7 @@ namespace fs = std::filesystem;
 enum Command : std::uint32_t {
     error = 0, reply = 2, create_playback = 3, delete_playback = 4, create_record = 5, delete_record = 6, auth = 8, set_client_name = 9,
     get_playback_latency = 14, get_server_info = 20, get_sinks = 22, get_sources = 24, get_record_latency = 57, request = 61,
-    underflow = 63, playback_killed = 64, record_killed = 65, set_playback_held = 72,
+    underflow = 63, playback_killed = 64, record_killed = 65, set_playback_held = 72, set_record_held = 73,
 };
 constexpr std::uint32_t kNone = ~0u, kVersion = 14, kVersionMask = 0xffff, kFull = 0x10000;
 constexpr std::size_t   kCookie = 256, kHead = 20, kMostFrame = 16u << 20, kMostSound = 64u << 10;
@@ -159,7 +160,7 @@ public:
     }
     ~Server() override { leave(); }
 
-    std::vector<std::string> parts() const override { return {std::string(part::play), std::string(part::record)}; }
+    std::vector<std::string> parts() const override { return {std::string(part::play), std::string(part::record), std::string(part::latency)}; }
 
     std::vector<Heard_at> endpoints() override {
         if (!served()) leave(), connect();
@@ -169,6 +170,10 @@ public:
         for (int i = 0; i < 4; ++i) said.text();    // its name, version, user and host
         said.form();
         const auto sink = said.text(), source = said.text();
+        {
+            const std::lock_guard held{mutex_};
+            sink_ = sink;
+        }
         std::vector<Heard_at> out;
         for (const bool records : {false, true})
             for (Read r{records ? *sources : *sinks}; !r.over();) {
@@ -187,14 +192,13 @@ public:
 
     std::expected<std::shared_ptr<void>, std::string> open(Direction direction, const Format& format, const std::string& endpoint, std::shared_ptr<Moves> moves) override {
         const bool out = direction == Direction::output;
-        // What lies at the server of a stream that is played: a quarter of what the user has room for, and 2.5 to 40 ms.
-        const auto held = std::clamp(moves->room() / 4, format.rate / 400, format.rate / 25);
-        const auto line = std::make_shared<Line>(format, out, std::move(moves), held);
-        const auto piece = static_cast<std::uint32_t>(std::max(format.rate / 100, 1u) * format.frame_bytes());    // 10 ms
+        const auto line = std::make_shared<Line>(format, out, moves);
         std::uint32_t tag = 0;
         {
             const std::lock_guard held{mutex_};
             if (over_) return std::unexpected("the sound server is gone");
+            if (out) line->lies.emplace(needs_, endpoint.empty() ? sink_ : endpoint, format.rate, may_lie(*moves));
+            else line->piece = piece_of(*line);
             tag = line->tag = next_++;
             lines_.push_back(line);
         }
@@ -204,7 +208,7 @@ public:
         w.number(kNone), w.truth(false);
         // How much is held there, before it begins, and asked for at once; and a number no other has, for those of one are played together.
         if (out) holds(w, *line), w.number(tag), w.loudness(format.channels);
-        else w.number(piece);
+        else w.number(line->piece * static_cast<std::uint32_t>(format.frame_bytes()));
         for (int i = 0; i < 7; ++i) w.truth(false);    // as it finds best, and it may be moved
         w.truth(false), w.truth(true);                 // the delay is of the endpoint as well
         w.about({{"media.name", out ? "sound" : "recording"}});
@@ -226,11 +230,12 @@ public:
 
 private:
     struct Line {
-        Line(const Format& f, bool o, std::shared_ptr<Moves> m, std::uint32_t h) : format{f}, out{o}, moves{std::move(m)}, held{h} {}
+        Line(const Format& f, bool o, std::shared_ptr<Moves> m) : format{f}, out{o}, moves{std::move(m)} {}
         Format                                format;
         bool                                  out;
         std::shared_ptr<Moves>                moves;
-        std::uint32_t                         held { 0 };    // frames that lie at the server
+        std::optional<Lies>                   lies;          // of an output: what is at the server
+        std::uint32_t                         piece { 0 };   // of an input: what comes at once
         std::uint32_t                         tag { 0 }, channel { kNone }, asked { 0 }, delay { 0 };    // `asked`: the question how late it is
         std::chrono::steady_clock::time_point when {};
     };
@@ -415,21 +420,25 @@ private:
     }
 
     static void holds(Written& w, const Line& line) {
-        const auto frame = static_cast<std::uint32_t>(line.format.frame_bytes()), piece = std::max(line.held / 4, line.format.rate / 400) * frame;
-        w.number(line.held * frame), w.number(kNone), w.number(piece);    // it begins once all of that is there
+        const auto frame = static_cast<std::uint32_t>(line.format.frame_bytes()), held = line.lies->frames();
+        w.number(held * frame), w.number(kNone), w.number(std::max(held / 4, line.format.rate / 400) * frame);    // it begins once all of that is there
     }
-    // There was nothing to be played: twice as much lies there from now on, up to 40 ms. Who is never late is heard soon, and who was is steady.
+    Written held_anew(const Line& line) {
+        Written w{set_playback_held, next_++};
+        w.number(line.channel), w.number(kNone), holds(w, line), w.truth(true), w.truth(false);
+        return w;
+    }
+    // Of what may lie there the endpoint makes a fifth ahead, which the server has it do by what lies at itself.
+    static std::uint32_t may_lie(const Moves& moves) { return static_cast<std::uint32_t>(std::uint64_t{moves.may_lie()} * 4 / 5); }
+    static std::uint32_t piece_of(const Line& line) { return std::max(line.moves->may_lie(), line.format.rate / 400); }
+    // There was nothing to be played in time.
     void lacks(std::uint32_t channel) {
-        Written w{set_playback_held, 0};
+        std::optional<Written> anew;
         {
             const std::lock_guard held{mutex_};
-            const auto line = of(channel, true);
-            if (!line || line->held >= line->format.rate / 25) return;
-            line->held = std::min(line->held * 2, line->format.rate / 25);
-            w = Written{set_playback_held, next_++};
-            w.number(channel), w.number(kNone), holds(w, *line), w.truth(true), w.truth(false);
+            if (const auto line = of(channel, true); line && line->lies->lacked()) anew = held_anew(*line);
         }
-        sends(kNone, w.all());
+        if (anew) sends(kNone, anew->all());
     }
 
     void plays(std::uint32_t channel, std::uint32_t wants) {
@@ -437,32 +446,40 @@ private:
         bool                   asks_how_late = false;
         std::uint32_t          question = 0;
         while (wants != 0) {
+            std::optional<Written> anew;
             {
                 const std::lock_guard held{mutex_};
                 const auto line = of(channel, true);
                 if (!line || !line->moves) return;
                 const auto frame = static_cast<std::uint32_t>(line->format.frame_bytes());
+                if (line->lies->turns(may_lie(*line->moves), line->moves->there(), wants / frame)) anew = held_anew(*line);
                 const auto piece = std::min<std::uint32_t>(wants, static_cast<std::uint32_t>(kMostSound));
                 sound.assign(std::max(piece / frame, 1u) * frame, std::byte{0});
                 line->moves->play(sound, line->delay);
                 asks_how_late = asks(*line, question);
             }
-            if (!sends(channel, sound)) return;
+            if ((anew && !sends(kNone, anew->all())) || !sends(channel, sound)) return;
             wants -= std::min(wants, static_cast<std::uint32_t>(sound.size()));
         }
         if (asks_how_late) how_late(channel, true, question);
     }
 
     void recorded(std::uint32_t channel, std::span<const std::byte> sound) {
-        bool          asks_how_late = false;
-        std::uint32_t question = 0;
+        bool                   asks_how_late = false;
+        std::uint32_t          question = 0;
+        std::optional<Written> anew;
         {
             const std::lock_guard held{mutex_};
             const auto line = of(channel, false);
             if (!line || !line->moves) return;
+            if (const auto piece = piece_of(*line); piece != std::exchange(line->piece, piece)) {
+                anew = Written{set_record_held, next_++};
+                anew->number(channel), anew->number(kNone), anew->number(piece * static_cast<std::uint32_t>(line->format.frame_bytes())), anew->truth(false), anew->truth(false);
+            }
             line->moves->recorded(sound.first(sound.size() / line->format.frame_bytes() * line->format.frame_bytes()), line->delay);
             asks_how_late = asks(*line, question);
         }
+        if (anew) sends(kNone, anew->all());
         if (asks_how_late) how_late(channel, false, question);
     }
 
@@ -502,6 +519,8 @@ private:
     std::uint32_t                      next_ { 1 };
     std::map<std::uint32_t, Answer>    answers_;
     std::vector<std::shared_ptr<Line>> lines_;
+    std::string                        sink_;      // the default one
+    std::shared_ptr<Needs>             needs_ { std::make_shared<Needs>(Needs::users()) };
     std::jthread                       reads_;
 };
 

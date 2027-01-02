@@ -8,7 +8,7 @@ version   = "0.1.0"
 kind = "lib"
 
 [dependencies]
-openlifa.openhal = "0.8.4"
+openlifa.openhal = { git = "https://github.com/openlifa/openhal.git", rev = "e3b340e1610fa9d05a08787502e6632e3e1ae70a" }
 
 [build]
 sources = ["src/*.cppm"]

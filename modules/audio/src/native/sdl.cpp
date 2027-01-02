@@ -53,7 +53,7 @@ class Sdl final : public Backend {
 public:
     ~Sdl() override { SDL_QuitSubSystem(SDL_INIT_AUDIO); }
 
-    std::vector<std::string> parts() const override { return {std::string(part::play), std::string(part::record)}; }
+    std::vector<std::string> parts() const override { return {std::string(part::play), std::string(part::record), std::string(part::latency)}; }
 
     std::vector<Heard_at> endpoints() override {
         std::vector<Heard_at> out;
@@ -103,8 +103,9 @@ public:
         }
         const auto          device = line->on ? line->on : out ? SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK : SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
         const SDL_AudioSpec spec{format.sample == Sample::float32 ? SDL_AUDIO_F32LE : SDL_AUDIO_S16LE, static_cast<int>(format.channels), static_cast<int>(format.rate)};
-        // What the device takes at once: a quarter of what its first user has room for. Whoever comes while it is open has it as it is.
-        SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, std::to_string(std::clamp(moves->room() / 4, format.rate / 400, format.rate / 50)).c_str());
+        // What the device takes at once, as its first user would have it: no more than 20 ms, for it takes that whether it is there or not. Whoever comes while
+        // it is open, or says something else meanwhile, has it as it is, and `delay` says so.
+        SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, std::to_string(std::clamp(moves->may_lie(), format.rate / 400, format.rate / 50)).c_str());
         line->moves  = std::move(moves);
         line->frame  = static_cast<std::uint32_t>(format.frame_bytes());
         line->stream = SDL_OpenAudioDeviceStream(device, &spec, out ? &Line::plays : &Line::records, line.get());

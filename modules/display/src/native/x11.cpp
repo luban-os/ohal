@@ -166,4 +166,13 @@ void Shares::gone(unsigned long) {}
 
 #endif
 
+void leaves_the_keyboard(void* display, unsigned long window, const Found& found) {
+    const auto name   = reinterpret_cast<unsigned long (*)(void*, const char*, int)>(found("XInternAtom"));
+    const auto change = reinterpret_cast<int (*)(void*, unsigned long, unsigned long, unsigned long, int, int, const unsigned char*, int)>(found("XChangeProperty"));
+    if (!name || !change || !display || window == 0) return;
+    // When a person was last at it: 0 says that they never were, and that it is not to have the keyboard as it is mapped (EWMH).
+    constexpr unsigned long kCardinal = 6, never = 0;
+    change(display, window, name(display, "_NET_WM_USER_TIME", 0), kCardinal, 32, 0, reinterpret_cast<const unsigned char*>(&never), 1);
+}
+
 }  // namespace openhal::display

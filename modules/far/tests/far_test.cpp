@@ -930,6 +930,45 @@ UTest Far__WhatIsPlayedIsHeardThere{"Far.WhatIsPlayedIsHeardThere", tag{"far"}, 
     }
 }};
 
+// How long sound may lie at the other computer is said here, before it plays and while it does; and what the way takes is in the delay.
+UTest Far__HowSoonItIsHeardIsSaidHere{"Far.HowSoonItIsHeardIsSaidHere", tag{"far"}, clause{"HAL-FAR"}, [] {
+    Room room{{}, kHere};
+    expect(fatal(room.near != nullptr)) << room.why;
+    auto met = client::Sound::at({room.end, nullptr});
+    expect(fatal(met.has_value()));
+    auto stream = (*met)->stream({.format = {.rate = 48000, .channels = 2}, .frames = 65536, .latency = 400ms});
+    expect(fatal(stream.has_value()));
+    auto& s = **stream;
+    s.put(counted(65536, 0)), s.start();
+    const auto second = [&] {
+        const auto woke = room.there.woke();
+        for (std::uint32_t left = 48000; left != 0;) {
+            const auto piece = std::min(left, 2000u);
+            expect(fatal(s.wait(piece, 5s)));
+            left -= s.put(counted(piece, 0));
+        }
+        return room.there.woke() - woke;
+    };
+    (void)second();
+    const auto seldom = second();
+    s.latency(0ns);
+    (void)second();
+    const auto often = second();
+    std::println("      for a second of sound the other computer wakes {} times where 400 ms may lie there, and {} times where as little as can be", seldom, often);
+    expect(seldom <= 15u && often >= 150u) << seldom << often;
+    // What is recorded there comes here over a way of so long.
+    Room away{{}, Network{.each_way = 75ms, .bytes_a_second = 2'000'000}};
+    expect(fatal(away.near != nullptr)) << away.why;
+    auto hears = client::Sound::at({away.end, nullptr});
+    expect(fatal(hears.has_value()));
+    auto in = (*hears)->stream({.direction = a::Direction::input, .format = {.rate = 48000, .channels = 2}, .frames = 16384});
+    expect(fatal(in.has_value()));
+    (*in)->start();
+    std::vector<std::byte> taken(4 * 2048);
+    for (int i = 0; i < 10; ++i) expect(fatal((*in)->wait(2048, 5s) && (*in)->take(taken) != 0));
+    expect((*in)->delay() >= 75ms && (*in)->delay() < 400ms) << std::chrono::duration<double, std::milli>((*in)->delay()).count();
+}};
+
 UTest Far__WhatIsSaidThereIsRecordedHere{"Far.WhatIsSaidThereIsRecordedHere", tag{"far"}, clause{"HAL-FAR"}, [] {
     for (const auto& network : {kHere, kAway}) {
         std::uint32_t said = 0;
