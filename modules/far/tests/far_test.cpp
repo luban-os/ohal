@@ -362,18 +362,25 @@ UTest Far__ALargePictureHoldsNothingUp{"Far.ALargePictureHoldsNothingUp", tag{"f
                 else std::this_thread::sleep_for(5ms);
             return std::chrono::duration<double, std::milli>(Clock::now() - from).count();
         };
+        // How much had gone over the way by then, and not how long it took: that is this machine's.
+        const auto& way  = static_cast<Side<Way>&>(*study.way);
+        auto        from = [&, begun = std::uint64_t{0}]() mutable { const auto now = way.sent(); return now - std::exchange(begun, now); };
         if (encodes) std::this_thread::sleep_for(300ms);    // whoever encodes is there
+        from();
         paints();
-        const auto there = within(1500ms, [&] { return off() < (encodes ? 12 : 200); });
-        expect(there >= 0) << "nothing like it was seen within a second and a half, of three that all of it takes";
+        const auto there = within(20s, [&] { return off() < (encodes ? 12 : 200); });
+        const auto first = from();
         // A stripe is drawn at the foot, which is the last that is made exact.
         for (auto i = drawn.size() - std::size_t{mode.width} * 20; i < drawn.size(); ++i) drawn[i] = 0xffffffffu;
         paints();
-        const auto stripe = within(1000ms, [&] { const auto sees = study.there.sees(study.there.displays().front()); return sees && sees->pixels.size() == drawn.size() && (sees->pixels.back() & 0xf0f0f0) == 0xf0f0f0; });
-        expect(stripe >= 0) << "what was drawn later waited for what was there before";
-        const auto exact = within(20s, [&] { return off() == 0; });
-        expect(exact >= 0);
-        if (std::getenv("OPENHAL_TEST_MEASURE")) std::println("{}: there after {:.0f} ms, a change after {:.0f} ms, exact after {:.0f} ms more", encodes ? "as a film" : "part by part", there, stripe, exact);
+        const auto stripe = within(20s, [&] { const auto sees = study.there.sees(study.there.displays().front()); return sees && sees->pixels.size() == drawn.size() && (sees->pixels.back() & 0xf0f0f0) == 0xf0f0f0; });
+        const auto later = from();
+        const auto exact = within(60s, [&] { return off() == 0; });
+        const auto last  = from(), all = first + later + last;
+        expect(there >= 0 && stripe >= 0 && exact >= 0);
+        expect(first * 2 < all) << "something like it was seen only after " << first << " bytes of " << all;
+        expect(later * 2 < all) << "what was drawn later waited for what was there before: " << later << " bytes of " << all;
+        if (std::getenv("OPENHAL_TEST_MEASURE")) std::println("{}: there after {:.0f} ms, a change after {:.0f} ms, exact after {:.0f} ms more", encodes ? "as a film" : "part by part", there, stripe, exact), std::println("      {} bytes, {} and {} more", first, later, last);
     }
 }};
 
