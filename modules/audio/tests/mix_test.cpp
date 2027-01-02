@@ -49,6 +49,7 @@ struct Program final : Moves {
     }
     void recorded(std::span<const std::byte> from, std::uint32_t d) override { taken.insert(taken.end(), from.begin(), from.end()), delay = d; }
     void fails(std::string reason) override { failed = std::move(reason); }
+    std::uint32_t room() const override { return 4096; }
 };
 std::shared_ptr<Program> plays(std::span<const float> sound, Format format) {
     auto p = std::make_shared<Program>();

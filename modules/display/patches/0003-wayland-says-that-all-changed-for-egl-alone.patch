@@ -1,0 +1,18 @@
+SDL says with every frame that all of a window changed, for a fault of a library that draws for EGL. A window that nobody draws by EGL says what changed itself, and
+the compositor reads no more than that.
+
+diff --git a/src/video/wayland/SDL_waylandwindow.c b/src/video/wayland/SDL_waylandwindow.c
+index 56b9fc4..2487ca1 100644
+--- a/src/video/wayland/SDL_waylandwindow.c
++++ b/src/video/wayland/SDL_waylandwindow.c
+@@ -679,7 +679,9 @@ static void surface_frame_done(void *data, struct wl_callback *cb, uint32_t time
+      *      being used with wl_surface_damage, which causes part of the output to not be
+      *      updated when using a viewport with an output region larger than the source region.
+      */
+-    if (wl_compositor_get_version(wind->waylandData->compositor) >= WL_SURFACE_DAMAGE_BUFFER_SINCE_VERSION) {
++    if (!wind->egl_window) {
++        // Drawn by something else, which says what it changed.
++    } else if (wl_compositor_get_version(wind->waylandData->compositor) >= WL_SURFACE_DAMAGE_BUFFER_SINCE_VERSION) {
+         wl_surface_damage_buffer(wind->surface, 0, 0, SDL_MAX_SINT32, SDL_MAX_SINT32);
+     } else {
+         wl_surface_damage(wind->surface, 0, 0, SDL_MAX_SINT32, SDL_MAX_SINT32);

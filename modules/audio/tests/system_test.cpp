@@ -106,3 +106,41 @@ UTest System__SeveralAreHeardAtOnce{"System.SeveralAreHeardAtOnce", tag{"audio"}
     std::vector<std::byte> taken(1600 * 2);
     for (int i = 0; i < 5; ++i) expect(fatal((*in)->wait(1600, 5s) && (*in)->take(taken) == 1600u)) << (*in)->closed().value_or("nothing came");
 }};
+
+// A small room between the two says that its user would be heard soon: what the provider holds beyond it is no more than the room, but for what
+// the system itself takes.
+UTest System__ASmallRoomIsHeardSoon{"System.ASmallRoomIsHeardSoon", tag{"audio"}, clause{"HAL-AUDIO-SYSTEM"}, [] {
+    auto had = has();
+    expect(fatal(had.has_value())) << (had ? "" : had.error());
+    auto ends = link::End::pair();
+    expect(fatal(ends.has_value()));
+    std::jthread provides{[&, end = std::move(ends->second)] { audio::serve(end, **had); }};
+    auto met = client::Sound::at({std::move(ends->first), nullptr});
+    expect(fatal(met.has_value()));
+    constexpr Format format{48000, 2, Sample::float32};
+    const auto beyond = [&](std::uint32_t room) {
+        auto stream = (*met)->stream({.format = format, .frames = room});
+        expect(fatal(stream.has_value()));
+        const std::vector<std::byte> quiet(room / 4 * format.frame_bytes());
+        while ((*stream)->put(quiet) != 0) {}
+        (*stream)->start();
+        // A first quarter is taken before anything is heard, and more once the endpoint begins: one that nobody has used for a while does when it
+        // likes (PulseAudio's without a device has two seconds of silence made by then).
+        expect(fatal((*stream)->wait(room / 2, 10s))) << (*stream)->closed().value_or("the endpoint did not begin");
+        while ((*stream)->put(quiet) != 0) {}
+        std::vector<double> all;
+        // It is told a few times a second; the first is none of it yet.
+        for (const auto begun = std::chrono::steady_clock::now(); std::chrono::steady_clock::now() - begun < 1500ms;) {
+            if (!(*stream)->wait(room / 4, 2s)) break;
+            if (std::chrono::steady_clock::now() - begun > 700ms) all.push_back(std::chrono::duration<double, std::milli>((*stream)->delay()).count() - double((*stream)->under_way()) / 48);
+            (*stream)->put(quiet);
+        }
+        expect(fatal(!all.empty())) << (*stream)->closed().value_or("nothing more was taken");
+        std::ranges::sort(all);
+        return all[all.size() / 2];
+    };
+    const auto small = beyond(1024), large = beyond(16384);
+    std::println("      beyond a room of 21 ms {:.1f} ms, and beyond one of 341 ms {:.1f} ms", small, large);
+    expect(small <= large + 5) << small << large;
+    if (asked() == "system") expect(small <= 1024 / 48.0 + 12) << small;
+}};

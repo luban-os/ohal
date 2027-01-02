@@ -32,7 +32,7 @@ namespace fs = std::filesystem;
 enum Command : std::uint32_t {
     error = 0, reply = 2, create_playback = 3, delete_playback = 4, create_record = 5, delete_record = 6, auth = 8, set_client_name = 9,
     get_playback_latency = 14, get_server_info = 20, get_sinks = 22, get_sources = 24, get_record_latency = 57, request = 61,
-    playback_killed = 64, record_killed = 65,
+    underflow = 63, playback_killed = 64, record_killed = 65, set_playback_held = 72,
 };
 constexpr std::uint32_t kNone = ~0u, kVersion = 14, kVersionMask = 0xffff, kFull = 0x10000;
 constexpr std::size_t   kCookie = 256, kHead = 20, kMostFrame = 16u << 20, kMostSound = 64u << 10;
@@ -187,7 +187,9 @@ public:
 
     std::expected<std::shared_ptr<void>, std::string> open(Direction direction, const Format& format, const std::string& endpoint, std::shared_ptr<Moves> moves) override {
         const bool out = direction == Direction::output;
-        const auto line = std::make_shared<Line>(format, out, std::move(moves));
+        // What lies at the server of a stream that is played: a quarter of what the user has room for, and 2.5 to 40 ms.
+        const auto held = std::clamp(moves->room() / 4, format.rate / 400, format.rate / 25);
+        const auto line = std::make_shared<Line>(format, out, std::move(moves), held);
         const auto piece = static_cast<std::uint32_t>(std::max(format.rate / 100, 1u) * format.frame_bytes());    // 10 ms
         std::uint32_t tag = 0;
         {
@@ -201,7 +203,7 @@ public:
         endpoint.empty() ? w.none() : w.text(endpoint);
         w.number(kNone), w.truth(false);
         // How much is held there, before it begins, and asked for at once; and a number no other has, for those of one are played together.
-        if (out) w.number(4 * piece), w.number(kNone), w.number(piece), w.number(tag), w.loudness(format.channels);
+        if (out) holds(w, *line), w.number(tag), w.loudness(format.channels);
         else w.number(piece);
         for (int i = 0; i < 7; ++i) w.truth(false);    // as it finds best, and it may be moved
         w.truth(false), w.truth(true);                 // the delay is of the endpoint as well
@@ -224,10 +226,11 @@ public:
 
 private:
     struct Line {
-        Line(const Format& f, bool o, std::shared_ptr<Moves> m) : format{f}, out{o}, moves{std::move(m)} {}
+        Line(const Format& f, bool o, std::shared_ptr<Moves> m, std::uint32_t h) : format{f}, out{o}, moves{std::move(m)}, held{h} {}
         Format                                format;
         bool                                  out;
         std::shared_ptr<Moves>                moves;
+        std::uint32_t                         held { 0 };    // frames that lie at the server
         std::uint32_t                         tag { 0 }, channel { kNone }, asked { 0 }, delay { 0 };    // `asked`: the question how late it is
         std::chrono::steady_clock::time_point when {};
     };
@@ -407,7 +410,26 @@ private:
             if ((*at)->moves) (*at)->moves->fails("the sound server ended it");
             lines_.erase(at);
         }
+        else if (command == underflow) lacks(r.number());
         // What else it tells of is nothing this one does anything about.
+    }
+
+    static void holds(Written& w, const Line& line) {
+        const auto frame = static_cast<std::uint32_t>(line.format.frame_bytes()), piece = std::max(line.held / 4, line.format.rate / 400) * frame;
+        w.number(line.held * frame), w.number(kNone), w.number(piece);    // it begins once all of that is there
+    }
+    // There was nothing to be played: twice as much lies there from now on, up to 40 ms. Who is never late is heard soon, and who was is steady.
+    void lacks(std::uint32_t channel) {
+        Written w{set_playback_held, 0};
+        {
+            const std::lock_guard held{mutex_};
+            const auto line = of(channel, true);
+            if (!line || line->held >= line->format.rate / 25) return;
+            line->held = std::min(line->held * 2, line->format.rate / 25);
+            w = Written{set_playback_held, next_++};
+            w.number(channel), w.number(kNone), holds(w, *line), w.truth(true), w.truth(false);
+        }
+        sends(kNone, w.all());
     }
 
     void plays(std::uint32_t channel, std::uint32_t wants) {

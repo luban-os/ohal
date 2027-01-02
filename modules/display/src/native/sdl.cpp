@@ -13,6 +13,7 @@ module openhal.display.system;
 
 import std;
 import openhal.display.mac;
+import openhal.display.wayland;
 import openhal.display.x11;
 import openhal.link.talk;
 import mcpplibs.os.env;
@@ -173,7 +174,7 @@ public:
     ~Windows() override {
         SDL_RemoveEventWatch(&Windows::watched, this);
         SDL_ClearClipboardData();
-        SDL_SetX11EventHook(nullptr, nullptr), shares_.reset();
+        SDL_SetX11EventHook(nullptr, nullptr), shares_.reset(), compositor_.reset();
         windows_.clear(), dead_.clear(), gamepads_.clear(), cursors_.clear(), waits_.reset();
         SDL_QuitSubSystem(SDL_INIT_VIDEO | (gamepads_there_ ? SDL_INIT_GAMEPAD : 0));
         there_ = false;
@@ -184,13 +185,13 @@ public:
         for (const auto part : {part::hosted, part::pointers, part::text, part::exchange, part::drop, input::part::input, input::part::gamepad, input::part::listens, input::part::layout}) out.emplace_back(part);
         if (names_programs()) out.emplace_back(part::program);
         if (chooses()) out.emplace_back(part::pick);
-        if (in_memory(true) || has_layers()) out.emplace_back(part::ahead);    // a picture is the window's as it comes
+        if (in_memory(true) || has_layers() || compositor()) out.emplace_back(part::ahead);    // a picture is the window's as it comes
         out.emplace_back(part::returns);    // it was copied from its memory, or read there, before it is said to be shown
         return out;
     }
 
     // A picture the system reads in its program's memory is mapped by nobody here.
-    bool copies() const override { return shares() != nullptr; }
+    bool copies() const override { return shares() != nullptr || compositor() != nullptr; }
 
     void begin(Talk& talk) override {
         talk_ = &talk;
@@ -288,8 +289,9 @@ public:
         if (gamepads_due_ && *gamepads_due_ <= now()) gamepads_there();
         const auto until = [&] {
             std::optional<std::uint64_t> first = gamepads_due_;
-            for (const auto& [id, w] : windows_)
-                if (w.presented) first = std::min(first.value_or(w.presented->second), w.presented->second);
+            const auto                   also  = [&](std::optional<std::uint64_t> due) { if (due) first = std::min(first.value_or(*due), *due); };
+            for (const auto& [id, w] : windows_) also(w.presented.transform([](const auto& p) { return p.second; }));
+            if (compositor_) also(compositor_->due());
             return first;
         }();
         const auto  at = now();
@@ -300,6 +302,9 @@ public:
         if (SDL_WaitEventTimeout(&e, most))
             do happens(e); while (SDL_PollEvent(&e));
         chosen();
+        if (compositor_) compositor_->looks(now());
+        // What the system said it has read was counted, and no more: it may have said so in the middle of something that was done to a window.
+        for (auto& [id, w] : windows_) tells(w);
         for (auto& [id, w] : windows_)
             if (w.presented && w.presented->second <= now()) {
                 const auto [number, when] = *std::exchange(w.presented, std::nullopt);
@@ -340,6 +345,7 @@ private:
         bool                                                 reads { false };    // the system reads the last one in its program's memory,
         std::uint32_t                                        reading { 0 };      // and is not through with so many
         bool                                                 resized { false };  // since the last one was put
+        std::pair<int, int>                                  given;              // how large the window was for it, in pixels
         std::optional<std::uint64_t>                         waits;       // a frame that nobody saw yet,
         bool                                                 put { false };      // and whether it is with the system
         std::optional<std::pair<std::uint64_t, std::uint64_t>> presented; // one that is seen, and from when
@@ -416,7 +422,7 @@ private:
         }
         SDL_DestroyProperties(properties);
         if (w.window) w.layer = layer_of(w);
-        const bool alone = w.layer || in_memory(o.framed);
+        const bool alone = w.layer || in_memory(o.framed) || compositor();
         if (w.window && !alone) w.renderer.reset(SDL_CreateRenderer(w.window.get(), nullptr));
         if (!w.window || (!w.renderer && !alone)) return talk_->say(Gone{o.display, std::format("no window can be made: {}", why())});
         names(w.window.get(), o.title);
@@ -440,6 +446,7 @@ private:
         auto node = windows_.extract(id);
         if (!node) return;
         if (shares_) shares_->gone(x11_of(node.mapped()));
+        if (compositor_) compositor_->gone(surface_of(node.mapped()));
         SDL_HideWindow(node.mapped().window.get());
         if (under_ == id) {
             talk_->let_go(kPointer, now());
@@ -523,6 +530,7 @@ private:
         if (w.layer) return lays(w, changed);
         if (std::exchange(w.fresh, false)) w.holds = false, SDL_ShowWindow(w.window.get());
         if (!(w.stands.flags & is::seen)) return void(w.holds = false);
+        if (compositor()) return gives(w, changed);
         if (is_read_there(w, changed)) return;
         auto* const memory = memory_of(w);
         if (!memory) return goes(w.id, std::format("no picture can be shown: {}", why()));
@@ -575,6 +583,38 @@ private:
         if (SDL_WindowHasSurface(w.window.get())) SDL_DestroyWindowSurface(w.window.get());
         return w.reads = true;
     }
+    // … or by a compositor of Wayland's, which says so as well. One that has not within two pictures of the monitor's keeps it.
+    void gives(Window& w, std::span<const Rect> changed) {
+        const auto [width, height] = w.given = pixels_of(w);
+        const auto way             = compositor_->puts(surface_of(w), *w.last, changed, width, height, w.framed, now() + 2'000'000'000'000ull / std::max(Mode::of(w.is.mode).refresh, 1000u));
+        if (way == Compositor::Way::none) return goes(w.id, "there is no memory for its picture");
+        if (way == Compositor::Way::read_there) ++w.reading;
+        seen(w);
+    }
+    static std::pair<int, int> pixels_of(const Window& w) {
+        int width = 0, height = 0;
+        SDL_GetWindowSizeInPixels(w.window.get(), &width, &height);
+        return {width, height};
+    }
+    static void* surface_of(const Window& w) { return SDL_GetPointerProperty(SDL_GetWindowProperties(w.window.get()), SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, nullptr); }
+    Compositor* compositor() const {
+        if (std::exchange(looked_, true)) return compositor_.get();
+        const auto* const system = SDL_GetCurrentVideoDriver();
+        const auto* const way    = SDL_GetHint(SDL_HINT_RENDER_DRIVER);
+        if (!system || std::string_view(system) != "wayland" || (way && *way)) return nullptr;    // who names a renderer has it
+        static SDL_SharedObject* const library = SDL_LoadObject("libwayland-client.so.0");
+        if (!library) return nullptr;
+        compositor_ = Compositor::upon(SDL_GetPointerProperty(SDL_GetGlobalProperties(), SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, nullptr),
+                                       [](const char* name) { return reinterpret_cast<void*>(SDL_LoadFunction(library, name)); }, [self = const_cast<Windows*>(this)](void* surface) {
+                                           for (auto& [id, w] : self->windows_)
+                                               if (w.reading && surface_of(w) == surface) --w.reading;
+                                           self->wake();    // SDL sleeps on else
+                                       });
+        return compositor_.get();
+    }
+    mutable std::unique_ptr<Compositor> compositor_;
+    mutable bool                        looked_ { false };
+
     static unsigned long x11_of(const Window& w) { return static_cast<unsigned long>(SDL_GetNumberProperty(SDL_GetWindowProperties(w.window.get()), SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0)); }
     // What an X server of this machine reads by itself; asked for as the first memory comes, when there is a window.
     Shares* shares() const {
@@ -597,7 +637,7 @@ private:
         const auto window = all.shares_ ? all.shares_->read_by(event) : std::nullopt;
         if (!window) return true;
         for (auto& [id, w] : all.windows_)
-            if (w.reading && x11_of(w) == *window) --w.reading, all.tells(w);
+            if (w.reading && x11_of(w) == *window) --w.reading;
         all.wake();    // SDL sleeps on else
         return false;
     }
@@ -640,6 +680,13 @@ private:
     void draw(Window& w) {
         if (!(w.stands.flags & is::seen) || w.fresh) return;
         if (w.layer) return w.waits ? seen(w) : void();    // it has it still
+        if (compositor_) {
+            if (!w.last) return;
+            // It has the last one still, unless that was never given to it, or was for a window of another size.
+            if ((!w.waits || w.put) && w.given == pixels_of(w)) return compositor_->stays(surface_of(w));
+            const Rect all{0, 0, static_cast<std::int32_t>(w.last->width), static_cast<std::int32_t>(w.last->height)};
+            return gives(w, {&all, 1});
+        }
         if (!w.renderer) {
             // All of it: what was there may be gone.
             w.reads = false;

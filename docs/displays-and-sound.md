@@ -24,6 +24,12 @@ taken away. A monitor is there by itself. Both are one class, and a program that
 | Input | of the window that has it, with the text an input method gives | every device that is there, as it reports |
 | Beside pictures | clipboard, what is dropped, the file chooser, menus, the pointer's shape | the pointer's shape |
 
+- **A picture is read by the system itself where it can be**, in its program's memory, and nobody here copies it: an X server of this machine
+  takes the memory's file by MIT-SHM, and a compositor of Wayland by `wl_shm`. The memory is the program's again as soon as the system says that
+  it has read it, and only then is the picture said to be seen. A compositor may keep what it shows until the next picture comes; one that has
+  not given it back within two pictures of the monitor's is given a copy, for as long as it does so: the first picture of a window waits
+  that long there, 17 ms at 120 Hz, and none after it. `SDL_RENDER_DRIVER` names a renderer of
+  SDL's instead.
 - **One program has one provider.** Nothing of one program's is seen by another's.
 - **What is not given is not there**: `--parts=display,hosted` is a provider without a clipboard and without files.
 - **Displays in memory may be many programs' in one.** Their memories are read there and not mapped: a file its owner makes shorter
@@ -51,6 +57,17 @@ taken away. A monitor is there by itself. Both are one class, and a program that
 - A stream has the form its program gives it. Where its endpoint has another, the server, SDL or `openhal.audio.mix` converts it.
 - A stream on the default endpoint moves with it. One on an endpoint that is taken away is closed, with its reason.
 - `delay` is told a few times a second, so that pictures can be shown when their sound is heard.
+- **How soon it is heard is the program's choice, by the room of its ring.** Beyond the ring lies a quarter of that room, and no more than
+  40 ms:
+
+  | Sound is | Beyond a ring of 1024 frames at 48 kHz | Of 16384 |
+  |---|---|---|
+  | a sound server's | 5 to 6 ms, and twice as much each time the server had nothing to play, up to 40 ms | 40 to 50 ms |
+  | by SDL | 10 ms (a Mac), as the first stream of a device asks for it | 39 ms |
+  | the kernel's devices | what two to three periods of the device's last, of 10 ms each | the same |
+
+  What a system itself takes is not in anybody's hands: Windows shares its devices in pieces of about 10 ms. Over a stream of bytes
+  (openhal §5.7) nothing of this applies: `heard` is said there every 20 ms.
 
 ## Tests
 
