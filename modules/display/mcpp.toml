@@ -20,7 +20,7 @@ required_features = ["program"]
 [features]
 default  = ["windows", "monitors"]
 program  = { sources = ["src/system.cppm", "src/native/program.cpp"] }
-windows  = { implies = ["program"], sources = ["src/native/sdl.cpp"], defines = ["OPENHAL_DISPLAY_WINDOWS"] }
+windows  = { implies = ["program"], sources = ["src/native/x11.cppm", "src/native/x11.cpp", "src/native/sdl.cpp"], defines = ["OPENHAL_DISPLAY_WINDOWS"] }
 monitors = { implies = ["program"], sources = ["src/native/evdev.cppm", "src/native/evdev.cpp", "src/native/drm.cpp"], defines = ["OPENHAL_DISPLAY_MONITORS"] }
 
 # On Linux both window systems are there. SDL takes Wayland where the compositor has fifo-v1 or no X server answers, else X11.
