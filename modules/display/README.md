@@ -13,6 +13,7 @@ openhal-display --monitors                                # as its provider in a
 | `provider.cppm` | `serve`, the conversation, and `Backend`, what one way to have displays has to answer |
 | `headless.cppm` | displays in memory, and a person at them who is a program: for tests, and for a desktop nobody sits at |
 | `system.cppm`, `native/` | windows by SDL, for Linux, macOS and Windows; a machine's monitors by DRM and its people's hands by evdev, on Linux |
+| `../patches/` | what SDL does as it starts on X11, in fewer questions to the server: for this program alone, mcpp applies them |
 | `main.cpp` | the program `openhal-display`, one for each program that has displays |
 
 - **What a user says is checked once**, in the conversation, for every way there is: a picture lies within its memory, a number

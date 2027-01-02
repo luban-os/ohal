@@ -1,0 +1,2 @@
+# Applied byte for byte to what upstream released, on every system.
+*.patch -text

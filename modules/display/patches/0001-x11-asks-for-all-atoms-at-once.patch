@@ -1,0 +1,47 @@
+SDL asks the X server for each name by itself and waits for the answer: 66 times before the first window. Asked for at once they are one
+question, and Xlib keeps the answers for all that asks later. 129 requests before the first message become 74, and 4.8 ms become 4.1 with the other patch.
+
+diff --git a/src/video/x11/SDL_x11sym.h b/src/video/x11/SDL_x11sym.h
+index e195346..6b4fbf6 100644
+--- a/src/video/x11/SDL_x11sym.h
++++ b/src/video/x11/SDL_x11sym.h
+@@ -94,6 +94,7 @@ SDL_X11_SYM(KeyCode,XKeysymToKeycode,(Display* a,KeySym b))
+ SDL_X11_SYM(char*,XKeysymToString,(KeySym a))
+ SDL_X11_SYM(int,XInstallColormap,(Display* a,Colormap b))
+ SDL_X11_SYM(Atom,XInternAtom,(Display* a,_Xconst char* b,Bool c))
++SDL_X11_SYM(Status,XInternAtoms,(Display* a,char** b,int c,Bool d,Atom* e))
+ SDL_X11_SYM(XPixmapFormatValues*,XListPixmapFormats,(Display* a,int* b))
+ SDL_X11_SYM(XFontStruct*,XLoadQueryFont,(Display* a,_Xconst char* b))
+ SDL_X11_SYM(KeySym,XLookupKeysym,(XKeyEvent* a,int b))
+diff --git a/src/video/x11/SDL_x11video.c b/src/video/x11/SDL_x11video.c
+index 661027a..af31c93 100644
+--- a/src/video/x11/SDL_x11video.c
++++ b/src/video/x11/SDL_x11video.c
+@@ -363,6 +363,27 @@ static bool X11_VideoInit(SDL_VideoDevice *_this)
+     // I have no idea how random this actually is, or has to be.
+     data->window_group = (XID)(((size_t)data->pid) ^ ((size_t)_this));
+ 
++    // Each atom is a question to the server that is waited for. Ask for all of them at once: Xlib keeps the
++    // answers, and what follows here and later finds them without asking.
++    static const char *const atom_names[] = {
++        "WM_PROTOCOLS", "WM_DELETE_WINDOW", "WM_NAME", "WM_TRANSIENT_FOR", "_NET_WM_STATE",
++        "_NET_WM_STATE_HIDDEN", "_NET_WM_STATE_FOCUSED", "_NET_WM_STATE_MAXIMIZED_VERT",
++        "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_FULLSCREEN", "_NET_WM_STATE_ABOVE",
++        "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_STATE_SKIP_PAGER", "_NET_WM_MOVERESIZE", "_NET_WM_STATE_MODAL",
++        "_NET_WM_ALLOWED_ACTIONS", "_NET_WM_ACTION_FULLSCREEN", "_NET_WM_NAME", "_NET_WM_ICON_NAME",
++        "_NET_WM_ICON", "_NET_WM_PING", "_NET_WM_SYNC_REQUEST", "_NET_WM_SYNC_REQUEST_COUNTER",
++        "_NET_WM_WINDOW_OPACITY", "_NET_WM_USER_TIME", "_NET_ACTIVE_WINDOW", "_NET_FRAME_EXTENTS",
++        "_SDL_WAKEUP", "UTF8_STRING", "PRIMARY", "CLIPBOARD", "INCR", "SDL_SELECTION", "TARGETS",
++        "SDL_FORMATS", "RESOURCE_MANAGER", "XdndAware", "XdndEnter", "XdndLeave", "XdndPosition",
++        "XdndStatus", "XdndTypeList", "XdndActionCopy", "XdndDrop", "XdndFinished", "XdndSelection",
++        "XKLAVIER_STATE", "_NET_SUPPORTING_WM_CHECK", "Rel X", "Rel Y", "Abs X", "Abs Y", "EDID",
++        "_NET_WORKAREA", "_NET_WM_PID", "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_NORMAL",
++        "_NET_WM_BYPASS_COMPOSITOR", "_XSETTINGS_SETTINGS", "MANAGER", "Device Product ID", "Wacom Serial IDs",
++        "Wacom Tool Types", "Abs Pressure", "Abs Tilt X", "Abs Tilt Y"
++    };
++    Atom atoms[SDL_arraysize(atom_names)];
++    X11_XInternAtoms(data->display, (char **)atom_names, SDL_arraysize(atom_names), False, atoms);
++
+     // Look up some useful Atoms
+ #define GET_ATOM(X) data->atoms.X = X11_XInternAtom(data->display, #X, False)
+     GET_ATOM(WM_PROTOCOLS);

@@ -23,9 +23,10 @@ program  = { sources = ["src/system.cppm", "src/native/program.cpp"] }
 windows  = { implies = ["program"], sources = ["src/native/sdl.cpp"], defines = ["OPENHAL_DISPLAY_WINDOWS"] }
 monitors = { implies = ["program"], sources = ["src/native/evdev.cppm", "src/native/evdev.cpp", "src/native/drm.cpp"], defines = ["OPENHAL_DISPLAY_MONITORS"] }
 
+# Patched so that it starts sooner (each patch says what it is for); one program holds one variant, so the tests take the same.
 # On Linux both window systems are there. SDL takes Wayland where the compositor has fifo-v1 or no X server answers, else X11.
 [feature-deps.windows]
-compat.sdl3 = { version = "3.4.18", features = ["wayland"] }
+compat.sdl3 = { version = "3.4.18", features = ["wayland"], patches = ["patches/0001-x11-asks-for-all-atoms-at-once.patch", "patches/0002-x11-makes-a-resize-cursor-when-it-is-shown.patch"], patch_root = "SDL-release-3.4.18" }
 mcpplibs.os = "0.4.27"
 
 [dependencies]
@@ -47,7 +48,7 @@ sources = ["src/provider.cppm", "src/headless.cppm"]
 openlifa.openhal-conformance = "0.8.1"
 mcpplibs.mtest = "0.11.6"
 openhal.client = { path = "../client" }
-compat.sdl3    = "3.4.18"
+compat.sdl3    = { version = "3.4.18", patches = ["patches/0001-x11-asks-for-all-atoms-at-once.patch", "patches/0002-x11-makes-a-resize-cursor-when-it-is-shown.patch"], patch_root = "SDL-release-3.4.18" }
 
 [test]
 programs = "directory"
