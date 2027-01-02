@@ -129,14 +129,18 @@ void with_windows(const std::function<void(Checked&)>& does) {
     expect(fatal(had.has_value())) << (had ? "" : had.error());
     auto ends = link::End::pair();
     expect(fatal(ends.has_value()));
+    std::atomic<bool> done{false};
     std::jthread user{[&, end = ends->first] {
-        auto met = client::Displays::at({end, nullptr});
-        if (!met) return;
-        Checked checked{*std::move(met)};
-        does(checked);
+        if (auto met = client::Displays::at({end, nullptr})) {
+            Checked checked{*std::move(met)};
+            does(checked);
+        }
+        done = true;
     }};
     ends->first.reset();
     display::serve(std::move(ends->second), **had);
+    // What is still asked of the windows' thread is answered, where the provider has ended it.
+    while (!done) SDL_PumpEvents(), std::this_thread::sleep_for(1ms);
 }
 
 template <class M>
@@ -714,7 +718,7 @@ UTest Windows__AMemoryIsGivenBackWithShown{"Windows.AMemoryIsGivenBackWithShown"
         std::ranges::generate(picture, [&] { return random() & 0xffffffu; });
         draws(0, {});
         for (int i = 0; i < 60; ++i) {
-            const bool ahead = i % 3 == 2;
+            const bool ahead = i % 3 == 2 && std::ranges::contains(c.user->hello().parts, part::ahead);
             if (i) draws(0, other(static_cast<std::uint32_t>(i % 5) * 20));
             if (ahead) draws(1, other(static_cast<std::uint32_t>(i * 7 % 5) * 20));
             held(until<Shown>(c, [&](const Shown& s) { return s.number == number; }).has_value(), std::format("picture {} has an answer", number));
