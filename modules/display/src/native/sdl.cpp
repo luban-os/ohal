@@ -998,12 +998,13 @@ private:
 
     void redraw(Window& w) {
         if (!w.last) return;
-        auto       picture = *w.last;
-        const auto waits   = w.waits;
+        auto       picture   = *w.last;
+        const auto waits     = w.waits;
+        const auto presented = w.presented;    // whose answer is not this one's
         w.texture.reset(), w.holds = false;
         const Rect all{0, 0, static_cast<std::int32_t>(picture.width), static_cast<std::int32_t>(picture.height)};
         frame(w.id, waits.value_or(0), std::move(picture), {all});
-        if (!waits) w.presented.reset();
+        if (!waits) w.waits.reset(), w.presented = presented;
     }
 
     // Text of any length, in messages; cut between characters.

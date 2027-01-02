@@ -46,14 +46,13 @@ module :private;
 
 import openhal.client.displays;
 import openhal.client.sound;
-import openhal.far.bell;
 import openhal.link.talk;
 import openkal.fs;
 
 namespace openhal::far {
 namespace {
 
-using link::Misfit, link::now;
+using link::Bell, link::Misfit, link::now;
 using provider::Gone, provider::Hello, provider::There;
 using Content = std::span<const std::byte>;
 namespace d = openhal::display;

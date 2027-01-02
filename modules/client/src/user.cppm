@@ -22,9 +22,9 @@ public:
     bool post(std::span<const std::byte> message, std::span<const link::Held> handles = {}) { return provider_.end->send(message, handles); }
 
 protected:
-    // `woken` is called, on a thread of its own, when something has come; `seen`, on that thread too, is given it before it is heard.
-    // Neither is called before `meet`: what is made of this is whole by then, and both may use all of it.
-    User(link::Provider provider, std::function<void()> woken, std::function<void(const link::Received&)> seen = {})
+    // `woken` hears that something has come, and `seen` is given it before that, as an inbox does it (`link::Inbox`). Neither is
+    // called before `meet`: what is made of this is whole by then, and both may use all of it.
+    User(link::Provider provider, link::Woken woken, std::function<void(const link::Received&)> seen = {})
         : provider_{std::move(provider)}, woken_{std::move(woken)}, seen_{std::move(seen)} {}
     ~User() = default;
     // Nothing is heard after this, and `woken` is not called: for one whose `woken` is its own.
@@ -38,7 +38,7 @@ private:
     link::Provider             provider_;
     provider::Hello            hello_;
     std::atomic<std::uint32_t> next_ { 1 };
-    std::function<void()>      woken_;
+    link::Woken                woken_;
     std::function<void(const link::Received&)> seen_;
     std::optional<link::Inbox> inbox_;
 };

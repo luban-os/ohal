@@ -2,7 +2,6 @@
 export module openhal.far.meets;
 
 import std;
-import openhal.far.bell;
 import openhal.link.talk;
 export import openhal.far.line;
 export import openhal.provider;
@@ -10,7 +9,7 @@ export import openhal.provider;
 export namespace openhal::far {
 
 // Why there is no such class of devices there, or what its provider has.
-inline std::expected<provider::Hello, std::string> meet(Line& line, Bell& bell, std::string_view interface, std::chrono::nanoseconds most) {
+inline std::expected<provider::Hello, std::string> meet(Line& line, link::Bell& bell, std::string_view interface, std::chrono::nanoseconds most) {
     for (const auto until = link::now() + static_cast<std::uint64_t>(most.count()); link::now() < until;) {
         if (const auto first = line.next()) {
             auto message = wire::decode<provider::Common>(first->message);

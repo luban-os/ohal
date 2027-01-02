@@ -10,11 +10,11 @@ export namespace openhal::client {
 
 class Displays : public User {
 public:
-    // The provider OPENHAL_DISPLAY names, or `openhal-display` (§3.5). `woken` is called, on a thread of its own, when
-    // something has come.
-    static std::expected<std::shared_ptr<Displays>, std::string> open(std::function<void()> woken = {}, std::span<const std::string> words = {});
+    // The provider OPENHAL_DISPLAY names, or `openhal-display` (§3.5). `woken` hears that something has come: it is called on a
+    // thread of its own, or is the bell where whoever hears waits.
+    static std::expected<std::shared_ptr<Displays>, std::string> open(link::Woken woken = {}, std::span<const std::string> words = {});
     // The provider at the other end.
-    static std::expected<std::shared_ptr<Displays>, std::string> at(link::Provider provider, std::function<void()> woken = {});
+    static std::expected<std::shared_ptr<Displays>, std::string> at(link::Provider provider, link::Woken woken = {});
 
     // False when the provider is gone. The handles stay the caller's.
     bool say(const display::Message& message, std::span<const link::Held> handles = {}) { return post(display::encode(message), handles); }
@@ -69,11 +69,11 @@ module :private;
 
 namespace openhal::client {
 
-std::expected<std::shared_ptr<Displays>, std::string> Displays::open(std::function<void()> woken, std::span<const std::string> words) {
+std::expected<std::shared_ptr<Displays>, std::string> Displays::open(link::Woken woken, std::span<const std::string> words) {
     return link::reach("OPENHAL_DISPLAY", "openhal-display", words).and_then([&](link::Provider provider) { return at(std::move(provider), std::move(woken)); });
 }
 
-std::expected<std::shared_ptr<Displays>, std::string> Displays::at(link::Provider provider, std::function<void()> woken) {
+std::expected<std::shared_ptr<Displays>, std::string> Displays::at(link::Provider provider, link::Woken woken) {
     std::shared_ptr<Displays> made{new Displays{std::move(provider), std::move(woken)}};
     return made->meet().transform([&] { return made; });
 }

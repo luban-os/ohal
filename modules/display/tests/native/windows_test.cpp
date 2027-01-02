@@ -284,6 +284,29 @@ UTest Windows__APictureNobodySeesIsNotSeen{"Windows.APictureNobodySeesIsNotSeen"
     for (const auto& line : wrong) expect(false) << line;
 }};
 
+// What a graphics card held can be lost at any moment: the picture is laid out anew, and who waits for its answer has it.
+UTest Windows__APictureLaidOutAnewKeepsItsAnswer{"Windows.APictureLaidOutAnewKeepsItsAnswer", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
+    std::vector<std::string> wrong;
+    with_windows([&](Checked& c) {
+        c.send(Open{.display = kOne, .title = "one", .width = 64, .height = 32});
+        until<Display>(c, [](const Display&) { return true; });
+        const auto unit = link::Shared::unit(), bytes = (std::uint64_t{64 * 32 * 4} + unit - 1) / unit * unit;
+        std::ranges::fill(c.memory(bytes), std::byte{0x40});
+        c.send(provider::Memory{1, bytes});
+        for (std::uint64_t number = 1; number <= 20; ++number) {
+            c.send(Frame{.display = kOne, .number = number, .memory = 1, .stride = 64 * 4, .width = 64, .height = 32});
+            std::this_thread::sleep_for(2ms);    // it is drawn, and will be said to be seen at the next refresh
+            Checked::happens(kOne, [](SDL_Event& e, SDL_Window*, SDL_WindowID) { e.type = SDL_EVENT_RENDER_TARGETS_RESET; });
+            std::optional<std::uint64_t> seen;
+            for (const auto by = std::chrono::steady_clock::now() + 1s; !seen && std::chrono::steady_clock::now() < by;)
+                if (const auto said = c.user->wait(50ms))
+                    if (const auto* s = std::get_if<Shown>(&*said)) seen = s->number;
+            if (seen != number) return void(wrong.push_back(std::format("picture {} has the answer {}", number, seen ? std::to_string(*seen) : "of none")));
+        }
+    });
+    for (const auto& line : wrong) expect(false) << line;
+}};
+
 UTest Windows__APictureMayBeLargerThanItsWindow{"Windows.APictureMayBeLargerThanItsWindow", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
     std::vector<std::string> wrong;
     with_windows([&](Checked& c) {

@@ -106,10 +106,16 @@ struct Study {
         if (std::exchange(first, false)) return user->hello();
         return user->wait(10s);
     }
-    // A picture is on its way when its program may draw the next.
+    // A picture is on its way when its program may draw the next: it is looked at once none has come for a while.
     std::optional<conformance::Sight> sees(std::uint32_t display) {
-        std::this_thread::sleep_for(150ms);
+        using Clock = std::chrono::steady_clock;
         auto s = there.sees(display);
+        for (auto still = Clock::now() + 150ms, end = Clock::now() + 5s; Clock::now() < std::min(still, end);) {
+            std::this_thread::sleep_for(10ms);
+            auto next = there.sees(display);
+            if (next && (!s || next->frames != s->frames)) still = Clock::now() + 150ms;
+            s = std::move(next);
+        }
         return s ? std::optional(conformance::Sight{s->width, s->height, std::move(s->pixels)}) : std::nullopt;
     }
     bool types(std::uint32_t display, std::vector<Event> events) { return there.types(display, std::move(events)), true; }

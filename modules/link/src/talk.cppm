@@ -46,9 +46,6 @@ private:
 
 provider::Hello hello(std::initializer_list<std::string_view> interfaces, const Parts& parts);
 
-// Nanoseconds of the clock openhal's times are told by (§3.10).
-std::uint64_t now();
-
 }  // namespace openhal::link
 
 module :private;
@@ -98,10 +95,6 @@ provider::Hello hello(std::initializer_list<std::string_view> interfaces, const 
     provider::Hello h{.parts = parts.all(), .memory_unit = Shared::unit()};
     h.interfaces.assign(interfaces.begin(), interfaces.end());
     return h;
-}
-
-std::uint64_t now() {
-    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
 }  // namespace openhal::link
