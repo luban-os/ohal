@@ -509,17 +509,20 @@ struct Pretended_pad {
 
 }  // namespace
 
+// X11 and Wayland have a window say whose it is, and only an X server says it again to who asks; of other systems the part is not stated.
 UTest Windows__AWindowIsItsPrograms{"Windows.AWindowIsItsPrograms", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
-    bool x11 = false;
+    std::string         system;
+    bool                states = false;
     conformance::Report report;
     with_windows([&](Checked& c) {
-        there([&] { const char* const v = SDL_GetCurrentVideoDriver(); x11 = v && std::string_view(v) == "x11"; });
+        there([&] { const char* const v = SDL_GetCurrentVideoDriver(); system = v ? v : ""; });
+        states = c.user->does(part::program);
         Named named{c};
-        if (x11) report = conformance::check_program(named);
+        if (system == "x11") report = conformance::check_program(named);
     });
-    if (!x11) return skip("only an X server says whose a window is");
+    expect(states == (system == "x11" || system == "wayland")) << system;
     for (const auto& line : report.failed) expect(false) << line;
-    expect(report.held >= 3) << report.held;
+    expect(system != "x11" || report.held >= 3) << report.held;
 }};
 
 UTest Windows__AGamepadIsReadForWhoListens{"Windows.AGamepadIsReadForWhoListens", tag{"display"}, clause{"HAL-DISPLAY-WINDOWS"}, [] {
