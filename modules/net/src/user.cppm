@@ -170,6 +170,25 @@ struct Key {
     auto operator<=>(const Key&) const = default;
 };
 
+// Bytes that are kept until the guest has acknowledged them, in the order they came: those under way, and after them those that have not gone.
+class Kept {
+public:
+    std::span<const std::byte> under_way() const { return std::span(bytes_).subspan(first_, went_); }
+    std::span<const std::byte> waiting() const { return std::span(bytes_).subspan(first_ + went_); }
+    void comes(std::span<const std::byte> bytes) { bytes_.append_range(bytes); }
+    void goes(std::size_t count) { went_ += count; }
+    // The first so many of those under way. What stays is moved seldom: no more bytes than went since it was last.
+    void arrives(std::size_t count) {
+        first_ += count, went_ -= count;
+        if (first_ * 2 < bytes_.size()) return;
+        bytes_.erase(bytes_.begin(), bytes_.begin() + static_cast<std::ptrdiff_t>(first_)), first_ = 0;
+    }
+
+private:
+    std::vector<std::byte> bytes_;
+    std::size_t            first_ { 0 }, went_ { 0 };
+};
+
 struct Connection {
     std::uint64_t id { 0 };
     Key           key;
@@ -177,11 +196,11 @@ struct Connection {
     bool          connected { false }, dead { false };
     std::uint32_t acknowledged { 0 }, next { 0 }, expected { 0 };    // ours acknowledged and sent; the guest's next
     std::uint16_t window { 0 }, mss { 536 };
-    std::vector<std::byte> to_host, writing, from_host;
+    std::vector<std::byte> to_host, writing;
+    Kept                   kept;    // the host's bytes for the guest
     std::array<std::byte, 16384> received;
-    // What was sent and is not acknowledged, from `acknowledged` on, and when it is sent again. A guest that loses a frame tells nobody, and a
-    // machine that is held still acknowledges nothing for as long: it is asked ever more seldom, and the connection stays.
-    std::vector<std::byte>    unacknowledged;
+    // When what is not acknowledged is sent again. A guest that loses a frame tells nobody, and a machine that is held still acknowledges
+    // nothing for as long: it is asked ever more seldom, and the connection stays.
     std::optional<Clock::time_point> due;
     std::chrono::milliseconds patience { kSendAgain };
     std::uint32_t             lost_before { 0 };    // what was under way when something was sent again: of that each gap is filled at once
@@ -199,7 +218,7 @@ struct Connection {
         if (held) kal::conn::close(conn);
     }
     // What it has to be told: bytes, our SYN or FIN, or that it is to say how much room it has.
-    bool owes() const { return connected && !dead && (next != acknowledged || (!from_host.empty() && window == 0)); }
+    bool owes() const { return connected && !dead && (next != acknowledged || (!kept.waiting().empty() && window == 0)); }
     std::uint16_t offered() const { return static_cast<std::uint16_t>(kBuffer - std::min(kBuffer, to_host.size() + writing.size())); }
     kal_stream stream() const { return kal::conn::stream_of(conn); }
 };
@@ -677,9 +696,9 @@ private:
     void send_first(Connection& c) {
         const auto says = [&](std::uint32_t at, std::uint8_t flags, packet::Bytes bytes = {}) { send_segment(c.key, at, c.expected, flags, c.offered(), bytes); };
         if (c.opening) return says(c.acknowledged, packet::kSyn | packet::kAck);
-        if (!c.unacknowledged.empty()) {
-            const auto n = std::min<std::size_t>({c.unacknowledged.size(), c.mss, std::max<std::size_t>(c.window, 1)});
-            return says(c.acknowledged, packet::kAck | packet::kPsh, std::span(c.unacknowledged).first(n));
+        if (const auto went = c.kept.under_way(); !went.empty()) {
+            const auto n = std::min<std::size_t>({went.size(), c.mss, std::max<std::size_t>(c.window, 1)});
+            return says(c.acknowledged, packet::kAck | packet::kPsh, went.first(n));
         }
         if (c.next != c.acknowledged) return says(c.acknowledged, packet::kFin | packet::kAck);
         says(c.next - 1, packet::kAck);    // it answers with the room it has
@@ -689,9 +708,8 @@ private:
         const auto more = to - c.acknowledged;
         if (more == 0 || more > c.next - c.acknowledged) return;
         // Our SYN and our FIN are counted and are no bytes: the one is before all of them, the other after.
-        const auto bytes = std::min<std::size_t>(more - (c.opening ? 1 : 0), c.unacknowledged.size());
+        c.kept.arrives(std::min<std::size_t>(more - (c.opening ? 1 : 0), c.kept.under_way().size()));
         c.opening = false;
-        c.unacknowledged.erase(c.unacknowledged.begin(), c.unacknowledged.begin() + static_cast<std::ptrdiff_t>(bytes));
         c.acknowledged = to;
         c.patience = kSendAgain;
         c.due.reset();
@@ -783,11 +801,11 @@ private:
             c.shut = true;
         }
         send_data(c);
-        if (!c.reading && !c.host_ended && c.from_host.empty() && out_.size() < kReadAhead) {
+        if (!c.reading && !c.host_ended && c.kept.waiting().empty() && out_.size() < kReadAhead) {
             if (kal_event_read(mail_->queue, c.stream(), c.received.data(), c.received.size(), c.id | kRead) != kal_ok) return reset(c);
             c.reading = true;
         }
-        if (c.host_ended && c.from_host.empty() && !c.closed && out_.size() < kMostFrames) {
+        if (c.host_ended && c.kept.waiting().empty() && !c.closed && out_.size() < kMostFrames) {
             emit(c, packet::kFin | packet::kAck);
             c.closed = true;
         }
@@ -797,17 +815,13 @@ private:
 
     // The host's bytes, as far as the guest's window takes them.
     void send_data(Connection& c) {
-        std::size_t sent = 0;
-        while (sent < c.from_host.size() && out_.size() < kMostFrames) {
+        for (auto waits = c.kept.waiting(); !waits.empty() && out_.size() < kMostFrames; waits = c.kept.waiting()) {
             const std::uint32_t outstanding = c.next - c.acknowledged;
             if (outstanding >= c.window) break;
-            const auto n = std::min<std::size_t>({c.from_host.size() - sent, c.mss, c.window - outstanding});
-            const auto piece = std::span(c.from_host).subspan(sent, n);
-            emit(c, packet::kAck | packet::kPsh, piece);
-            c.unacknowledged.append_range(piece);
-            sent += n;
+            const auto n = std::min<std::size_t>({waits.size(), c.mss, c.window - outstanding});
+            emit(c, packet::kAck | packet::kPsh, waits.first(n));
+            c.kept.goes(n);
         }
-        c.from_host.erase(c.from_host.begin(), c.from_host.begin() + static_cast<std::ptrdiff_t>(sent));
     }
 
     void completed(const kal_completion& done) {
@@ -825,7 +839,7 @@ private:
         } else if (done.result == 0) {
             c.host_ended = true;
         } else {
-            c.from_host.insert(c.from_host.end(), c.received.begin(), c.received.begin() + static_cast<std::ptrdiff_t>(done.result));
+            c.kept.comes(std::span(c.received).first(static_cast<std::size_t>(done.result)));
         }
     }
 
