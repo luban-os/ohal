@@ -183,6 +183,7 @@ public:
         for (const auto part : {part::hosted, part::pointers, part::text, part::exchange, part::drop, input::part::input, input::part::gamepad, input::part::listens, input::part::layout}) out.emplace_back(part);
         if (names_programs()) out.emplace_back(part::program);
         if (chooses()) out.emplace_back(part::pick);
+        if (in_memory(true)) out.emplace_back(part::ahead);    // a picture is the window's as it comes
         return out;
     }
 
@@ -204,7 +205,7 @@ public:
 
     void frame(std::uint32_t display, std::uint64_t number, Picture picture, std::vector<Rect> changed) override {
         auto& w = windows_.at(display);
-        w.waits = number;
+        w.waits = number, w.put = false;
         const auto width = static_cast<int>(picture.width), height = static_cast<int>(picture.height);
         if (!w.renderer) return keeps(w, std::move(picture), changed);
         if (!w.texture || w.texture->w != width || w.texture->h != height) {
@@ -333,9 +334,11 @@ private:
         Display                                              is;
         std::optional<Picture>                               last;        // what the texture or the window's memory holds, for when it is lost
         bool                                                 holds { false };    // the window's memory has it
-        bool                                                 reads { false };    // the system reads the last one in its program's memory
+        bool                                                 reads { false };    // the system reads the last one in its program's memory,
+        std::uint32_t                                        reading { 0 };      // and is not through with so many
         bool                                                 resized { false };  // since the last one was put
-        std::optional<std::uint64_t>                         waits;       // a frame that nobody saw yet
+        std::optional<std::uint64_t>                         waits;       // a frame that nobody saw yet,
+        bool                                                 put { false };      // and whether it is with the system
         std::optional<std::pair<std::uint64_t, std::uint64_t>> presented; // one that is seen, and from when
         std::uint64_t                                        before { 0 };// when the last one was
         std::vector<std::uint32_t>                           areas;
@@ -537,7 +540,8 @@ private:
         const Rect all{0, 0, static_cast<std::int32_t>(w.last->width), static_cast<std::int32_t>(w.last->height)};
         // What the window had of another way is not what changed since the one before.
         if (!depth || width > all.width || height > all.height || !shares_->puts(x11_of(w), depth, *w.last, w.reads ? changed : std::span(&all, 1))) return w.reads = false;
-        w.holds = false;
+        w.holds = false, ++w.reading;
+        seen(w);
         if (SDL_WindowHasSurface(w.window.get())) SDL_DestroyWindowSurface(w.window.get());
         return w.reads = true;
     }
@@ -563,7 +567,7 @@ private:
         const auto window = all.shares_ ? all.shares_->read_by(event) : std::nullopt;
         if (!window) return true;
         for (auto& [id, w] : all.windows_)
-            if (w.reads && x11_of(w) == *window) all.seen(w);
+            if (w.reading && x11_of(w) == *window) --w.reading, all.tells(w);
         all.wake();    // SDL sleeps on else
         return false;
     }
@@ -630,8 +634,15 @@ private:
         SDL_RenderPresent(r);
         seen(w);
     }
+    // The last picture is with the system.
     void seen(Window& w) {
-        if (!w.waits) return;
+        w.put = true;
+        tells(w);
+    }
+    // … and is seen once the system has read every one that it was to read in its program's memory: that is the program's again with this.
+    void tells(Window& w) {
+        if (!w.waits || !w.put || w.reading) return;
+        if (w.presented) return void(w.presented->first = *std::exchange(w.waits, std::nullopt));    // one ahead is seen where the one before it would have been
         // It is told when the monitor shows its next picture, so that nobody draws faster than can be seen.
         const auto period = 1'000'000'000'000ull / std::max(Mode::of(w.is.mode).refresh, 1000u);
         w.before    = std::max<std::uint64_t>(now(), w.before + period);

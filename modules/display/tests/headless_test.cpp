@@ -276,6 +276,43 @@ UTest Display__AFrameNobodySeesWaits{"Display.AFrameNobodySeesWaits", tag{"displ
     expect(desk.next<Shown>().has_value());
 }};
 
+// Upon a display that shows two pictures a second: one more frame than the one that waits, and it is seen where that one would have been.
+UTest Display__OneFrameGoesAhead{"Display.OneFrameGoesAhead", tag{"display"}, clause{"HAL-DISPLAY"}, [] {
+    for (const bool ahead : {true, false}) {
+        Desk desk{{.displays = {{.name = "a slow screen", .modes = {{64, 48, 2000}}}}, .ahead = ahead}};
+        expect(fatal(desk.user != nullptr));
+        expect(std::ranges::contains(desk.user->hello().parts, display::part::ahead) == ahead);
+        const auto there = desk.next<Display>();
+        expect(fatal(there.has_value()));
+        desk.user->say(Take{there->display, 0});
+        const auto unit = link::Shared::unit(), bytes = (std::uint64_t{64 * 48 * 4} * 3 + unit - 1) / unit * unit;
+        auto memory = link::Shared::make(bytes);
+        expect(fatal(memory.has_value()));
+        desk.user->say(provider::Memory{1, bytes}, std::span(&(*memory)->file(), 1));
+        const auto row = [&](int which, int y) { return reinterpret_cast<std::uint32_t*>((*memory)->bytes().data()) + (which * 48 + y) * 64; };
+        for (int which = 0; which < 3; ++which)
+            for (int y = 0; y < 48; ++y) std::ranges::fill_n(row(which, y), 64, y / 16 <= which ? 0xff00ff00 : 0xffff0000);    // each has a third more of it green
+        const auto frame = [&](std::uint64_t number, std::uint32_t which, std::vector<std::uint32_t> changed = {}) {
+            desk.user->say(Frame{there->display, number, 1, std::uint64_t{64 * 48 * 4} * which, 64 * 4, 64, 48, std::move(changed)});
+        };
+        frame(1, 0);
+        const auto first = desk.next<Shown>();
+        expect(fatal(first && first->number == 1u));
+        frame(2, 1, {0, 16, 64, 16}), frame(3, 2, {0, 32, 64, 16});
+        if (!ahead) {
+            expect(desk.next<Ended>().has_value()) << "a second frame before the last one was shown does not fit";
+            continue;
+        }
+        const auto both = desk.next<Shown>();
+        expect(fatal(both && both->number == 3u)) << "the answer to both";
+        expect(both->when - first->when < 900'000'000) << "and no later than the first of them alone" << both->when - first->when;
+        const auto seen = desk.backend.sees(there->display);
+        expect(seen && std::ranges::all_of(seen->pixels, [](std::uint32_t p) { return p == 0xff00ff00; })) << "with what either changed";
+        frame(4, 0), frame(5, 1), frame(6, 2);
+        expect(desk.next<Ended>().has_value()) << "and no third";
+    }
+}};
+
 UTest Display__APictureMayLieInMemoryAnotherMade{"Display.APictureMayLieInMemoryAnotherMade", tag{"display"}, clause{"HAL-DISPLAY"}, [] {
     Desk desk{{.lends = true}};
     expect(fatal(desk.user != nullptr));

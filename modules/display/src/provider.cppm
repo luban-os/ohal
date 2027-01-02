@@ -51,8 +51,9 @@ public:
     virtual bool copies() const { return false; }
     // Says the displays and the devices there are. `talk` stays until this one is gone.
     virtual void begin(Talk& talk) = 0;
-    // To be answered by `shown`, once, and before that no other comes for the display. What changed is within the picture, and
-    // is all of it where the picture has another size than the one before.
+    // To be answered by `shown`, once, and before that no other comes for the display; but one where the part `ahead` is stated, which takes the
+    // place of the one that waits and is the answer to both. What changed is since the one before it, whether that was shown or not; it is within
+    // the picture, and is all of it where the picture has another size.
     virtual void frame(std::uint32_t display, std::uint64_t number, Picture picture, std::vector<Rect> changed) = 0;
     virtual void pointer(const Pointer& pointer, std::optional<Picture> picture) = 0;
     virtual void set(const Set& set, std::optional<Picture> icon) = 0;
@@ -147,7 +148,7 @@ public:
         } else if (const auto* g = std::get_if<Gone>(&message)) {
             displays_.erase(g->number), devices_.erase(g->number);
         } else if (const auto* s = std::get_if<Shown>(&message)) {
-            if (const auto at = displays_.find(s->display); at != displays_.end()) at->second.waits = false;
+            if (const auto at = displays_.find(s->display); at != displays_.end()) at->second.waits = s->number == at->second.newest ? 0 : 1;    // one ahead is the answer to both
         }
         if (!end_->send(encode(message), handles)) over_ = true;
     }
@@ -237,8 +238,10 @@ public:
 private:
     struct Drawn {
         Display              is;
-        bool                 held { false }, waits { false };    // its user's; a frame has not been answered
-        std::uint32_t        width { 0 }, height { 0 };          // of the last frame
+        bool                 held { false };                     // its user's
+        std::uint32_t        waits { 0 };                        // so many frames have not been answered: two where one went ahead
+        std::uint64_t        newest { 0 };                       // the number of the last frame,
+        std::uint32_t        width { 0 }, height { 0 };          // and its size
     };
     struct Hands {
         Capabilities            can;
@@ -315,7 +318,7 @@ private:
                 auto* const on = drawn(f.display);
                 if (!on) return;
                 if (!on->held) throw Misfit{std::format("display {} was not taken", f.display)};
-                if (on->waits) throw Misfit{std::format("a frame of display {} came before the last one was shown", f.display)};
+                if (on->waits >= (parts_.states(part::ahead) ? 2u : 1u)) throw Misfit{std::format("a frame of display {} came before the last one was shown", f.display)};
                 const Rect        all{0, 0, static_cast<std::int32_t>(f.width), static_cast<std::int32_t>(f.height)};
                 std::vector<Rect> changed;
                 if (f.changed.empty() || on->width != f.width || on->height != f.height) changed.push_back(all);
@@ -328,7 +331,7 @@ private:
                         const Rect in{x, y, end(r.x, r.width, all.width) - x, end(r.y, r.height, all.height) - y};
                         if (in.width > 0 && in.height > 0) changed.push_back(in);
                     }
-                on->width = f.width, on->height = f.height, on->waits = true;
+                on->width = f.width, on->height = f.height, ++on->waits, on->newest = f.number;
                 backend_.frame(f.display, f.number, std::move(shown), std::move(changed));
             },
             [&](const Pointer& p) {
@@ -349,7 +352,7 @@ private:
             [&](const Leave& l) {
                 auto* const on = drawn(l.display);
                 if (!on || !on->held || on->is.origin == Origin::hosted) return;
-                on->held = on->waits = false;
+                on->held = false, on->waits = 0;
                 on->width = on->height = 0;
                 backend_.told(message);
             },

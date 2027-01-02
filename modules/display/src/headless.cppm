@@ -29,6 +29,7 @@ public:
         bool               paced { true };       // a frame is shown at its mode's next picture, and not at once
         std::uint64_t      most_pixels { std::uint64_t{1} << 26 };    // of all displays together that a user asks for: they are this program's memory
         std::vector<std::string> read_in;        // the protocols in which somebody can have the displays that are asked for read to them
+        bool               ahead { true };       // one more frame is taken before the last one was shown
     };
     explicit Headless(Options options);
     ~Headless() override;
@@ -262,6 +263,7 @@ std::vector<std::string> Headless::parts() const {
     if (s_->options.lends) add({part::hosted, part::text, part::exchange, part::drop, part::pick});
     if (s_->options.lends && !s_->options.read_in.empty()) add({part::subject});
     add({part::pointers, input::part::input, input::part::listens});
+    if (s_->options.ahead) add({part::ahead});
     return parts;
 }
 
@@ -314,7 +316,7 @@ void Headless::frame(std::uint32_t display, std::uint64_t number, Picture pictur
     }
     const auto rate   = s->mode().refresh;
     const auto period = s_->options.paced && rate != 0 ? 1'000'000'000'000ull / rate : 0;
-    s->waits = State::Pending{number, s->last + period};
+    s->waits = State::Pending{number, s->waits ? s->waits->due : s->last + period};    // one ahead is shown where the one before it would have been
 }
 
 void Headless::pointer(const Pointer&, std::optional<Picture>) {}    // which no picture of a display holds

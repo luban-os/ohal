@@ -15,7 +15,7 @@ kind = "bin"
 main = "src/main.cpp"
 
 [dependencies]
-openlifa.openhal = "0.8.3"
+openlifa.openhal = "0.8.4"
 openhal.link     = { path = "../link" }
 mcpplibs.openkal = ">=0.27.1, <0.28.0"
 
@@ -41,7 +41,7 @@ ldflags = ["-lpowrprof"]
 sources = ["src/native/none.cpp"]
 
 [dev-dependencies]
-openlifa.openhal-conformance = "0.8.3"
+openlifa.openhal-conformance = "0.8.4"
 mcpplibs.mtest = "0.11.6"
 openhal.client = { path = "../client" }
 
