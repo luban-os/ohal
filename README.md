@@ -18,7 +18,7 @@ auto gpus = here.list(openhal::Kind::Gpu);      // or why they could not be read
 | `modules/` | What it holds |
 |---|---|
 | [`host`](modules/host) | this system's devices by kind |
-| [`display`](modules/display), [`audio`](modules/audio), [`gpu`](modules/gpu) | displays and input, sound, graphics cards for programs that reach none; `openhal-display`, `openhal-audio`, `openhal-gpu` give them |
+| [`display`](modules/display), [`audio`](modules/audio), [`gpu`](modules/gpu), [`power`](modules/power) | displays and input, sound, graphics cards, and what the computer runs by, for programs that reach none; `openhal-display`, `openhal-audio`, `openhal-gpu` and `openhal-power` give them |
 | [`terminal`](modules/terminal) | terminals that are left and joined again, also as a program on openbus |
 | [`far`](modules/far), [`codec`](modules/codec), [`codec-hardware`](modules/codec-hardware) | displays, input and sound of another computer over a stream; video, and `openhal-codec`, which gives this system's hardware for it |
 | [`client`](modules/client), [`link`](modules/link) | a program's side of those providers; the connection between the two |

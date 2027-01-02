@@ -38,6 +38,17 @@ HAL-AUDIO-SYSTEM
 # together on it: a tone stays as loud as it was with everything else 60 dB beneath, and a sum stays within what there is
 HAL-AUDIO-MIX
 
+# what a computer runs by, whether it saves and how its batteries stand are told to a program that was given to know it, and again when
+# they are other; the time left alone wakes nobody (openhal §14)
+HAL-POWER
+
+# `openhal-power` has the system's word of it: the kernel's on Linux, IOKit's, and Windows' (openhal §14)
+HAL-POWER-SYSTEM
+
+# what the kernel of Linux says of it in files is read as it is meant: what is not said is not known, a mouse's battery is not the
+# computer's, and the time left is reckoned where it is not stated
+HAL-POWER-FILES
+
 # the displays, the input and the sound of another computer are devices of this one over a stream: a picture arrives as it was drawn,
 # what changes as a whole again and again goes as video, and when the stream ends they are unplugged; neither side believes the
 # other (openhal §3.13 to §3.17, §6.13 to §6.18)
