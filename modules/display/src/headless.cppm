@@ -30,6 +30,7 @@ public:
         std::uint64_t      most_pixels { std::uint64_t{1} << 26 };    // of all displays together that a user asks for: they are this program's memory
         std::vector<std::string> read_in;        // the protocols in which somebody can have the displays that are asked for read to them
         bool               ahead { true };       // one more frame is taken before the last one was shown
+        bool               returns { true };     // and the memory of each is its user's again with its own `shown`
     };
     explicit Headless(Options options);
     ~Headless() override;
@@ -264,6 +265,7 @@ std::vector<std::string> Headless::parts() const {
     if (s_->options.lends && !s_->options.read_in.empty()) add({part::subject});
     add({part::pointers, input::part::input, input::part::listens});
     if (s_->options.ahead) add({part::ahead});
+    if (s_->options.returns) add({part::returns});
     return parts;
 }
 

@@ -184,6 +184,7 @@ public:
         if (names_programs()) out.emplace_back(part::program);
         if (chooses()) out.emplace_back(part::pick);
         if (in_memory(true)) out.emplace_back(part::ahead);    // a picture is the window's as it comes
+        out.emplace_back(part::returns);    // it was copied from its memory, or read there, before it is said to be shown
         return out;
     }
 
