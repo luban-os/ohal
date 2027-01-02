@@ -51,9 +51,17 @@ Nothing listens on the host for a guest. Its owner brings it what is to come:
 network. Guests are thereby on one network with each other where their owner opens to one what another's
 `connect` asks for, and gives each the datagrams another sends to all; no frame of one is ever seen by another.
 
+## What a guest loses
+
+A card takes every frame the guest has room for. The guest may still drop one, as where it has no memory for it, and tells nobody. What
+of a connection it does not acknowledge within a second is sent again, then after twice as long each time and every 30 seconds at the
+rarest. What was lost together follows at each acknowledgement, without a wait of its own. Where the guest has closed its window, it is
+asked in the same way how much room it has. No connection ends by this: a machine that is held still answers when it goes on. What is
+acknowledged costs nothing while it is quiet.
+
 ## Bounds
 
-256 connections, of which 64 being opened, and as many waiting for the guest to take them; 65535 bytes held for the host on each; 64 flows of datagrams, the one
-used longest ago giving its place; 16 names looked up at a time; 4096 names given an address, and as many
+256 connections, of which 64 being opened, and as many waiting for the guest to take them; 65535 bytes held for the host on each, and as many
+that the guest has not acknowledged; 64 flows of datagrams, the one used longest ago giving its place; 16 names looked up at a time; 4096 names given an address, and as many
 addresses remembered for their names; 1024 frames waiting from the guest and 1024 for it; a frame from the
 guest as long as the MTU and 18 bytes. What is past a bound is refused or dropped, as a network does.
